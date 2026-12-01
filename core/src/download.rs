@@ -47,6 +47,10 @@ impl DlTask {
         self.sha1 = s;
         self
     }
+    pub fn with_sha256(mut self, s: Option<String>) -> Self {
+        self.sha256 = s;
+        self
+    }
     pub fn with_sha512(mut self, s: Option<String>) -> Self {
         self.sha512 = s;
         self

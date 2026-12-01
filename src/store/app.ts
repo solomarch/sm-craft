@@ -13,7 +13,7 @@ import {
   VersionEntry,
 } from "../lib/api";
 
-export type Page = "home" | "instances" | "java" | "settings";
+export type Page = "home" | "instances" | "servers" | "java" | "settings";
 export const ACTIVE_STATES = ["preparing", "downloading", "launching", "running"];
 const MAX_LINES = 4000;
 
@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultMaxRamMb: 4096,
   closeOnLaunch: false,
   msClientId: "",
+  curseforgeApiKey: "",
 };
 
 interface AppState {

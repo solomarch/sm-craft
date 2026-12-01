@@ -22,11 +22,39 @@ export interface Instance {
   playTimeSecs: number;
 }
 
+export type ServerSoftware = "paper" | "purpur" | "vanilla" | "fabric";
+
+export interface ServerEntry {
+  id: string;
+  name: string;
+  software: string;
+  mcVersion: string;
+  loaderVersion: string;
+  standalone: boolean;
+  running: boolean;
+  supported: boolean;
+}
+
 export interface ServerConfig {
   onlineMode: boolean;
   port: number;
   maxPlayers: number;
   eulaAccepted: boolean;
+  motd: string;
+  difficulty: string;
+  gamemode: string;
+  pvp: boolean;
+  whitelist: boolean;
+  viewDistance: number;
+  minRamMb: number;
+  maxRamMb: number;
+}
+
+export interface ServerAddon {
+  filename: string;
+  name: string;
+  enabled: boolean;
+  sizeBytes: number;
 }
 
 export interface ServerInternetInfo {
@@ -34,8 +62,10 @@ export interface ServerInternetInfo {
   publicIp: string | null;
 }
 
+export type ThemeId = "sm-night" | "sm-obsidian" | "sm-dusk" | "sm-day";
+
 export interface Settings {
-  theme: "sm-night" | "sm-day";
+  theme: ThemeId;
   accent: string;
   backgroundImage: string | null;
   backgroundBlur: number;
@@ -46,6 +76,7 @@ export interface Settings {
   defaultMaxRamMb: number;
   closeOnLaunch: boolean;
   msClientId: string;
+  curseforgeApiKey: string;
 }
 
 export interface Account {
@@ -243,7 +274,7 @@ export interface BoostReport {
 
 export interface SearchArgs {
   query: string;
-  projectType: "mod" | "modpack";
+  projectType: "mod" | "modpack" | "plugin";
   mcVersion?: string | null;
   loader?: string | null;
   categories: string[];
@@ -347,13 +378,27 @@ export interface Shot {
 }
 
 export const api = {
+  listServers: () => invoke<ServerEntry[]>("list_servers"),
+  serverSoftwareVersions: (software: ServerSoftware) => invoke<string[]>("server_software_versions", { software }),
+  createServer: (name: string, software: ServerSoftware, mcVersion: string) =>
+    invoke<ServerEntry>("create_server", { name, software, mcVersion }),
+  deleteServer: (id: string) => invoke<void>("delete_server", { id }),
   serverConfig: (id: string) => invoke<ServerConfig>("server_config", { id }),
   saveServerConfig: (id: string, config: ServerConfig) => invoke<void>("save_server_config", { id, config }),
   startServer: (id: string) => invoke<void>("start_server", { id }),
   stopServer: (id: string) => invoke<boolean>("stop_server", { id }),
+  sendServerCommand: (id: string, command: string) => invoke<void>("send_server_command", { id, command }),
   serverRunning: (id: string) => invoke<boolean>("server_running", { id }),
   serverInternetInfo: () => invoke<ServerInternetInfo>("server_internet_info"),
   openServerFolder: (id: string) => invoke<void>("open_server_folder", { id }),
+  listServerAddons: (id: string) => invoke<[string, ServerAddon[]]>("list_server_addons", { id }),
+  toggleServerAddon: (id: string, filename: string, enabled: boolean) =>
+    invoke<void>("toggle_server_addon", { id, filename, enabled }),
+  deleteServerAddon: (id: string, filename: string) => invoke<void>("delete_server_addon", { id, filename }),
+  installServerAddon: (id: string, projectId: string) => invoke<string>("install_server_addon", { id, projectId }),
+  openServerAddonsFolder: (id: string, folder: string) => invoke<void>("open_server_addons_folder", { id, folder }),
+  readServerProperties: (id: string) => invoke<string>("read_server_properties", { id }),
+  saveServerProperties: (id: string, content: string) => invoke<void>("save_server_properties", { id, content }),
   systemScan: () => invoke<SystemReport>("system_scan"),
   accountSkin: (uuid: string, kind: string) => invoke<SkinInfo>("account_skin", { uuid, kind }),
   minecraftNews: () => invoke<NewsItem[]>("minecraft_news"),
@@ -408,6 +453,26 @@ export const api = {
   modrinthProject: (projectId: string) => invoke<MrProject>("modrinth_project", { projectId }),
   modrinthVersions: (projectId: string, loaders: string[], mcVersion?: string | null) =>
     invoke<MrVersion[]>("modrinth_versions", { projectId, loaders, mcVersion: mcVersion ?? null }),
+  curseforgeSearch: (a: SearchArgs) =>
+    invoke<SearchResult>("curseforge_search", {
+      query: a.query,
+      projectType: a.projectType,
+      mcVersion: a.mcVersion ?? null,
+      loader: a.loader ?? null,
+      categories: a.categories,
+      sort: a.sort,
+      offset: a.offset,
+      limit: a.limit,
+    }),
+  curseforgeProject: (projectId: string) => invoke<MrProject>("curseforge_project", { projectId }),
+  curseforgeVersions: (projectId: string, loaders: string[], mcVersion?: string | null) =>
+    invoke<MrVersion[]>("curseforge_versions", { projectId, loaders, mcVersion: mcVersion ?? null }),
+  curseforgeInstallModpack: (projectId: string, versionId: string | null, name: string | null, group: string) =>
+    invoke<Instance>("curseforge_install_modpack", { projectId, versionId, name, group }),
+  curseforgePlanModInstall: (id: string, projectId: string) =>
+    invoke<PlannedMod[]>("curseforge_plan_mod_install", { id, projectId }),
+  curseforgeInstallMod: (id: string, projectId: string) =>
+    invoke<PlannedMod[]>("curseforge_install_mod", { id, projectId }),
   importModpackFile: (path: string, name: string | null, group: string) =>
     invoke<Instance>("import_modpack_file", { path, name, group }),
   installModpack: (projectId: string, versionId: string | null, name: string | null, group: string) =>

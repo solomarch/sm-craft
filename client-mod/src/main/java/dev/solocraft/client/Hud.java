@@ -72,15 +72,29 @@ public final class Hud {
     /** A box of text lines. Returns {width, height}. */
     public static int[] textBox(DrawContext c, int x, int y, List<String> lines) {
         TextRenderer t = tr();
+        Config cfg = Config.get();
         int w = 0;
         for (String l : lines) w = Math.max(w, t.getWidth(l));
-        int pad = 3;
-        int lh = t.fontHeight + 1;
-        int bw = w + pad * 2;
-        int bh = lines.size() * lh + pad * 2 - 1;
-        if (Config.get().background) c.fill(x, y, x + bw, y + bh, 0x90000000);
+        boolean glass = cfg.background && cfg.glassHud;
+        boolean accentBar = glass && cfg.hudAccentBar;
+        int padX = glass ? 6 : 3;
+        int padY = glass ? 4 : 3;
+        int barOff = accentBar ? 4 : 0;
+        int lh = t.fontHeight + (glass ? 2 : 1);
+        int bw = w + padX * 2 + barOff;
+        int bh = lines.size() * lh + padY * 2 - (glass ? 2 : 1);
+        if (glass) {
+            glassPanel(c, x, y, bw, bh, 0xBD090C12, 0x26FFFFFF);
+            c.fill(x + 2, y + 1, x + bw - 2, y + 2, 0x10FFFFFF);
+            if (accentBar) {
+                c.fill(x + 2, y + 3, x + 4, y + bh - 3, cfg.accentColor());
+            }
+        } else if (cfg.background) {
+            c.fill(x, y, x + bw, y + bh, 0x90000000);
+        }
+        int tx = x + padX + barOff;
         for (int i = 0; i < lines.size(); i++) {
-            Gfx.text(c, t, lines.get(i), x + pad, y + pad + i * lh, 0xFFFFFFFF, Config.get().shadow);
+            Gfx.text(c, t, lines.get(i), tx, y + padY + i * lh, 0xFFF1F5F9, cfg.shadow);
         }
         return new int[]{bw, bh};
     }
@@ -91,7 +105,26 @@ public final class Hud {
 
     /** Rectangle with slightly cut corners. */
     public static void round(DrawContext c, int x, int y, int w, int h, int color) {
+        if (w <= 2 || h <= 2) {
+            if (w > 0 && h > 0) c.fill(x, y, x + w, y + h, color);
+            return;
+        }
         c.fill(x + 1, y, x + w - 1, y + h, color);
         c.fill(x, y + 1, x + w, y + h - 1, color);
+    }
+
+    /** 1px hairline border matching round() corners. */
+    public static void roundBorder(DrawContext c, int x, int y, int w, int h, int color) {
+        if (w <= 2 || h <= 2) return;
+        c.fill(x + 1, y, x + w - 1, y + 1, color);
+        c.fill(x + 1, y + h - 1, x + w - 1, y + h, color);
+        c.fill(x, y + 1, x + 1, y + h - 1, color);
+        c.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
+    }
+
+    /** Obsidian Glass panel with rounded corners and hairline border. */
+    public static void glassPanel(DrawContext c, int x, int y, int w, int h, int bg, int border) {
+        round(c, x, y, w, h, bg);
+        roundBorder(c, x, y, w, h, border);
     }
 }

@@ -87,8 +87,7 @@ export function ImportFile({ group }: { group: string }) {
           <li>Modrinth modpacks (.mrpack, or a .zip with the same layout) – Fabric, Quilt, Forge, NeoForge</li>
           <li>Prism / MultiMC / PolyMC instance exports (.zip)</li>
         </ul>
-        CurseForge packs are not supported yet. Every download is checked against its checksum, and a failed import
-        removes the half-made instance.
+        Every download is verified against its checksum, and a failed import removes the half-made instance.
       </div>
     </div>
   );

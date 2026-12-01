@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { api, errText, ServerConfig, ServerInternetInfo } from "../lib/api";
+import { api, errText, ServerConfig } from "../lib/api";
 import { formatPlayTime, initials, loaderLabel, progressPct, stateText } from "../lib/format";
 import { isActive, useApp } from "../store/app";
 import { Icon } from "./Icon";
+import { paletteFor, PixelScene } from "./PixelScene";
 
 export function DetailsPanel() {
   const id = useApp((s) => s.selectedId);
@@ -21,8 +22,10 @@ export function DetailsPanel() {
   if (!inst) {
     return (
       <div className="details">
-        <div className="empty" style={{ padding: 10 }}>
-          Select an instance to see its details.
+        <div className="details-empty">
+          <Icon name="grid" />
+          <strong>Pick an instance</strong>
+          <span>Its launch, mods, worlds and settings will appear here.</span>
         </div>
       </div>
     );
@@ -47,15 +50,18 @@ export function DetailsPanel() {
 
   return (
     <div className="details">
-      <div className="ico" style={{ background: inst.icon }}>
-        {initials(inst.name)}
+      <div className="details-art">
+        <PixelScene palette={paletteFor(inst.id)} seed={inst.id.length * 7 + 3} w={320} h={72} clouds={2} />
       </div>
-      <div className="title">{inst.name}</div>
-      <div className="meta">
-        {loaderLabel(inst)}
-        <br />
-        {formatPlayTime(inst.playTimeSecs)}
-        {acc ? ` · as ${acc.username}` : ""}
+      <div className="details-head">
+        <div className="ico" style={{ background: inst.icon }}>
+          {initials(inst.name)}
+        </div>
+        <div>
+          <span className="details-kicker">Selected instance</span>
+          <div className="title">{inst.name}</div>
+          <div className="meta">{loaderLabel(inst)} · Minecraft {inst.mcVersion}</div>
+        </div>
       </div>
 
       {running ? (
@@ -80,9 +86,14 @@ export function DetailsPanel() {
         </div>
       )}
 
-      <ServerHosting id={inst.id} loader={inst.loader} />
+      <div className="instance-summary">
+        <div><span>Playtime</span><strong>{formatPlayTime(inst.playTimeSecs)}</strong></div>
+        <div><span>Account</span><strong>{acc?.username ?? "None"}</strong></div>
+      </div>
 
-      <div className="stack" style={{ marginTop: 8 }}>
+      <div className="details-section">
+        <div className="details-label">Manage</div>
+        <div className="instance-actions">
         <button className="btn block" onClick={() => openModal("edit")}>
           <Icon name="edit" /> Edit instance
         </button>
@@ -101,8 +112,9 @@ export function DetailsPanel() {
         <button className="btn block" onClick={openFolder}>
           <Icon name="folder" /> Open .minecraft folder
         </button>
+        </div>
         {confirm ? (
-          <div className="row">
+          <div className="row instance-delete-confirm">
             <button
               className="btn danger"
               style={{ flex: 1 }}
@@ -123,110 +135,61 @@ export function DetailsPanel() {
           </button>
         )}
       </div>
+      <ServerHosting id={inst.id} loader={inst.loader} />
     </div>
   );
 }
 
 function ServerHosting({ id, loader }: { id: string; loader: string }) {
-  const toast = useApp((s) => s.toast);
+  const setPage = useApp((s) => s.setPage);
+  const select = useApp((s) => s.select);
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [running, setRunning] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [networkBusy, setNetworkBusy] = useState(false);
-  const [internetInfo, setInternetInfo] = useState<ServerInternetInfo | null>(null);
-  const supported = ["", "vanilla", "fabric"].includes(loader.toLowerCase());
+  const supported = ["", "vanilla", "fabric", "quilt"].includes(loader.toLowerCase());
 
   useEffect(() => {
     let active = true;
-    setConfig(null);
-    Promise.all([api.serverConfig(id), api.serverRunning(id)]).then(([cfg, status]) => {
-      if (active) { setConfig(cfg); setRunning(status); }
-    }).catch((e) => { if (active) toast(errText(e), "error"); });
+    Promise.all([api.serverConfig(id), api.serverRunning(id)])
+      .then(([cfg, status]) => {
+        if (active) {
+          setConfig(cfg);
+          setRunning(status);
+        }
+      })
+      .catch(() => undefined);
     const timer = window.setInterval(() => {
-      api.serverRunning(id).then((status) => { if (active) setRunning(status); }).catch(() => undefined);
+      api.serverRunning(id).then((status) => {
+        if (active) setRunning(status);
+      }).catch(() => undefined);
     }, 3000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [id, toast]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [id]);
 
-  const save = async (cfg = config) => {
-    if (!cfg) return;
-    await api.saveServerConfig(id, cfg);
-    setConfig(cfg);
-  };
-  const start = async () => {
-    if (!config) return;
-    setBusy(true);
-    try {
-      await save(config);
-      await api.startServer(id);
-      setRunning(true);
-      toast("Server is starting. Watch Live console for startup logs.");
-    } catch (e) { toast(errText(e), "error"); }
-    finally { setBusy(false); }
-  };
-  const stop = async () => {
-    setBusy(true);
-    try { await api.stopServer(id); setRunning(false); toast("Server stopped"); }
-    catch (e) { toast(errText(e), "error"); }
-    finally { setBusy(false); }
-  };
-  const refreshInternetInfo = async () => {
-    setNetworkBusy(true);
-    try { setInternetInfo(await api.serverInternetInfo()); }
-    catch (e) { toast(errText(e), "error"); }
-    finally { setNetworkBusy(false); }
-  };
-  const copyAddress = async (address: string) => {
-    try { await navigator.clipboard.writeText(address); toast("Join address copied"); }
-    catch { toast("Could not access clipboard. Copy the address manually.", "error"); }
-  };
-
-  return <details style={{ marginTop: 10, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-    <summary style={{ cursor: "pointer", fontWeight: 600 }}>Server hosting</summary>
-    <div style={{ marginTop: 8, display: "grid", gap: 8 }}>
-      <div className="muted">Runs a separate server and world in this instance’s <code>server</code> folder. Supported: Vanilla and Fabric.</div>
-      {!supported && <div className="muted">This instance uses {loader}; server hosting for this loader is not supported yet.</div>}
-      {config && <>
-        <label className="row" style={{ gap: 8 }}>
-          <input type="checkbox" checked={config.onlineMode} disabled={running || busy} onChange={(e) => setConfig({ ...config, onlineMode: e.target.checked })} />
-          <span>Online mode (verify Microsoft/Minecraft accounts)</span>
-        </label>
-        {!config.onlineMode && <div style={{ color: "var(--warning, #fbbf24)" }}>
-          Offline mode accepts unverified names that can impersonate other players. Keep it private; do not expose it to the internet.
-        </div>}
-        <div className="row wrap">
-          <label>Port <input type="number" min={1024} max={65535} value={config.port} disabled={running || busy} onChange={(e) => setConfig({ ...config, port: Number(e.target.value) })} style={{ width: 90 }} /></label>
-          <label>Players <input type="number" min={1} max={100} value={config.maxPlayers} disabled={running || busy} onChange={(e) => setConfig({ ...config, maxPlayers: Number(e.target.value) })} style={{ width: 70 }} /></label>
+  return (
+    <div className="details-section" style={{ marginTop: 12 }}>
+      <div className="details-label">Server hosting</div>
+      <div className="srv-mini-card">
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+          <span className={"srv-badge " + (running ? "online" : "offline")}>
+            {running ? "ONLINE" : supported ? "READY" : "UNSUPPORTED"}
+          </span>
+          <span className="muted" style={{ fontSize: 11 }}>
+            {config ? `Port ${config.port}` : "Loading…"}
+          </span>
         </div>
-        <label className="row" style={{ gap: 8, alignItems: "flex-start" }}>
-          <input type="checkbox" checked={config.eulaAccepted} disabled={running || busy || config.eulaAccepted} onChange={(e) => setConfig({ ...config, eulaAccepted: e.target.checked })} />
-          <span>I have read and agree to the <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a>.</span>
-        </label>
-        <div className="muted">Players on this PC can connect to <code>localhost:{config.port}</code>. LAN/internet access may require firewall and router port-forwarding. Fabric server mods go in this server folder; client-only mods should not be copied.</div>
-        <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 10, display: "grid", gap: 7 }}>
-          <strong>Internet access</strong>
-          <div className="muted">Find your addresses, then forward TCP port {config.port} on your router to this PC’s LAN address and port {config.port}. Allow Java through your firewall when prompted. This launcher does not change router or firewall settings.</div>
-          <div className="muted">Address lookup contacts api.ipify.org to learn the public IP address visible to the internet.</div>
-          <div className="row wrap">
-            <button className="btn" disabled={networkBusy} onClick={refreshInternetInfo}>{networkBusy ? "Checking…" : "Show connection addresses"}</button>
-            {internetInfo?.publicIp && <button className="btn" onClick={() => copyAddress(`${internetInfo.publicIp}:${config.port}`)}>Copy internet address</button>}
-            {internetInfo?.lanIp && <button className="btn" onClick={() => copyAddress(`${internetInfo.lanIp}:${config.port}`)}>Copy LAN address</button>}
-          </div>
-          {internetInfo && <div className="muted" style={{ display: "grid", gap: 3 }}>
-            <span>LAN: <code>{internetInfo.lanIp ? `${internetInfo.lanIp}:${config.port}` : "unavailable"}</code></span>
-            <span>Internet: <code>{internetInfo.publicIp ? `${internetInfo.publicIp}:${config.port}` : "could not detect public IP"}</code></span>
-            <span>After forwarding, share the Internet address with friends. If it still cannot be reached, your ISP may use CGNAT or your router may block port forwarding.</span>
-          </div>}
-          {!config.onlineMode && <div style={{ color: "var(--warning, #fbbf24)" }}>Do not expose an Offline mode server to the internet: player names are not authenticated.</div>}
-        </div>
-        <div className="row wrap">
-          {!running ? <button className="btn primary" disabled={busy || !supported || !config.eulaAccepted} onClick={start}>{busy ? "Starting…" : "Start server"}</button>
-            : <button className="btn danger" disabled={busy} onClick={stop}>{busy ? "Stopping…" : "Stop server"}</button>}
-          <button className="btn" disabled={busy} onClick={() => save().then(() => toast("Server settings saved")).catch((e) => toast(errText(e), "error"))}>Save settings</button>
-          <button className="btn" onClick={() => api.openServerFolder(id).catch((e) => toast(errText(e), "error"))}>Open server folder</button>
-        </div>
-      </>}
-      {!config && <div className="muted">Loading server settings…</div>}
+        <button
+          className="btn block"
+          onClick={() => {
+            select(id);
+            setPage("servers");
+          }}
+        >
+          <Icon name="server" /> Open Server Manager
+        </button>
+      </div>
     </div>
-  </details>;
+  );
 }

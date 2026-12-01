@@ -22,6 +22,15 @@ impl Paths {
     pub fn instance_dir(&self, id: &str) -> PathBuf {
         self.instances().join(id)
     }
+    pub fn servers(&self) -> PathBuf {
+        self.root.join("servers")
+    }
+    pub fn standalone_server_dir(&self, id: &str) -> PathBuf {
+        self.servers().join(id)
+    }
+    pub fn standalone_server_file(&self, id: &str) -> PathBuf {
+        self.standalone_server_dir(id).join("server.json")
+    }
     pub fn instance_file(&self, id: &str) -> PathBuf {
         self.instance_dir(id).join("instance.json")
     }
@@ -65,6 +74,7 @@ impl Paths {
     pub fn ensure_base(&self) -> std::io::Result<()> {
         for d in [
             self.instances(),
+            self.servers(),
             self.libraries(),
             self.assets(),
             self.versions(),

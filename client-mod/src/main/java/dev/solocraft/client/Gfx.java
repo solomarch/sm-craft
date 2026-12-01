@@ -95,6 +95,8 @@ public final class Gfx {
         }
     }
 
+    private static Object keyCategory;
+
     /** Creates a key binding on any version (the category argument changed type in 1.21.9). */
     public static KeyBinding newKey(String translationKey, int code) {
         try {
@@ -105,27 +107,30 @@ public final class Gfx {
             }
             if (ctor == null) throw new IllegalStateException("no matching KeyBinding constructor");
             Class<?> cat = ctor.getParameterTypes()[3];
-            Object catObj = null;
-            if (cat == String.class) {
-                catObj = "key.category.solocraft.main";
-            } else {
-                for (Method m : cat.getMethods()) {
-                    Class<?>[] p = m.getParameterTypes();
-                    if (Modifier.isStatic(m.getModifiers()) && p.length == 1 && p[0] == Identifier.class && m.getReturnType() == cat) {
-                        catObj = m.invoke(null, Identifier.of("solocraft", "main"));
-                        break;
+            Object catObj = keyCategory;
+            if (catObj == null) {
+                if (cat == String.class) {
+                    catObj = "key.category.solocraft.main";
+                } else {
+                    for (Method m : cat.getMethods()) {
+                        Class<?>[] p = m.getParameterTypes();
+                        if (Modifier.isStatic(m.getModifiers()) && p.length == 1 && p[0] == Identifier.class && m.getReturnType() == cat) {
+                            catObj = m.invoke(null, Identifier.of("solocraft", "main"));
+                            break;
+                        }
+                    }
+                    if (catObj == null) {
+                        for (var f : cat.getFields()) {
+                            if (Modifier.isStatic(f.getModifiers()) && f.getType() == cat) { catObj = f.get(null); break; }
+                        }
                     }
                 }
-                if (catObj == null) {
-                    for (var f : cat.getFields()) {
-                        if (Modifier.isStatic(f.getModifiers()) && f.getType() == cat) { catObj = f.get(null); break; }
-                    }
-                }
+                if (catObj != null) keyCategory = catObj;
             }
             if (catObj == null) throw new IllegalStateException("no key category available");
             return (KeyBinding) ctor.newInstance(translationKey, InputUtil.Type.KEYSYM, code, catObj);
         } catch (Throwable t) {
-            SoloClient.LOG.error("Could not create the menu key: {}", t.toString());
+            SoloClient.LOG.error("Could not create the key binding '{}': {}", translationKey, t.toString());
             return null;
         }
     }

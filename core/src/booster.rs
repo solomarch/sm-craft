@@ -232,16 +232,17 @@ pub fn recommend(hw: &Hardware) -> Tier {
 pub fn make_plan(hw: &Hardware, tier: Tier, already_boosted: bool) -> Plan {
     let ram = if hw.ram_mb == 0 { 8192 } else { hw.ram_mb };
     let (max_ram, render, sim, entity, particles, graphics, clouds, ao, blend, mip, shadows, fps): (u64, u32, u32, &str, u32, u32, &str, bool, u32, u32, bool, u32) = match tier {
-        Tier::Potato => ((ram * 2 / 5).clamp(1536, 3072), 12, 12, "0.5", 2, 0, "false", false, 1, 0, false, 120),
-        Tier::Balanced => ((ram / 4).clamp(3072, 6144), 12, 12, "0.75", 1, 1, "false", true, 3, 2, true, 144),
-        Tier::Performance => ((ram / 4).clamp(4096, 8192), 14, 12, "1.0", 1, 1, "false", true, 5, 4, true, 260),
+        Tier::Potato => ((ram * 2 / 5).clamp(1536, 3072), 10, 8, "0.5", 2, 0, "false", false, 0, 0, false, 120),
+        Tier::Balanced => ((ram / 4).clamp(3072, 6144), 12, 10, "0.75", 1, 1, "false", true, 1, 2, false, 165),
+        Tier::Performance => ((ram / 4).clamp(4096, 8192), 12, 12, "0.85", 2, 1, "false", true, 2, 4, false, 260),
     };
     // never give the game more than 60% of the RAM
     let max_ram = max_ram.min(ram * 3 / 5) as u32;
     let min_ram = if tier == Tier::Potato { 512 } else { 1024 };
     let mut jvm = String::from(
-        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=80 \
-         -XX:+DisableExplicitGC -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1ReservePercent=20 \
+        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=35 \
+         -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem \
+         -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1ReservePercent=15 \
          -XX:InitiatingHeapOccupancyPercent=15",
     );
     if max_ram >= 4096 {
@@ -279,20 +280,54 @@ pub fn make_plan(hw: &Hardware, tier: Tier, already_boosted: bool) -> Plan {
 /// Sodium's settings for a tier, merged into the file it already has.
 fn sodium_patch(tier: Tier, hw: &Hardware) -> serde_json::Value {
     let fast = tier == Tier::Potato;
-    let threads = if tier == Tier::Performance { hw.threads.saturating_sub(2).clamp(1, 12) } else { 0 };
+    let threads = if tier == Tier::Performance {
+        (hw.threads / 2).clamp(2, 8)
+    } else if tier == Tier::Balanced {
+        (hw.threads / 3).clamp(1, 4)
+    } else {
+        0
+    };
+    let ahead = if fast { 1 } else { 2 };
     serde_json::json!({
         "quality": {
             "weather_quality": if fast { "FAST" } else { "DEFAULT" },
-            "leaves_quality": if fast { "FAST" } else { "DEFAULT" }
+            "leaves_quality": if fast { "FAST" } else { "DEFAULT" },
+            "improved_fluid_shaping": false,
+            "use_closest_point_entity_sort": false
         },
         "performance": {
             "chunk_builder_threads": threads,
+            "chunk_build_defer_mode": "ALWAYS",
             "always_defer_chunk_updates_v2": true,
             "animate_only_visible_textures": true,
             "use_entity_culling": true,
             "use_fog_occlusion": true,
             "use_block_face_culling": true,
             "use_no_error_g_l_context": true
+        },
+        "advanced": {
+            "cpu_render_ahead_limit": ahead
+        }
+    })
+}
+
+/// Sodium Extra tweaks merged when `config/sodium-extra-options.json` is present or installed.
+fn sodium_extra_patch(tier: Tier) -> serde_json::Value {
+    let potato = tier == Tier::Potato;
+    serde_json::json!({
+        "animation_settings": {
+            "animation": !potato,
+            "water": !potato,
+            "lava": !potato
+        },
+        "particle_settings": {
+            "particles": true,
+            "rain_splash": false,
+            "block_break": !potato,
+            "block_breaking": !potato
+        },
+        "extra_settings": {
+            "steady_debug_hud": true
         }
     })
 }
@@ -340,6 +375,8 @@ struct Backup {
     min_ram_mb: u32,
     max_ram_mb: u32,
     jvm_args: String,
+    #[serde(default)]
+    use_nvidia_gpu: bool,
     /// path inside .minecraft -> old content (None = the file did not exist)
     files: BTreeMap<String, Option<String>>,
     installed_mods: Vec<String>,
@@ -395,6 +432,7 @@ pub async fn apply(
         min_ram_mb: inst.min_ram_mb,
         max_ram_mb: inst.max_ram_mb,
         jvm_args: inst.jvm_args.clone(),
+        use_nvidia_gpu: inst.use_nvidia_gpu,
         ..Default::default()
     });
     let mods = if modrinth::loader_filter(&inst.loader).is_empty() {
@@ -419,7 +457,7 @@ pub async fn apply(
     let old = std::fs::read_to_string(game.join("options.txt")).unwrap_or_default();
     std::fs::write(game.join("options.txt"), patch_options(&old, &plan.options)).context("writing options.txt")?;
 
-    // 3. Sodium (only when it is installed)
+    // 3. Sodium & Sodium Extra (only when installed)
     let sodium_installed = mods
         .as_ref()
         .map(|r| r.installed.iter().any(|m| m.project_id == "AANobbMI" || m.title.to_lowercase() == "sodium"))
@@ -439,12 +477,34 @@ pub async fn apply(
         std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
     }
 
-    // 4. memory and JVM flags
+    let sodium_extra_installed = mods
+        .as_ref()
+        .map(|r| r.installed.iter().any(|m| m.project_id == "PtjYWJkn" || m.title.to_lowercase() == "sodium extra"))
+        .unwrap_or(false)
+        || std::fs::read_dir(game.join("mods"))
+            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("sodium-extra")))
+            .unwrap_or(false);
+    if sodium_extra_installed {
+        let rel = "config/sodium-extra-options.json";
+        remember_file(&mut backup, &game, rel)?;
+        let mut cur: serde_json::Value = std::fs::read_to_string(game.join(rel))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        merge_json(&mut cur, &sodium_extra_patch(t));
+        std::fs::create_dir_all(game.join("config"))?;
+        std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
+    }
+
+    // 4. memory, JVM flags, and GPU offload
     std::fs::write(backup_path(paths, &inst.id), serde_json::to_string_pretty(&backup)?)?;
     let mut updated = inst.clone();
     updated.min_ram_mb = plan.min_ram_mb;
     updated.max_ram_mb = plan.max_ram_mb;
     updated.jvm_args = plan.jvm_args.clone();
+    if hw.discrete_gpu {
+        updated.use_nvidia_gpu = true;
+    }
     store.save_instance(&updated)?;
     Ok(BoostReport { plan, mods, notes })
 }
@@ -468,6 +528,7 @@ pub fn undo(paths: &Paths, store: &Store, inst: &Instance) -> Result<()> {
     updated.min_ram_mb = b.min_ram_mb;
     updated.max_ram_mb = b.max_ram_mb;
     updated.jvm_args = b.jvm_args.clone();
+    updated.use_nvidia_gpu = b.use_nvidia_gpu;
     store.save_instance(&updated)?;
     std::fs::remove_file(backup_path(paths, &inst.id))?;
     Ok(())

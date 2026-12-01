@@ -121,7 +121,7 @@ export function ScanModal() {
             <div className="scanstate">
               No instances from other launchers were found in the usual places.
               <div className="muted" style={{ marginTop: 4 }}>
-                Checked: Minecraft Launcher, Prism / PolyMC / MultiMC, CurseForge app and Modrinth App.
+                Checked: Minecraft Launcher, Prism / PolyMC / MultiMC, and Modrinth App.
               </div>
             </div>
           ) : (

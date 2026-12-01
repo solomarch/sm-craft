@@ -35,8 +35,21 @@ pub fn detect(zip_path: &Path) -> Result<Kind> {
             return Ok(Kind::Prism { prefix });
         }
     }
-    if names.iter().any(|n| n == "manifest.json") && names.iter().any(|n| n.starts_with("overrides/")) {
-        return Ok(Kind::CurseForge);
+    if names.iter().any(|n| n == "manifest.json") {
+        if names.iter().any(|n| n.starts_with("overrides/")) {
+            return Ok(Kind::CurseForge);
+        }
+        let f2 = std::fs::File::open(zip_path).context("opening the file")?;
+        if let Ok(mut z2) = zip::ZipArchive::new(f2) {
+            if let Ok(mut entry) = z2.by_name("manifest.json") {
+                let mut s = String::new();
+                if entry.read_to_string(&mut s).is_ok()
+                    && serde_json::from_str::<crate::curseforge::CfManifest>(&s).is_ok()
+                {
+                    return Ok(Kind::CurseForge);
+                }
+            }
+        }
     }
     Ok(Kind::Unknown)
 }
@@ -89,11 +102,9 @@ pub async fn import_file(
     match kind {
         Kind::Modrinth => install_mrpack_file(store, file, name, group, sink, task).await,
         Kind::Prism { prefix } => import_prism(store, file, &prefix, name, group, sink, task).await,
-        Kind::CurseForge => Err(anyhow!(
-            "This is a CurseForge modpack. SM Craft cannot install those yet (they need a CurseForge API key). Modrinth .mrpack files and Prism/MultiMC instance zips work."
-        )),
+        Kind::CurseForge => crate::curseforge::install_zip_file(store, file, name, group, sink, task).await,
         Kind::Unknown => Err(anyhow!(
-            "SM Craft did not recognise this archive. Supported: Modrinth .mrpack (or .zip), and Prism/MultiMC/PolyMC instance exports."
+            "SM Craft did not recognise this archive. Supported: Modrinth .mrpack, CurseForge .zip (manifest.json), and Prism/MultiMC/PolyMC exports."
         )),
     }
 }

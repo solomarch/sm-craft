@@ -1,20 +1,10 @@
-# SM Craft Client feature plan
+# SM Craft Client (solocraft-client) — Features (v1.4.1)
 
-Reference image: `/home/solo/Work/2_catalog.webp`. Keep the mod menu translucent over the blurred game view. Continue to avoid auto-clickers, attack/reach changes, X-ray, automation that can spam servers, or other ban-risk behavior.
+- **Menu & Studio UI (Right Shift)**: Obsidian Glass + Deep OLED Studio UI (`MenuScreen`, `KeybindPanel`) with 6 accent themes (Sunset, Emerald, Sky, Violet, Rose, Amber), searchable modules, Quick Profiles (`PvP Minimal`, `SMP Clean`, `Max FPS`), and scrollable categorized Settings.
+- **HUD & HUD Editor**: Obsidian Glass HUD boxes with optional 2px left accent bar, plus drag-and-drop HUD Editor (`HudEditorScreen`) with 4px snap grid, center-axis snap guides, and live coordinate badge.
+- **HUD Widgets**: FPS, Coordinates, CPS, Combo Counter, Keystrokes, Ping, Armor Status, Potion Effects, Memory, Clock, Direction, Day Counter, Server Address, Speed, Saturation, Item Counter, Biome, Light Level, Reach Display, Durability Alerts, Target Health, TNT Timer, Pack Display, Inventory HUD.
+- **Visual & PvP Tweaks (Non-Cheating)**: Zoom (`C`), Free Look (`Left Alt`), Crosshair Editor, Fullbright, No Hurt Camera, Time Changer (`Real`, `Day`, `Sunset`, `Midnight`), Weather Changer (`Real`, `Clear`, `Rain`, `Thunder`), Low Fire, Low Shield, Scoreboard Tweaks (hide red numbers / hide sidebar), Bossbar Tweaks.
+- **Utility**: Waypoint (`X`), Toggle Sprint, Toggle Sneak, Quick Perspective (`V`), Shulker Box Tooltip Preview (9x3 grid preview on hover), Copy Coordinates (`ActionModule`).
+- **Performance**: Lag Spike Detector, Frame Diagnostics, Optimization Mods detector, Max FPS Profile, FPS Boost (live reversible toggle), Memory Cleaner (`ActionModule`), Unfocused FPS Limit (15 FPS), Particle Limiter.
 
-## In game now
-
-- **HUD:** FPS, CPS, Ping, Coordinates, Keystrokes, Armor Status, Potion Effects, Memory, Clock, Direction, Day Counter, Server Address, Inventory HUD, Speed, Combo Counter, Saturation, Item Counter, Biome, Light Level, Reach Display (read-only target distance), Durability Alerts, Target Health, TNT Timer, Pack Display, Waypoint, and Lag Spike Detector.
-- **Visual:** Zoom, Free Look, Crosshair Editor, Fullbright, and No Hurt Camera.
-- **Utility:** Toggle Sprint, Toggle Sneak, Quick Perspective, and Waypoint.
-- **Performance:** Lag Spike Detector, Unfocused FPS Limit, Particle Limiter, optional rolling 10-second Frame Diagnostics (average FPS, average frame time and 1% low), Optimization Mods HUD, and a one-shot Max FPS Profile action. The profile preserves at least 12 render and simulation chunks, minimizes particles, turns clouds and entity shadows off, lowers entity distance, disables ambient occlusion and biome blending, disables VSync, and removes the FPS cap where the installed Minecraft version exposes the option. The integrated profile and diagnostics bring FPS Companion Max into SM Craft Client's translucent Right Shift menu; the launcher separately provides its device-aware FPS Booster and mod installation.
-
-## Still planned from the catalog
-
-- **HUD:** Scoreboard Tweaks, Bossbar Tweaks.
-- **Visual:** Hurt Cam (covered by No Hurt Camera), Low Fire, Low Shield, Block Outline, Damage Tint, Nametag Tweaks, Time Changer, Weather Changer, Menu Blur, Hit Colour, 1.8 Animations, Particle Multiplier.
-- **Utility:** Auto GG, Chat Macros, Chat Tools, Screenshot Tools, Minimap, Armor Swap Key, Shulker Preview, Better Tooltips, Raw Mouse Input, Mouse Tweaks, Sound Mixer, Auto Reconnect, Discord Presence, Copy Screenshot, Quick Join Servers, Server Notes, Keybind Profiles.
-- **Performance:** Auto Device Profile, Render Distance Tuner, Memory Cleaner, Smart Chunk Updates, Startup JVM Tuning.
-- **Cosmetics (later):** Capes, Hats, Wings, Pets.
-
-Items remain planned until they have working behavior and have been verified in game. Features that alter combat reach, automate clicks/chat, or reveal hidden blocks stay excluded.
+**Explicitly excluded:** reach modification, auto-clickers, killaura/aimbot, X-ray, and chat spam features.

@@ -96,11 +96,18 @@ public final class Modules {
             }
 
             private void box(DrawContext c, int x, int y, int w, int h, String label, boolean down) {
-                int col = down ? (Config.get().accentColor() & 0x00FFFFFF) | 0xC0000000 : 0x90000000;
-                Hud.round(c, x, y, w, h, col);
+                Config cfg = Config.get();
+                if (cfg.glassHud) {
+                    int fill = down ? cfg.accentWithAlpha(0xB8) : 0xBD090C12;
+                    int border = down ? cfg.accentColor() : 0x26FFFFFF;
+                    Hud.glassPanel(c, x, y, w, h, fill, border);
+                } else {
+                    int col = down ? (cfg.accentColor() & 0x00FFFFFF) | 0xC0000000 : 0x90000000;
+                    Hud.round(c, x, y, w, h, col);
+                }
                 if (!label.isEmpty()) {
                     int tw = Hud.tr().getWidth(label);
-                    Gfx.text(c, Hud.tr(), label, x + (w - tw) / 2, y + (h - Hud.tr().fontHeight) / 2 + 1, 0xFFFFFFFF, Config.get().shadow);
+                    Gfx.text(c, Hud.tr(), label, x + (w - tw) / 2, y + (h - Hud.tr().fontHeight) / 2 + 1, 0xFFF1F5F9, cfg.shadow);
                 }
             }
         });
@@ -387,7 +394,11 @@ public final class Modules {
                 MinecraftClient mc = mc();
                 if (mc.player == null) return new int[]{0, 0};
                 int w = 9 * 18 + 6, h = 3 * 18 + 6;
-                if (Config.get().background) Hud.round(c, x, y, w, h, 0x90000000);
+                Config cfg = Config.get();
+                if (cfg.background) {
+                    if (cfg.glassHud) Hud.glassPanel(c, x, y, w, h, 0xC2090C12, 0x28FFFFFF);
+                    else Hud.round(c, x, y, w, h, 0x90000000);
+                }
                 var inv = mc.player.getInventory();
                 for (int i = 0; i < 27; i++) {
                     ItemStack st = inv.getStack(9 + i);
@@ -554,79 +565,216 @@ public final class Modules {
 
         ALL.add(new Module("hurtcam", "No Hurt Camera", "Disables the camera tilt when you take damage.", "Visual", false, false, 0, 0) {
             private Object saved;
-            private Object option(MinecraftClient mc) throws Exception {
-                for (var method : mc.options.getClass().getMethods()) {
-                    if (method.getParameterCount() == 0 && method.getName().toLowerCase(java.util.Locale.ROOT).contains("damagetilt"))
-                        return method.invoke(mc.options);
-                }
-                throw new NoSuchMethodException("damage tilt option");
-            }
-            @Override public void stop(MinecraftClient mc) { restore(mc); }
             private void restore(MinecraftClient mc) {
-                if (saved == null) return;
-                try { Gfx.rawSet(option(mc), saved); } catch (Exception ignored) {}
+                if (saved == null || mc == null || mc.options == null) return;
+                try { PerformanceIntegration.setOption(mc.options.getDamageTiltStrength(), saved, false); } catch (Throwable ignored) {}
                 saved = null;
             }
+            @Override public void stop(MinecraftClient mc) { restore(mc); }
             @Override public void tick(MinecraftClient mc) {
+                if (mc == null || mc.options == null) return;
                 try {
-                    Object opt = option(mc);
+                    var opt = mc.options.getDamageTiltStrength();
                     if (isEnabled()) {
-                        if (saved == null) saved = Gfx.rawGet(opt);
-                        Gfx.rawSet(opt, saved instanceof Double ? 0.0d : 0.0f);
+                        if (saved == null) saved = PerformanceIntegration.getOptionValue(opt);
+                        PerformanceIntegration.setOption(opt, saved instanceof Double ? 0.0d : 0.0f, false);
                     } else if (saved != null) restore(mc);
-                } catch (Exception ignored) { /* unavailable versions simply leave the option alone */ }
+                } catch (Throwable ignored) { }
             }
         });
 
-        ALL.add(new Module("unfocusedfps", "Unfocused FPS Limit", "Temporarily caps the game at 30 FPS while its window is unfocused.", "Performance", false, false, 0, 0) {
+        ALL.add(new Module("unfocusedfps", "Unfocused FPS Limit", "Temporarily caps the game at 15 FPS while its window is unfocused.", "Performance", false, false, 0, 0) {
             private Object saved;
-            private Object option(MinecraftClient mc) throws Exception {
-                for (var method : mc.options.getClass().getMethods())
-                    if (method.getName().equals("getMaxFps") && method.getParameterCount() == 0) return method.invoke(mc.options);
-                throw new NoSuchMethodException("max FPS option");
-            }
+            private boolean throttled;
             private void restore(MinecraftClient mc) {
-                if (saved == null) return;
-                try { Gfx.rawSet(option(mc), saved); } catch (Exception ignored) {}
+                if (saved == null || mc == null || mc.options == null) return;
+                try { PerformanceIntegration.setOption(mc.options.getMaxFps(), saved, false); } catch (Throwable ignored) {}
                 saved = null;
+                throttled = false;
             }
             @Override public void stop(MinecraftClient mc) { restore(mc); }
             @Override public void tick(MinecraftClient mc) {
+                if (mc == null || mc.options == null) return;
                 try {
-                    Object opt = option(mc);
+                    var opt = mc.options.getMaxFps();
                     if (!isEnabled()) { restore(mc); return; }
-                    if (saved == null) saved = Gfx.rawGet(opt);
-                    if (!mc.isWindowFocused() && saved instanceof Integer fps) Gfx.rawSet(opt, Math.min(fps, 30));
-                    else Gfx.rawSet(opt, saved);
-                } catch (Exception ignored) { }
+                    if (saved == null) saved = PerformanceIntegration.getOptionValue(opt);
+                    if (!mc.isWindowFocused() && saved instanceof Integer fps) {
+                        if (!throttled) {
+                            PerformanceIntegration.setOption(opt, Math.min(fps, 15), false);
+                            throttled = true;
+                        }
+                    } else if (throttled) {
+                        PerformanceIntegration.setOption(opt, saved, false);
+                        throttled = false;
+                    }
+                } catch (Throwable ignored) { }
             }
         });
 
         ALL.add(new Module("particlelimiter", "Particle Limiter", "Temporarily uses minimal particles to reduce particle load.", "Performance", false, false, 0, 0) {
             private Object saved;
-            private Object option(MinecraftClient mc) throws Exception {
-                for (var method : mc.options.getClass().getMethods())
-                    if (method.getName().equals("getParticles") && method.getParameterCount() == 0) return method.invoke(mc.options);
-                throw new NoSuchMethodException("particle option");
-            }
             private void restore(MinecraftClient mc) {
-                if (saved == null) return;
-                try { Gfx.rawSet(option(mc), saved); } catch (Exception ignored) {}
+                if (saved == null || mc == null || mc.options == null) return;
+                try { PerformanceIntegration.setOption(mc.options.getParticles(), saved, true); } catch (Throwable ignored) {}
                 saved = null;
             }
             @Override public void stop(MinecraftClient mc) { restore(mc); }
             @Override public void tick(MinecraftClient mc) {
+                if (mc == null || mc.options == null) return;
                 try {
-                    Object opt = option(mc);
+                    var opt = mc.options.getParticles();
                     if (!isEnabled()) { restore(mc); return; }
-                    if (saved == null) saved = Gfx.rawGet(opt);
-                    if (saved instanceof Enum<?> e) {
-                        for (Object value : e.getDeclaringClass().getEnumConstants())
-                            if (value.toString().equalsIgnoreCase("MINIMAL")) { Gfx.rawSet(opt, value); break; }
+                    if (saved == null) {
+                        saved = PerformanceIntegration.getOptionValue(opt);
+                        PerformanceIntegration.setEnum(opt, "Particles", "MINIMAL", null, null);
                     }
-                } catch (Exception ignored) { }
+                } catch (Throwable ignored) { }
             }
         });
+
+        ALL.add(new Module("fpsboost", "FPS Boost", "Live FPS optimization: lowers biome blend, entity distance, clouds, shadows, and particles.", "Performance", false, false, 0, 0) {
+            private Object savedBlend, savedClouds, savedEntityDist, savedShadows, savedParticles;
+            private boolean active;
+
+            private void restore(MinecraftClient mc) {
+                if (!active || mc == null || mc.options == null) return;
+                try {
+                    if (savedBlend != null) PerformanceIntegration.setOption(mc.options.getBiomeBlendRadius(), savedBlend, true);
+                    if (savedClouds != null) PerformanceIntegration.setOption(mc.options.getCloudRenderMode(), savedClouds, true);
+                    if (savedEntityDist != null) PerformanceIntegration.setOption(mc.options.getEntityDistanceScaling(), savedEntityDist, true);
+                    if (savedShadows != null) PerformanceIntegration.setOption(mc.options.getEntityShadows(), savedShadows, true);
+                    if (savedParticles != null) PerformanceIntegration.setOption(mc.options.getParticles(), savedParticles, true);
+                } catch (Throwable ignored) {}
+                savedBlend = savedClouds = savedEntityDist = savedShadows = savedParticles = null;
+                active = false;
+            }
+
+            @Override public void stop(MinecraftClient mc) { restore(mc); }
+            @Override public void onToggle(boolean on) {
+                if (!on) restore(mc());
+            }
+            @Override public void tick(MinecraftClient mc) {
+                if (mc == null || mc.options == null) return;
+                if (!isEnabled()) { restore(mc); return; }
+                if (active) return;
+                try {
+                    savedBlend = PerformanceIntegration.getOptionValue(mc.options.getBiomeBlendRadius());
+                    savedClouds = PerformanceIntegration.getOptionValue(mc.options.getCloudRenderMode());
+                    savedEntityDist = PerformanceIntegration.getOptionValue(mc.options.getEntityDistanceScaling());
+                    savedShadows = PerformanceIntegration.getOptionValue(mc.options.getEntityShadows());
+                    savedParticles = PerformanceIntegration.getOptionValue(mc.options.getParticles());
+
+                    if (savedBlend instanceof Integer b && b > 1)
+                        PerformanceIntegration.setOption(mc.options.getBiomeBlendRadius(), 1, true);
+                    PerformanceIntegration.setOption(mc.options.getCloudRenderMode(), net.minecraft.client.option.CloudRenderMode.OFF, true);
+                    if (savedEntityDist instanceof Double d && d > 0.75d)
+                        PerformanceIntegration.setOption(mc.options.getEntityDistanceScaling(), 0.75d, true);
+                    PerformanceIntegration.setOption(mc.options.getEntityShadows(), false, true);
+                    PerformanceIntegration.setEnum(mc.options.getParticles(), "Particles", "MINIMAL", null, null);
+                    active = true;
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        ALL.add(new Module("timechanger", "Time Changer", "Visually overrides the world time of day (Day, Sunset, Midnight in Settings).", "Visual", false, false, 0, 0) {
+            @Override
+            public void onToggle(boolean on) {
+                if (on && Config.get().timeMode == 0) Config.get().timeMode = 1;
+            }
+        });
+
+        ALL.add(new Module("weatherchanger", "Weather Changer", "Visually overrides local rain and thunder (mode in Settings).", "Visual", false, false, 0, 0) {
+            @Override
+            public void onToggle(boolean on) {
+                if (on && Config.get().weatherMode == 0) Config.get().weatherMode = 1;
+            }
+        });
+
+        ALL.add(new Module("lowfire", "Low Fire", "Lowers the first-person burning overlay for better combat visibility.", "Visual", true, false, 0, 0) {});
+
+        ALL.add(new Module("lowshield", "Low Shield", "Lowers held shields slightly so less of your screen is blocked.", "Visual", true, false, 0, 0) {});
+
+        ALL.add(new Module("scoreboardtweaks", "Scoreboard Tweaks", "Hides red sidebar numbers or hides the scoreboard (options in Settings).", "Visual", false, false, 0, 0) {
+            @Override
+            public void tick(MinecraftClient mc) {
+                try {
+                    Compat.applyScoreboardNumbers(mc, isEnabled() && Config.get().hideScoreNumbers);
+                } catch (Throwable ignored) {}
+            }
+
+            @Override
+            public void onToggle(boolean on) {
+                try {
+                    Compat.applyScoreboardNumbers(mc(), on && Config.get().hideScoreNumbers);
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        ALL.add(new Module("bossbartweaks", "Bossbar Tweaks", "Hides top server bossbars when cluttering your screen (Settings).", "Visual", false, false, 0, 0) {
+            @Override
+            public void onToggle(boolean on) {
+                if (on && !Config.get().hideBossbar) Config.get().hideBossbar = true;
+            }
+        });
+
+        ALL.add(new Module("shulkerpreview", "Shulker Preview", "Shows a 9x3 grid preview when hovering a Shulker Box in inventories.", "Utility", true, false, 0, 0) {});
+
+        ALL.add(new ActionModule("copycoords", "Copy Coords", "Copies your current XYZ coordinates and dimension to the clipboard.", "Utility", mc -> {
+            if (mc == null || mc.player == null) return "Join a world first to copy your coordinates.";
+            String dim = mc.world != null ? mc.world.getRegistryKey().getValue().getPath() : "world";
+            String coords = mc.player.getBlockX() + ", " + mc.player.getBlockY() + ", " + mc.player.getBlockZ() + " (" + dim + ")";
+            mc.keyboard.setClipboard(coords);
+            return "Copied coordinates: " + coords;
+        }));
+
+        ALL.add(new ActionModule("memcleaner", "Memory Cleaner", "Runs Java garbage collection to reclaim unused heap memory.", "Performance", mc -> {
+            Runtime rt = Runtime.getRuntime();
+            long before = (rt.totalMemory() - rt.freeMemory()) >> 20;
+            System.gc();
+            long after = (rt.totalMemory() - rt.freeMemory()) >> 20;
+            long freed = Math.max(0L, before - after);
+            return "Memory cleaner finished (" + freed + " MB freed, now " + after + " MB used).";
+        }));
+
+        Features.sync();
+    }
+
+    public static void applyProfile(String id, MinecraftClient mc) {
+        Config cfg = Config.get();
+        if ("pvp".equals(id)) {
+            setGroup(true, "fps", "cps", "keys", "armor", "effects", "targethealth", "combo", "tnttimer",
+                    "zoom", "freelook", "sprint", "lowfire", "lowshield", "scoreboardtweaks", "hurtcam", "timechanger");
+            setGroup(false, "coords", "biome", "light", "day", "clock", "memory", "invhud", "packdisplay", "saturation", "bossbartweaks");
+            cfg.timeMode = 1;
+            cfg.hideScoreNumbers = true;
+            cfg.hideScoreboard = false;
+            Chat.info("Applied PvP Minimal profile.");
+        } else if ("smp".equals(id)) {
+            setGroup(true, "fps", "coords", "ping", "armor", "effects", "direction", "biome",
+                    "shulkerpreview", "zoom", "freelook", "fullbright", "sprint", "waypoint", "lowfire", "lowshield");
+            setGroup(false, "timechanger", "weatherchanger", "tnttimer", "combo", "bossbartweaks");
+            cfg.timeMode = 0;
+            cfg.weatherMode = 0;
+            cfg.hideScoreboard = false;
+            cfg.hideBossbar = false;
+            Chat.info("Applied SMP Clean profile.");
+        } else if ("maxfps".equals(id)) {
+            setGroup(true, "fps", "fpsboost", "unfocusedfps", "particlelimiter", "lowfire");
+            setGroup(false, "keys", "armor", "effects", "invhud", "packdisplay", "tnttimer", "weatherchanger");
+            Chat.info(PerformanceIntegration.applyMaxFpsProfile(mc));
+        }
+        Features.sync();
+        Config.save();
+    }
+
+    private static void setGroup(boolean enabled, String... ids) {
+        java.util.Set<String> targets = java.util.Set.of(ids);
+        for (Module m : ALL) {
+            if (!(m instanceof ActionModule) && targets.contains(m.id)) {
+                m.setEnabled(enabled);
+            }
+        }
     }
 
     static String roman(int n) {

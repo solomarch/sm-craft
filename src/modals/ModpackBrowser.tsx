@@ -93,7 +93,10 @@ export function ModpackBrowser({ group }: { group: string }) {
     setDetailError(null);
     setName(h.title);
     try {
-      const [p, v] = await Promise.all([api.modrinthProject(h.projectId), api.modrinthVersions(h.projectId, [], null)]);
+      const [p, v] = await Promise.all([
+        api.modrinthProject(h.projectId),
+        api.modrinthVersions(h.projectId, [], null),
+      ]);
       setProject(p);
       setVersions(v);
       const firstOk = v.find((x) => supported(x));
@@ -234,9 +237,9 @@ export function ModpackBrowser({ group }: { group: string }) {
         />
       </div>
       <div className="row wrap" style={{ marginBottom: 6 }}>
-        {["fabric", "quilt", "any"].map((l) => (
+        {["fabric", "quilt", "forge", "neoforge", "any"].map((l) => (
           <button key={l} className={"pill" + (loader === l ? " on" : "")} onClick={() => setLoader(l)}>
-            {l === "any" ? "Any loader" : l[0].toUpperCase() + l.slice(1)}
+            {l === "any" ? "Any loader" : l === "neoforge" ? "NeoForge" : l[0].toUpperCase() + l.slice(1)}
           </button>
         ))}
         <span className="sep" />
@@ -255,7 +258,7 @@ export function ModpackBrowser({ group }: { group: string }) {
           <div className="empty">
             <h3>Could not reach Modrinth</h3>
             {error}
-            <div style={{ marginTop: 8 }}>
+            <div className="row" style={{ marginTop: 8, justifyContent: "center" }}>
               <button className="btn" onClick={() => run(0)}>
                 <Icon name="refresh" /> Try again
               </button>

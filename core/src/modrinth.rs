@@ -28,6 +28,8 @@ pub fn loader_filter(loader: &str) -> Vec<&'static str> {
         "fabric" => vec!["fabric"],
         "forge" => vec!["forge"],
         "neoforge" => vec!["neoforge"],
+        "paper" => vec!["paper", "purpur", "spigot", "bukkit"],
+        "purpur" => vec!["purpur", "paper", "spigot", "bukkit"],
         _ => vec![],
     }
 }
@@ -289,34 +291,34 @@ pub struct ModRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct ModManifest {
+pub(crate) struct ModManifest {
     /// keyed by SHA-1 of the jar
-    mods: HashMap<String, ModRecord>,
+    pub(crate) mods: HashMap<String, ModRecord>,
 }
 
 fn manifest_path(paths: &Paths, id: &str) -> PathBuf {
     paths.instance_dir(id).join("mods.json")
 }
 
-fn load_manifest(paths: &Paths, id: &str) -> ModManifest {
+pub(crate) fn load_manifest(paths: &Paths, id: &str) -> ModManifest {
     std::fs::read(manifest_path(paths, id))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 
-fn save_manifest(paths: &Paths, id: &str, m: &ModManifest) {
+pub(crate) fn save_manifest(paths: &Paths, id: &str, m: &ModManifest) {
     if let Ok(b) = serde_json::to_vec_pretty(m) {
         let _ = std::fs::write(manifest_path(paths, id), b);
     }
 }
 
-fn mods_dir(paths: &Paths, id: &str) -> PathBuf {
+pub(crate) fn mods_dir(paths: &Paths, id: &str) -> PathBuf {
     paths.game_dir(id).join("mods")
 }
 
 /// A file name that is safe to create inside the mods folder.
-fn safe_filename(name: &str) -> Result<String> {
+pub(crate) fn safe_filename(name: &str) -> Result<String> {
     let n = name.trim();
     if n.is_empty() || n.contains('/') || n.contains('\\') || n == "." || n == ".." || n.contains(':') {
         return Err(anyhow!("Unsafe file name in download: {name}"));
@@ -535,7 +537,7 @@ async fn resolve(
     Ok(Resolved { planned })
 }
 
-fn installed_project_ids(paths: &Paths, inst_id: &str) -> HashSet<String> {
+pub(crate) fn installed_project_ids(paths: &Paths, inst_id: &str) -> HashSet<String> {
     let dir = mods_dir(paths, inst_id);
     let m = load_manifest(paths, inst_id);
     let mut present: HashSet<String> = HashSet::new();
@@ -668,7 +670,14 @@ pub struct ModUpdate {
 
 pub async fn check_updates(paths: &Paths, inst: &Instance) -> Result<Vec<ModUpdate>> {
     let mods = list_mods(paths, &inst.id).await?;
-    let hashes: Vec<String> = mods.iter().filter(|m| m.project_id.is_some() && m.enabled).map(|m| m.sha1.clone()).collect();
+    let hashes: Vec<String> = mods
+        .iter()
+        .filter(|m| {
+            m.enabled
+                && m.project_id.as_deref().is_some_and(|p| !p.starts_with("cf:"))
+        })
+        .map(|m| m.sha1.clone())
+        .collect();
     if hashes.is_empty() {
         return Ok(vec![]);
     }
@@ -829,7 +838,7 @@ fn host_allowed(url: &str) -> bool {
         || (std::env::var("MODRINTH_API").is_ok() && url.starts_with("http://127.0.0.1"))
 }
 
-fn extract_overrides(zip_path: &Path, game_dir: &Path) -> Result<usize> {
+pub(crate) fn extract_overrides(zip_path: &Path, game_dir: &Path) -> Result<usize> {
     const MAX_OUTPUT: u64 = 8 * 1024 * 1024 * 1024;
     const MAX_ENTRIES: usize = 100_000;
     let f = std::fs::File::open(zip_path)?;

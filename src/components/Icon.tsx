@@ -21,6 +21,7 @@ const PATHS: Record<string, string> = {
   download: "M12 4v12M7 11l5 5 5-5M5 20h14",
   puzzle: "M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4H4a2 2 0 1 1 0-4h2V6h4z",
   refresh: "M20 11a8 8 0 1 0-2 6M20 4v7h-7",
+  server: "M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01",
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS | string }) {

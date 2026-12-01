@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { api, DayPlay, NewsItem, SearchHit, Shot, SkinInfo } from "../lib/api";
 import { errText } from "../lib/api";
 import { loaderLabel } from "../lib/format";
@@ -251,7 +251,9 @@ export function Home() {
             openModal("scan");
           }}
         >
-          <i style={{ background: "var(--accent)" }} />
+          <span className="qico" style={{ "--qc": "var(--accent)" } as CSSProperties}>
+            <Icon name="refresh" />
+          </span>
           <span>
             <b>Scan this PC</b>
             <small>Import from other launchers</small>
@@ -266,21 +268,27 @@ export function Home() {
             openModal("mods");
           }}
         >
-          <i style={{ background: "#ffd23f" }} />
+          <span className="qico" style={{ "--qc": "#fbbf24" } as CSSProperties}>
+            <Icon name="bolt" />
+          </span>
           <span>
             <b>FPS Booster</b>
             <small>Mods & settings tuned to this PC</small>
           </span>
         </button>
         <button className="qcard" onClick={() => toast("In game: press Right Shift, then open the Keybinds tab")}>
-          <i style={{ background: "#4de1ff" }} />
+          <span className="qico" style={{ "--qc": "#38bdf8" } as CSSProperties}>
+            <Icon name="sliders" />
+          </span>
           <span>
             <b>Keybinds</b>
             <small>Visual key manager (in game)</small>
           </span>
         </button>
         <button className="qcard" disabled={!cur} onClick={() => cur && api.openInstanceFolder(cur.id).catch((e) => toast(errText(e), "error"))}>
-          <i style={{ background: "#ff6ad5" }} />
+          <span className="qico" style={{ "--qc": "#f472b6" } as CSSProperties}>
+            <Icon name="folder" />
+          </span>
           <span>
             <b>Game folder</b>
             <small>{cur ? cur.name : "No instance yet"}</small>

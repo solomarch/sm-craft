@@ -34,6 +34,7 @@ public abstract class Module {
     public void setEnabled(boolean on) {
         Config.get().enabled.put(id, on);
         onToggle(on);
+        Features.sync();
     }
 
     public void onToggle(boolean on) {}

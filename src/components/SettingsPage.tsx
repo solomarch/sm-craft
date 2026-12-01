@@ -9,11 +9,13 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
   return <button className={"toggle" + (on ? " on" : "")} onClick={() => onChange(!on)} aria-pressed={on} />;
 }
 
-const THEMES: { id: Settings["theme"]; label: string; swatch: string }[] = [
-  { id: "sm-night", label: "SM Craft Night", swatch: "#15121c" },
-  { id: "sm-day", label: "SM Craft Day", swatch: "#efe6d8" },
+const THEMES: { id: Settings["theme"]; label: string; sub: string; bg: string; card: string }[] = [
+  { id: "sm-night", label: "Obsidian OLED", sub: "Deep slate glass", bg: "#0a1120", card: "#18243b" },
+  { id: "sm-obsidian", label: "Stealth Carbon", sub: "True OLED black", bg: "#020304", card: "#15171c" },
+  { id: "sm-dusk", label: "Neon Dusk", sub: "Midnight violet", bg: "#120924", card: "#29164d" },
+  { id: "sm-day", label: "Frosted Day", sub: "Crisp light glass", bg: "#dde5ef", card: "#ffffff" },
 ];
-const ACCENTS = ["#4ade80", "#60a5fa", "#f472b6", "#fbbf24", "#a78bfa", "#fb923c"];
+const ACCENTS = ["#ff7a45", "#4ade80", "#38bdf8", "#a78bfa", "#f472b6", "#fbbf24"];
 
 export function SettingsPage() {
   const settings = useApp((s) => s.settings);
@@ -183,8 +185,9 @@ export function SettingsPage() {
               className={"themecard" + (settings.theme === t.id ? " on" : "")}
               onClick={() => save({ theme: t.id })}
             >
-              <i style={{ background: t.swatch }} />
-              {t.label}
+              <i style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.card} 50%)` }} />
+              <strong>{t.label}</strong>
+              <small>{t.sub}</small>
             </button>
           ))}
         </div>

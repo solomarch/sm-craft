@@ -84,7 +84,7 @@ export function NewInstanceModal() {
             Custom
           </button>
           <button className={tab === "modpack" ? "on" : ""} onClick={() => setTab("modpack")}>
-            Modrinth modpacks
+            Modpacks
           </button>
           <button className={tab === "import" ? "on" : ""} onClick={() => setTab("import")}>
             Import file

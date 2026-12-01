@@ -1,5 +1,6 @@
 pub mod booster;
 pub mod clientmod;
+pub mod curseforge;
 pub mod diagnose;
 pub mod download;
 pub mod engine;

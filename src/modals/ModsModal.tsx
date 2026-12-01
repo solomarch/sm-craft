@@ -188,7 +188,7 @@ export function ModsModal() {
 
   const confirmInstall = () => {
     if (!plan) return;
-    const hit = plan.hit;
+    const { hit } = plan;
     setPlan(null);
     void guard("install", async () => {
       const done = await api.installMod(inst.id, hit.projectId);
@@ -244,7 +244,7 @@ export function ModsModal() {
                 Installed ({mods.length})
               </button>
               <button className={tab === "browse" ? "on" : ""} onClick={() => setTab("browse")}>
-                Browse Modrinth
+                Browse Mods
               </button>
               <div className="spacer" />
               <span className="muted" style={{ padding: "0 10px" }}>

@@ -6,6 +6,7 @@ import { useApp } from "./store/app";
 import { Rail } from "./components/Rail";
 import { Home } from "./components/Home";
 import { InstancesPage } from "./components/InstancesPage";
+import { ServersPage } from "./components/ServersPage";
 import { JavaPage } from "./components/JavaPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { StatusBar } from "./components/StatusBar";
@@ -48,17 +49,19 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [init]);
 
-  // old themes were removed: anyone still on one moves to SM Craft Night
+  const VALID_THEMES = ["sm-night", "sm-obsidian", "sm-dusk", "sm-day"] as const;
+
+  // migrate legacy themes to Obsidian OLED (sm-night)
   useEffect(() => {
     if (!ready) return;
-    if (settings.theme !== "sm-night" && settings.theme !== "sm-day") {
+    if (!VALID_THEMES.includes(settings.theme)) {
       void useApp.getState().saveSettings({ theme: "sm-night", accent: "#ff7a45" });
     }
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = document.documentElement;
-    el.dataset.theme = settings.theme === "sm-day" ? "sm-day" : "sm-night";
+    el.dataset.theme = VALID_THEMES.includes(settings.theme) ? settings.theme : "sm-night";
     el.dataset.density = settings.gridDensity;
     el.dataset.lite = String(settings.liteMode);
     el.style.setProperty("--accent", settings.accent);
@@ -72,9 +75,10 @@ export default function App() {
       <Rail />
       <div className="appcol">
       <UpdateBanner info={upd.info} />
-      <div className="main">
+      <div className={page === "instances" ? "main instances-main" : page === "servers" ? "main servers-main" : "main"}>
         {page === "home" && <Home />}
         {page === "instances" && <InstancesPage />}
+        {page === "servers" && <ServersPage />}
         {page === "java" && <JavaPage />}
         {page === "settings" && <SettingsPage />}
       </div>

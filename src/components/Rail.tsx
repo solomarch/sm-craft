@@ -4,6 +4,7 @@ import { Icon } from "./Icon";
 const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "home", label: "Home", icon: "home" },
   { id: "instances", label: "Instances", icon: "grid" },
+  { id: "servers", label: "Servers", icon: "server" },
   { id: "java", label: "Java", icon: "coffee" },
   { id: "settings", label: "Settings", icon: "sliders" },
 ];

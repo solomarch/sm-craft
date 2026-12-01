@@ -65,6 +65,8 @@ pub struct Settings {
     pub close_on_launch: bool,
     /// Azure application (client) ID used for Microsoft sign-in
     pub ms_client_id: String,
+    /// Optional CurseForge Core API key (from console.curseforge.com)
+    pub curseforge_api_key: String,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             default_max_ram_mb: 4096,
             close_on_launch: false,
             ms_client_id: String::new(),
+            curseforge_api_key: String::new(),
         }
     }
 }

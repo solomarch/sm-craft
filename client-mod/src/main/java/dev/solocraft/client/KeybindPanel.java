@@ -24,10 +24,10 @@ public final class KeybindPanel {
 
     private enum View { KEYBOARD, LIST }
 
-    private static final int TEXT = 0xFFE6E6EA, MUTED = 0xFF8B8B96, CARD = 0xFF202027, CARD_HOVER = 0xFF26262E;
-    private static final int RED = 0xFFEF4444, FREE = 0xFF17171C;
+    private static final int TEXT = 0xFFF1F5F9, MUTED = 0xFF94A3B8, CARD = 0xFF121824, CARD_HOVER = 0xFF192132;
+    private static final int RED = 0xFFFB7185, FREE = 0xFF0C1018, BORDER = 0x22FFFFFF;
     private static final String UNKNOWN = "key.keyboard.unknown";
-    private static final int[] PALETTE = {0xFF38BDF8, 0xFFC084FC, 0xFFFB923C, 0xFFF472B6, 0xFFFACC15, 0xFF2DD4BF, 0xFFA3E635, 0xFFFB7185};
+    private static final int[] PALETTE = {0xFF38BDF8, 0xFFA78BFA, 0xFFFF7A45, 0xFFF472B6, 0xFFFACC15, 0xFF2DD4BF, 0xFFA3E635, 0xFFFB7185};
 
     private View view = View.KEYBOARD;
     private boolean onlyConflicts;
@@ -324,10 +324,11 @@ public final class KeybindPanel {
     }
 
     private int button(DrawContext c, HitSink sink, TextRenderer tr, int x, int y, String label, boolean on, int mx, int my, Runnable a) {
-        int w = tr.getWidth(label) + 12;
+        int w = tr.getWidth(label) + 14;
         boolean hov = mx >= x && mx < x + w && my >= y && my < y + 16;
-        Hud.round(c, x, y, w, 16, on ? Config.get().accentColor() & 0x00FFFFFF | 0x66000000 : hov ? CARD_HOVER : CARD);
-        Gfx.text(c, tr, label, x + 6, y + 4, TEXT, false);
+        int accent = Config.get().accentColor();
+        Hud.glassPanel(c, x, y, w, 16, on ? Config.get().accentWithAlpha(0x36) : (hov ? CARD_HOVER : CARD), on ? accent : BORDER);
+        Gfx.text(c, tr, label, x + 7, y + 4, on ? accent : TEXT, false);
         sink.add(x, y, w, 16, a);
         return x + w + 4;
     }
@@ -437,15 +438,14 @@ public final class KeybindPanel {
                     boolean conflict = !key.equals(UNKNOWN) && byKey.getOrDefault(key, List.of()).size() > 1;
                     boolean inView = true;
                     boolean hov = mx >= x && mx < x + w && my >= cy && my < cy + rowH - 1;
-                    Hud.round(c, x, cy, w, rowH - 1, hov ? CARD_HOVER : CARD);
+                    Hud.glassPanel(c, x, cy, w, rowH - 1, hov ? CARD_HOVER : CARD, BORDER);
                     String nm = label(kb);
                     while (nm.length() > 3 && tr.getWidth(nm) > w - 130) nm = nm.substring(0, nm.length() - 1);
                     Gfx.text(c, tr, nm, x + 6, cy + 4, TEXT, false);
                     String kt = kb.isUnbound() ? "-" : kb.getBoundKeyLocalizedText().getString();
                     int kw = Math.max(46, tr.getWidth(kt) + 10);
                     int kx = x + w - kw - 46;
-                    Hud.round(c, kx, cy + 1, kw, rowH - 3, conflict ? 0xFF7F1D1D : 0xFF2A2A32);
-                    if (conflict) Gfx.border(c, kx, cy + 1, kw, rowH - 3, RED);
+                    Hud.glassPanel(c, kx, cy + 1, kw, rowH - 3, conflict ? 0xFF7F1D1D : 0xFF1A2233, conflict ? RED : BORDER);
                     Gfx.text(c, tr, kt, kx + (kw - tr.getWidth(kt)) / 2, cy + 4, TEXT, false);
                     String rs = "Reset";
                     int rx = x + w - 42;
@@ -467,25 +467,24 @@ public final class KeybindPanel {
     private void overlay(DrawContext c, int x, int y, int w, int h, String title, String subject, String hint,
                          String[] buttons, HitSink sink, Runnable... actions) {
         TextRenderer tr = Hud.tr();
-        int bw = Math.min(w - 20, 300), bh = 70;
+        int bw = Math.min(w - 20, 300), bh = 74;
         int bx = x + (w - bw) / 2, by = y + (h - bh) / 2;
-        c.fill(x, y, x + w, y + h, 0xB0000000);
-        Hud.round(c, bx, by, bw, bh, 0xFF1B1B21);
-        Gfx.border(c, bx, by, bw, bh, Config.get().accentColor());
-        Gfx.text(c, tr, title, bx + (bw - tr.getWidth(title)) / 2, by + 8, MUTED, false);
+        c.fill(x, y, x + w, y + h, 0xC005070B);
+        Hud.glassPanel(c, bx, by, bw, bh, 0xF20D121B, Config.get().accentColor());
+        Gfx.text(c, tr, title, bx + (bw - tr.getWidth(title)) / 2, by + 9, MUTED, false);
         String s = subject;
         while (s.length() > 3 && tr.getWidth(s) > bw - 16) s = s.substring(0, s.length() - 1);
-        Gfx.text(c, tr, s, bx + (bw - tr.getWidth(s)) / 2, by + 22, TEXT, true);
+        Gfx.text(c, tr, s, bx + (bw - tr.getWidth(s)) / 2, by + 23, TEXT, true);
         if (buttons == null) {
-            Gfx.text(c, tr, hint, bx + (bw - tr.getWidth(hint)) / 2, by + 44, 0xFFFBBF24, false);
+            Gfx.text(c, tr, hint, bx + (bw - tr.getWidth(hint)) / 2, by + 46, Config.get().accentColor(), false);
             return;
         }
         int cx = bx + 8;
         int each = (bw - 16 - 8) / 3;
         for (int i = 0; i < buttons.length; i++) {
-            Hud.round(c, cx, by + 44, each, 16, i == 0 ? Config.get().accentColor() & 0x00FFFFFF | 0xAA000000 : CARD);
-            Gfx.text(c, tr, buttons[i], cx + (each - tr.getWidth(buttons[i])) / 2, by + 48, TEXT, false);
-            sink.add(cx, by + 44, each, 16, actions[i]);
+            Hud.glassPanel(c, cx, by + 46, each, 17, i == 0 ? Config.get().accentWithAlpha(0xAA) : CARD, i == 0 ? Config.get().accentColor() : BORDER);
+            Gfx.text(c, tr, buttons[i], cx + (each - tr.getWidth(buttons[i])) / 2, by + 51, TEXT, false);
+            sink.add(cx, by + 46, each, 17, actions[i]);
             cx += each + 4;
         }
     }

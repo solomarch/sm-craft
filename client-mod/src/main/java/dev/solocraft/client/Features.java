@@ -5,11 +5,35 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.option.KeyBinding;
 import org.lwjgl.glfw.GLFW;
 
-/** State and helpers for Zoom, Free Look and the Crosshair Editor. */
+/** State and helpers for Zoom, Free Look, Crosshair, and visual/world mixins. */
 public final class Features {
     private Features() {}
 
     public static KeyBinding zoomKey, freeKey, perspectiveKey, waypointKey;
+
+    public static volatile boolean timeChangerOn;
+    public static volatile boolean weatherChangerOn;
+    public static volatile boolean lowFireOn = true;
+    public static volatile boolean lowShieldOn = true;
+    public static volatile boolean scoreboardTweaksOn;
+    public static volatile boolean bossbarTweaksOn;
+    public static volatile boolean shulkerPreviewOn = true;
+
+    public static void sync() {
+        for (Module m : Modules.ALL) {
+            boolean on = m.isEnabled() && !Hud.isBroken(m);
+            switch (m.id) {
+                case "timechanger" -> timeChangerOn = on;
+                case "weatherchanger" -> weatherChangerOn = on;
+                case "lowfire" -> lowFireOn = on;
+                case "lowshield" -> lowShieldOn = on;
+                case "scoreboardtweaks" -> scoreboardTweaksOn = on;
+                case "bossbartweaks" -> bossbarTweaksOn = on;
+                case "shulkerpreview" -> shulkerPreviewOn = on;
+                default -> {}
+            }
+        }
+    }
 
     public static final String[] CROSS_STYLES = {"Cross", "Dot", "Plus + dot", "Ring", "Corners"};
     public static final String[] CROSS_COLORS = {"White", "Red", "Green", "Cyan", "Yellow", "Pink"};

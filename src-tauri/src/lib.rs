@@ -145,32 +145,59 @@ fn running_instances(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+fn list_servers(state: State<'_, AppState>) -> Res<Vec<server::ServerEntry>> {
+    server::list_servers(state.engine.paths(), &state.engine.store, &state.servers).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn server_software_versions(software: String) -> Res<Vec<String>> {
+    server::software_versions(&software).await.map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn create_server(state: State<'_, AppState>, name: String, software: String, mc_version: String) -> Res<server::ServerEntry> {
+    server::create_server(state.engine.paths(), &name, &software, &mc_version).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn delete_server(state: State<'_, AppState>, id: String) -> Res<()> {
+    server::delete_server(state.engine.paths(), &state.servers, &id).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 fn server_config(state: State<'_, AppState>, id: String) -> Res<ServerConfig> {
-    state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     Ok(server::config(state.engine.paths(), &id))
 }
 
 #[tauri::command(rename_all = "camelCase")]
 fn save_server_config(state: State<'_, AppState>, id: String, config: ServerConfig) -> Res<()> {
-    state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     if state.servers.is_busy(&id) { return Err("Wait for server startup to finish or stop the server before changing its settings".into()); }
     server::save_config(state.engine.paths(), &id, &config).map_err(err)
 }
 
 #[tauri::command(rename_all = "camelCase")]
 async fn start_server(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    let instance = state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     let servers = state.servers.clone();
     let store = state.engine.store.clone();
     let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app));
-    server::start(&servers, &store, &instance.id, sink).await.map_err(err)
+    server::start(&servers, &store, &id, sink).await.map_err(err)
 }
 
 #[tauri::command(rename_all = "camelCase")]
 async fn stop_server(state: State<'_, AppState>, id: String) -> Res<bool> {
-    state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     let servers = state.servers.clone();
     tokio::task::spawn_blocking(move || servers.stop(&id)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn send_server_command(app: AppHandle, state: State<'_, AppState>, id: String, command: String) -> Res<()> {
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
+    let sink = TauriSink(app);
+    state.servers.send_command(&id, &command, &sink).map_err(err)
 }
 
 #[tauri::command]
@@ -180,16 +207,62 @@ async fn server_internet_info() -> Res<server::InternetInfo> {
 
 #[tauri::command(rename_all = "camelCase")]
 fn server_running(state: State<'_, AppState>, id: String) -> Res<bool> {
-    state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     Ok(state.servers.is_running(&id))
 }
 
 #[tauri::command(rename_all = "camelCase")]
 fn open_server_folder(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.engine.store.get_instance(&id).map_err(err)?;
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     let dir = server::server_dir(state.engine.paths(), &id);
     std::fs::create_dir_all(&dir).map_err(err)?;
     open::that(dir).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn list_server_addons(state: State<'_, AppState>, id: String) -> Res<(String, Vec<server::ServerAddon>)> {
+    server::list_addons(state.engine.paths(), &state.engine.store, &id).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn toggle_server_addon(state: State<'_, AppState>, id: String, filename: String, enabled: bool) -> Res<()> {
+    server::toggle_addon(state.engine.paths(), &state.engine.store, &id, &filename, enabled).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn delete_server_addon(state: State<'_, AppState>, id: String, filename: String) -> Res<()> {
+    server::delete_addon(state.engine.paths(), &state.engine.store, &id, &filename).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn install_server_addon(state: State<'_, AppState>, id: String, project_id: String) -> Res<String> {
+    server::install_addon_modrinth(state.engine.paths(), &state.engine.store, &id, &project_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_server_addons_folder(state: State<'_, AppState>, id: String, folder: String) -> Res<()> {
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
+    let sub = match folder.as_str() {
+        "plugins" | "mods" => folder.as_str(),
+        _ => return Err("Unknown addons folder".into()),
+    };
+    let dir = server::server_dir(state.engine.paths(), &id).join(sub);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    open::that(dir).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn read_server_properties(state: State<'_, AppState>, id: String) -> Res<String> {
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
+    server::read_properties(state.engine.paths(), &id).map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn save_server_properties(state: State<'_, AppState>, id: String, content: String) -> Res<()> {
+    server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
+    server::save_properties(state.engine.paths(), &state.servers, &id, &content).map_err(err)
 }
 
 #[tauri::command]
@@ -299,6 +372,94 @@ async fn modrinth_search(
     limit: u32,
 ) -> Res<SearchResult> {
     modrinth::search(&SearchQuery { query, project_type, mc_version, loader, categories, sort, offset, limit })
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_search(
+    state: State<'_, AppState>,
+    query: String,
+    project_type: String,
+    mc_version: Option<String>,
+    loader: Option<String>,
+    categories: Vec<String>,
+    sort: String,
+    offset: u32,
+    limit: u32,
+) -> Res<SearchResult> {
+    solocraft_core::curseforge::search(
+        &state.engine.store,
+        &SearchQuery { query, project_type, mc_version, loader, categories, sort, offset, limit },
+    )
+    .await
+    .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_project(state: State<'_, AppState>, project_id: String) -> Res<Project> {
+    solocraft_core::curseforge::get_project(&state.engine.store, &project_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_versions(
+    state: State<'_, AppState>,
+    project_id: String,
+    loaders: Vec<String>,
+    mc_version: Option<String>,
+) -> Res<Vec<Version>> {
+    let l: Vec<&str> = loaders.iter().map(|s| s.as_str()).collect();
+    solocraft_core::curseforge::list_versions(&state.engine.store, &project_id, &l, mc_version.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_install_modpack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    version_id: Option<String>,
+    name: Option<String>,
+    group: String,
+) -> Res<Instance> {
+    let sink = TauriSink(app);
+    solocraft_core::curseforge::install_modpack(
+        &state.engine.store,
+        &project_id,
+        version_id.as_deref(),
+        name.as_deref(),
+        &group,
+        &sink,
+    )
+    .await
+    .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_plan_mod_install(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: String,
+) -> Res<Vec<PlannedMod>> {
+    let inst = state.engine.store.get_instance(&id).map_err(err)?;
+    solocraft_core::curseforge::plan_mod_install(&state.engine.store, &inst, &project_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn curseforge_install_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    project_id: String,
+) -> Res<Vec<PlannedMod>> {
+    let inst = state.engine.store.get_instance(&id).map_err(err)?;
+    let sink = TauriSink(app);
+    solocraft_core::curseforge::install_mod(&state.engine.store, &inst, &project_id, &sink)
         .await
         .map_err(err)
 }
@@ -770,13 +931,25 @@ pub fn run() {
             launch_instance,
             kill_instance,
             running_instances,
+            list_servers,
+            server_software_versions,
+            create_server,
+            delete_server,
             server_config,
             save_server_config,
             start_server,
             stop_server,
+            send_server_command,
             server_internet_info,
             server_running,
             open_server_folder,
+            list_server_addons,
+            toggle_server_addon,
+            delete_server_addon,
+            install_server_addon,
+            open_server_addons_folder,
+            read_server_properties,
+            save_server_properties,
             open_instance_folder,
             open_data_folder,
             open_instance_subfolder,
@@ -787,6 +960,12 @@ pub fn run() {
             modrinth_project,
             modrinth_versions,
             install_modpack,
+            curseforge_search,
+            curseforge_project,
+            curseforge_versions,
+            curseforge_install_modpack,
+            curseforge_plan_mod_install,
+            curseforge_install_mod,
             import_modpack_file,
             ms_has_builtin,
             client_mod_status,
