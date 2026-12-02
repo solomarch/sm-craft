@@ -662,6 +662,7 @@ public class MenuScreen extends Screen {
 
     @Override
     public void close() {
+        Input.sticky(false);
         Config.save();
         super.close();
     }

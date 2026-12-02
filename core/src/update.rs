@@ -15,10 +15,19 @@ pub struct UpdateInfo {
     pub notes: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
 #[derive(Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: u64,
 }
 #[derive(Deserialize)]
 struct Release {
@@ -100,6 +109,34 @@ pub async fn check(current: &str) -> anyhow::Result<UpdateInfo> {
     info.download_url = pick_asset(&rel.assets).map(|a| a.browser_download_url.clone()).unwrap_or(rel.html_url);
     info.notes = rel.body.unwrap_or_default().chars().take(600).collect();
     Ok(info)
+}
+
+/// Lists downloadable assets from the latest published GitHub release (short timeout so offline launches never stall).
+pub async fn latest_assets() -> anyhow::Result<Vec<ReleaseAsset>> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo());
+    let resp = crate::download::client()
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    let rel: Release = resp.error_for_status()?.json().await?;
+    if rel.draft || rel.prerelease {
+        return Ok(Vec::new());
+    }
+    Ok(rel
+        .assets
+        .into_iter()
+        .filter(|a| url_allowed(&a.browser_download_url))
+        .map(|a| ReleaseAsset {
+            name: a.name,
+            url: a.browser_download_url,
+            size: a.size,
+        })
+        .collect())
 }
 
 /// Only GitHub addresses of the configured repository may be opened from the UI.

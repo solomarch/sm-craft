@@ -59,8 +59,11 @@ fi
 count=0
 for u in $(printf '%s\n' "$urls" | grep '/solocraft-client-.*\.jar$' || true); do
   f="$CLIENT_DIR/$(basename "$u")"
-  if [ ! -s "$f" ]; then
-    curl -fsSL -o "$f" "$u" && count=$((count + 1))
+  if curl -fsSL -z "$f" -o "$f.part" "$u" && [ -s "$f.part" ]; then
+    mv -f "$f.part" "$f"
+    count=$((count + 1))
+  else
+    rm -f "$f.part"
   fi
 done
 echo "SM Craft Client mod files: $(ls "$CLIENT_DIR" 2>/dev/null | grep -c '\.jar$' || true) available ($count new)."

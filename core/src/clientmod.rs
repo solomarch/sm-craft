@@ -7,7 +7,10 @@ use crate::modrinth;
 use crate::paths::Paths;
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Minecraft 1.20.x versions that have their own jar.
 const OLD_MC: [&str; 7] = ["1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"];
@@ -69,10 +72,14 @@ fn jars_in(dir: &Path, mc: &str) -> Vec<(Vec<u64>, std::time::SystemTime, PathBu
 /// working directory. When several are found the HIGHEST VERSION wins (then the newest file), so a
 /// freshly built jar is never hidden by an older downloaded one.
 pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
+    find_jar_info(paths, mc).map(|(_, p)| p)
+}
+
+fn find_jar_info(paths: &Paths, mc: &str) -> Option<(Vec<u64>, PathBuf)> {
     if let Ok(p) = std::env::var("SOLOCRAFT_CLIENT_JAR") {
         let p = PathBuf::from(p);
         if p.is_file() {
-            return Some(p);
+            return Some((vec![u64::MAX], p));
         }
     }
     let mut cands = vec![];
@@ -100,7 +107,95 @@ pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
             cur = d.parent();
         }
     }
-    cands.into_iter().max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1))).map(|c| c.2)
+    cands.into_iter().max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1))).map(|c| (c.0, c.2))
+}
+
+fn remote_sync_cache() -> &'static Mutex<HashMap<String, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn match_asset<'a>(assets: &'a [crate::update::ReleaseAsset], mc: &str) -> Option<(Vec<u64>, &'a crate::update::ReleaseAsset)> {
+    let mut tags = vec![mc.to_string()];
+    if is_121(mc) {
+        tags.push(UNIVERSAL.to_string());
+    }
+    let mut best: Option<(Vec<u64>, &crate::update::ReleaseAsset)> = None;
+    for a in assets {
+        if !a.name.ends_with(".jar") || a.name.contains("sources") || a.name.contains("-dev") {
+            continue;
+        }
+        for tag in &tags {
+            if a.name.starts_with(&format!("solocraft-client-{tag}-")) {
+                let ver = jar_version(&a.name, tag);
+                let replace = match &best {
+                    None => true,
+                    Some((cur, _)) => ver > *cur,
+                };
+                if replace {
+                    best = Some((ver, a));
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn is_installed(paths: &Paths, id: &str) -> bool {
+    target(paths, id).exists()
+}
+
+/// Checks GitHub's latest release for a newer `solocraft-client` jar matching `mc` and caches it in `<data>/client/`.
+/// Throttled to once per 10 minutes per MC version and returns silently when offline or using `SOLOCRAFT_CLIENT_JAR`.
+pub async fn sync_latest(paths: &Paths, mc: &str, force: bool) -> Result<bool> {
+    if !supports(mc) || std::env::var_os("SOLOCRAFT_CLIENT_JAR").is_some() {
+        return Ok(false);
+    }
+    let key = if is_121(mc) { UNIVERSAL.to_string() } else { mc.to_string() };
+    if !force {
+        if let Ok(cache) = remote_sync_cache().lock() {
+            if let Some(prev) = cache.get(&key) {
+                if prev.elapsed() < Duration::from_secs(600) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    if let Ok(mut cache) = remote_sync_cache().lock() {
+        cache.insert(key, Instant::now());
+    }
+
+    let assets = crate::update::latest_assets().await?;
+    let Some((remote_ver, asset)) = match_asset(&assets, mc) else {
+        return Ok(false);
+    };
+
+    if let Some((local_ver, local_path)) = find_jar_info(paths, mc) {
+        let same_size = asset.size == 0
+            || std::fs::metadata(&local_path).map(|m| m.len() == asset.size).unwrap_or(false);
+        if local_ver > remote_ver || (local_ver == remote_ver && same_size) {
+            return Ok(false);
+        }
+    }
+
+    let client_dir = paths.root.join("client");
+    tokio::fs::create_dir_all(&client_dir).await?;
+    let dest = client_dir.join(&asset.name);
+    let part = client_dir.join(format!("{}.part", asset.name));
+
+    let resp = crate::download::client()
+        .get(&asset.url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if bytes.len() < 4 || &bytes[0..2] != b"PK" {
+        return Err(anyhow!("downloaded client jar was not a valid zip archive"));
+    }
+    tokio::fs::write(&part, &bytes).await?;
+    tokio::fs::rename(&part, &dest).await?;
+    Ok(true)
 }
 
 fn target(paths: &Paths, id: &str) -> PathBuf {
@@ -131,8 +226,6 @@ pub fn status(paths: &Paths, inst: &Instance) -> Status {
     let installed = target(paths, &inst.id).exists() || target(paths, &inst.id).with_extension("jar.disabled").exists();
     let reason = if !supported {
         format!("Needs a Fabric instance on Minecraft 1.20 - 1.21.x (this one is {} {}).", inst.loader, inst.mc_version)
-    } else if !jar_found && !installed {
-        format!("No SM Craft Client file for Minecraft {v} yet. Run build-all.ps1 in the client-mod folder.", v = inst.mc_version)
     } else {
         String::new()
     };
@@ -141,10 +234,21 @@ pub fn status(paths: &Paths, inst: &Instance) -> Status {
 
 pub async fn install(paths: &Paths, inst: &Instance, sink: &dyn EventSink) -> Result<()> {
     let st = status(paths, inst);
-    if !st.supported || (!st.jar_found && !st.installed) {
+    if !st.supported {
         return Err(anyhow!("{}", st.reason));
     }
-    let jar = find_jar(paths, &inst.mc_version).ok_or_else(|| anyhow!("{}", st.reason))?;
+    let sync_err = sync_latest(paths, &inst.mc_version, !st.jar_found).await.err();
+    let jar = find_jar(paths, &inst.mc_version).ok_or_else(|| match sync_err {
+        Some(e) => anyhow!(
+            "No SM Craft Client jar locally for Minecraft {}, and GitHub lookup failed: {}",
+            inst.mc_version,
+            e
+        ),
+        None => anyhow!(
+            "No SM Craft Client jar found locally or on GitHub Releases for Minecraft {}.",
+            inst.mc_version
+        ),
+    })?;
     let dest = target(paths, &inst.id);
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
@@ -205,6 +309,25 @@ mod tests {
         assert!(pick_jar(&d, "1.21.4").is_some());
         assert!(pick_jar(&d, "1.20.6").is_none());
         assert!(supports("1.21.10") && supports("1.20.2") && !supports("1.19.4") && !supports("26.1"));
+    }
+
+    #[test]
+    fn matches_remote_release_assets() {
+        use crate::update::ReleaseAsset;
+        let assets = vec![
+            ReleaseAsset { name: "SM.Craft_1.5.1_amd64.AppImage".into(), url: "u1".into(), size: 10 },
+            ReleaseAsset { name: "solocraft-client-1.21.x-1.4.1.jar".into(), url: "u2".into(), size: 10 },
+            ReleaseAsset { name: "solocraft-client-1.21.x-1.5.1-sources.jar".into(), url: "u3".into(), size: 10 },
+            ReleaseAsset { name: "solocraft-client-1.21.x-1.5.1.jar".into(), url: "u4".into(), size: 10 },
+            ReleaseAsset { name: "solocraft-client-1.20.1-1.5.1.jar".into(), url: "u5".into(), size: 10 },
+        ];
+        let (v21, a21) = match_asset(&assets, "1.21.11").unwrap();
+        assert_eq!(v21, vec![1, 5, 1]);
+        assert_eq!(a21.name, "solocraft-client-1.21.x-1.5.1.jar");
+        let (v20, a20) = match_asset(&assets, "1.20.1").unwrap();
+        assert_eq!(v20, vec![1, 5, 1]);
+        assert_eq!(a20.name, "solocraft-client-1.20.1-1.5.1.jar");
+        assert!(match_asset(&assets, "1.20.6").is_none());
     }
 
     #[test]

@@ -163,8 +163,13 @@ impl Engine {
                 crate::forge::ensure_installed(&paths, &inst.loader, &inst.mc_version, &lv, &j.path, &*sink, id).await?;
             }
         }
-        if crate::clientmod::refresh(&paths, &inst) {
-            log_info(&*sink, id, "[SM Craft] Updated SM Craft Client to the newest build".to_string());
+        if crate::clientmod::is_installed(&paths, id) {
+            if let Ok(true) = crate::clientmod::sync_latest(&paths, &inst.mc_version, false).await {
+                log_info(&*sink, id, "[SM Craft] Downloaded latest SM Craft Client build".to_string());
+            }
+            if crate::clientmod::refresh(&paths, &inst) {
+                log_info(&*sink, id, "[SM Craft] Updated SM Craft Client to the newest build".to_string());
+            }
         }
         emit_state(&*sink, id, "preparing", "Reading version data");
         let (version, loader_ver) = loaders::load_effective_version(&paths, &inst).await?;
