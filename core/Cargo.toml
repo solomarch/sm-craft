@@ -1,6 +1,7 @@
 [package]
 name = "solocraft-core"
-version = "1.4.1"
+version = "1.5.0"
+authors = ["SoLoMarch"]
 edition = "2021"
 description = "SM Craft core: instances, Java, downloads and game launching (no GUI dependencies)"
 

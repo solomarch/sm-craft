@@ -28,6 +28,8 @@ export function SettingsPage() {
   const upd = useUpdate();
   const [username, setUsername] = useState("");
   const [newGroup, setNewGroup] = useState("");
+  const [cfKeyDraft, setCfKeyDraft] = useState(settings.curseforgeApiKey || "");
+  const [showCfKey, setShowCfKey] = useState(false);
   const [device, setDevice] = useState<DeviceCode | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
   const [systemReport, setSystemReport] = useState<SystemReport | null>(null);
@@ -302,7 +304,10 @@ export function SettingsPage() {
       </div>
 
       <div className="card">
-        <h3>Updates</h3>
+        <h3>Updates &amp; Publisher</h3>
+        <div className="muted" style={{ marginBottom: 6 }}>
+          Published by <strong>SoLoMarch</strong>
+        </div>
         <div style={{ marginBottom: 8 }}>
           {upd.error
             ? "Could not check for updates right now."
@@ -321,6 +326,39 @@ export function SettingsPage() {
               Download update
             </button>
           )}
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>CurseForge</h3>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Optional API key for browsing CurseForge mods, modpacks, and importing CurseForge .zip packs (free at
+          console.curseforge.com). Also checks CURSEFORGE_API_KEY in environment.
+        </p>
+        <div className="field">
+          <label>CurseForge API Key</label>
+          <div className="row">
+            <input
+              type={showCfKey ? "text" : "password"}
+              placeholder="Paste $2a$... key from CurseForge Console"
+              value={cfKeyDraft}
+              onChange={(e) => setCfKeyDraft(e.target.value)}
+              style={{ flex: 1 }}
+            />
+            <button className="btn" type="button" onClick={() => setShowCfKey((v) => !v)}>
+              {showCfKey ? "Hide" : "Show"}
+            </button>
+            <button
+              className="btn primary"
+              type="button"
+              onClick={async () => {
+                await save({ curseforgeApiKey: cfKeyDraft.trim() });
+                toast(cfKeyDraft.trim() ? "CurseForge API key saved" : "CurseForge API key cleared");
+              }}
+            >
+              Save
+            </button>
+          </div>
         </div>
       </div>
 

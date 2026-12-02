@@ -31,12 +31,9 @@ public abstract class HandledScreenMixin {
         if (!Compat.isShulkerBox(stack)) return;
 
         List<ItemStack> items = Compat.shulkerItems(stack);
-        boolean hasAny = false;
+        int filled = 0;
         for (ItemStack it : items) {
-            if (!it.isEmpty()) {
-                hasAny = true;
-                break;
-            }
+            if (!it.isEmpty()) filled++;
         }
 
         int cols = 9, rows = 3;
@@ -53,24 +50,28 @@ public abstract class HandledScreenMixin {
                 : Math.max(4, Math.min(sh - gh - 4, y - 12));
 
         Config cfg = Config.get();
-        Hud.glassPanel(context, px, py, gw, gh, 0xF0080B10, cfg.accentColor());
+        Hud.glassPanel(context, px, py, gw, gh, 0x8C080B10, cfg.accentColor());
         context.fill(px + 2, py + 1, px + gw - 2, py + 2, cfg.accentWithAlpha(0x55));
 
+        String countTag = filled + "/27";
+        int countW = Hud.tr().getWidth(countTag);
         String title = stack.getName().getString();
-        while (title.length() > 3 && Hud.tr().getWidth(title) > gw - 14) {
+        int maxTitleW = Math.max(24, gw - countW - 18);
+        while (title.length() > 3 && Hud.tr().getWidth(title) > maxTitleW) {
             title = title.substring(0, title.length() - 1);
         }
         Gfx.text(context, Hud.tr(), title, px + 6, py + 5, 0xFFF1F5F9, false);
+        Gfx.text(context, Hud.tr(), countTag, px + gw - 6 - countW, py + 5, filled == 0 ? 0xFF64748B : cfg.accentColor(), false);
 
-        if (!hasAny) {
+        if (filled == 0) {
             Gfx.text(context, Hud.tr(), "(Empty Shulker Box)", px + 6, py + 28, 0xFF94A3B8, false);
             return;
         }
         for (int i = 0; i < Math.min(27, items.size()); i++) {
             int sx = px + 5 + (i % cols) * 18;
             int sy = py + 18 + (i / cols) * 18;
-            Hud.glassPanel(context, sx, sy, 17, 17, 0xCC111724, 0x1EFFFFFF);
             ItemStack item = items.get(i);
+            Hud.glassPanel(context, sx, sy, 17, 17, item.isEmpty() ? 0x26111724 : 0x5A162033, item.isEmpty() ? 0x16FFFFFF : 0x2AFFFFFF);
             if (!item.isEmpty()) {
                 context.drawItem(item, sx + 1, sy + 1);
                 Gfx.stackOverlay(context, Hud.tr(), item, sx + 1, sy + 1);

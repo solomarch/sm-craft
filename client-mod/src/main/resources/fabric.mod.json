@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "SM Craft Client",
   "description": "In-game menu and HUD for SM Craft: FPS, CPS, keystrokes, coordinates and more. Press Right Shift.",
-  "authors": ["SM Craft"],
+  "authors": ["SoLoMarch"],
   "license": "MIT",
   "environment": "client",
   "mixins": ["solocraft-client.mixins.json"],

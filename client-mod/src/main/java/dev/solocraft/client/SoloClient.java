@@ -47,7 +47,22 @@ public class SoloClient implements ClientModInitializer {
         Features.perspectiveKey = register(Gfx.newKey("key.solocraft.perspective", GLFW.GLFW_KEY_V));
         Features.waypointKey = register(Gfx.newKey("key.solocraft.waypoint", GLFW.GLFW_KEY_X));
         net.fabricmc.fabric.api.event.player.AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
-            if (player == MinecraftClient.getInstance().player) Tracker.recordAttack();
+            if (player == MinecraftClient.getInstance().player) {
+                double reach = 0.0;
+                try {
+                    var eye = player.getEyePos();
+                    if (hitResult != null) {
+                        reach = eye.distanceTo(hitResult.getPos());
+                    } else if (entity != null) {
+                        var box = entity.getBoundingBox();
+                        double cx = Math.max(box.minX, Math.min(eye.x, box.maxX));
+                        double cy = Math.max(box.minY, Math.min(eye.y, box.maxY));
+                        double cz = Math.max(box.minZ, Math.min(eye.z, box.maxZ));
+                        reach = eye.distanceTo(new net.minecraft.util.math.Vec3d(cx, cy, cz));
+                    }
+                } catch (Throwable ignored) {}
+                Tracker.recordAttack(entity, reach);
+            }
             return net.minecraft.util.ActionResult.PASS;
         });
 
@@ -94,6 +109,8 @@ public class SoloClient implements ClientModInitializer {
                     fallback.rising(Input.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT));
                 }
                 if (mc.player != null) {
+                    FpsMetrics.recordTick();
+                    Hud.tickWorldTargets(mc);
                     for (Module m : Modules.ALL) {
                         if (Hud.isBroken(m)) continue;
                         try {
@@ -115,6 +132,37 @@ public class SoloClient implements ClientModInitializer {
                 FpsMetrics.capture(mc);
                 if (mc.player == null || mc.options.hudHidden) return;
                 Tracker.update(mc);
+                Features.stepZoom(mc);
+                Hud.CamFrame cam = null;
+                boolean needWorldProj = Features.targetHealthOn
+                        || Features.tntTimerOn
+                        || (Features.waypointOn && Config.get().waypointWorldMarker && Config.get().waypoint != null);
+                if (needWorldProj) {
+                    cam = Hud.captureCam(mc);
+                }
+                if (cam != null) {
+                    try {
+                        Hud.drawOverheadHealthBars(ctx, cam);
+                    } catch (Throwable t) {
+                        Module th = null;
+                        for (Module m : Modules.ALL) if ("targethealth".equals(m.id)) { th = m; break; }
+                        if (th != null) Hud.markBroken(th, t);
+                    }
+                    try {
+                        Hud.drawWorldTntTimers(ctx, cam);
+                    } catch (Throwable t) {
+                        Module tt = null;
+                        for (Module m : Modules.ALL) if ("tnttimer".equals(m.id)) { tt = m; break; }
+                        if (tt != null) Hud.markBroken(tt, t);
+                    }
+                    try {
+                        Hud.drawWorldWaypoint(ctx, cam);
+                    } catch (Throwable t) {
+                        Module wp = null;
+                        for (Module m : Modules.ALL) if ("waypoint".equals(m.id)) { wp = m; break; }
+                        if (wp != null) Hud.markBroken(wp, t);
+                    }
+                }
                 // The layout editor draws the modules itself.
                 if (mc.currentScreen instanceof HudEditorScreen) return;
                 Hud.drawAll(ctx, false);
@@ -123,6 +171,12 @@ public class SoloClient implements ClientModInitializer {
                         Features.drawCrosshair(ctx);
                     } catch (Throwable t) {
                         for (Module m : Modules.ALL) if (m.id.equals("crosshair")) Hud.markBroken(m, t);
+                    }
+                } else if (Features.reachOverlayOn()) {
+                    try {
+                        Features.drawVanillaReachOverlay(ctx);
+                    } catch (Throwable t) {
+                        for (Module m : Modules.ALL) if (m.id.equals("reachdisplay")) Hud.markBroken(m, t);
                     }
                 }
             } catch (Throwable t) {

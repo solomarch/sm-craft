@@ -85,6 +85,7 @@ export function ImportFile({ group }: { group: string }) {
         Works with:
         <ul style={{ margin: "4px 0 0 18px" }}>
           <li>Modrinth modpacks (.mrpack, or a .zip with the same layout) – Fabric, Quilt, Forge, NeoForge</li>
+          <li>CurseForge modpack exports (.zip with manifest.json — uses CurseForge API key from Settings)</li>
           <li>Prism / MultiMC / PolyMC instance exports (.zip)</li>
         </ul>
         Every download is verified against its checksum, and a failed import removes the half-made instance.

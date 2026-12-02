@@ -32,6 +32,22 @@ public final class Compat {
         return e.getEffectType().value().getName().getString();
     }
 
+    public static int effectColor(StatusEffectInstance e) {
+        try {
+            return 0xFF000000 | e.getEffectType().value().getColor();
+        } catch (Throwable ignored) {
+            return 0xFF38BDF8;
+        }
+    }
+
+    public static boolean effectHelpful(StatusEffectInstance e) {
+        try {
+            return e.getEffectType().value().isBeneficial();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     public static void menuBackground(Screen s, DrawContext c) {}
 
     public static boolean isShulkerBox(ItemStack stack) {
@@ -67,5 +83,9 @@ public final class Compat {
         } else if (OVERRIDDEN_OBJECTIVES.remove(obj)) {
             obj.setNumberFormat(SAVED_FORMATS.remove(obj));
         }
+    }
+
+    public static float tickDelta(MinecraftClient mc, net.minecraft.client.render.Camera cam) {
+        return cam != null ? cam.getLastTickDelta() : 1.0f;
     }
 }

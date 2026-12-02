@@ -17,6 +17,22 @@ public final class Compat {
         return e.getEffectType().getName().getString();
     }
 
+    public static int effectColor(StatusEffectInstance e) {
+        try {
+            return 0xFF000000 | e.getEffectType().getColor();
+        } catch (Throwable ignored) {
+            return 0xFF38BDF8;
+        }
+    }
+
+    public static boolean effectHelpful(StatusEffectInstance e) {
+        try {
+            return e.getEffectType().isBeneficial();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     /** 1.20.1's Screen.render does not draw a background by itself. */
     public static void menuBackground(Screen s, DrawContext c) {
         s.renderBackground(c);
@@ -34,4 +50,8 @@ public final class Compat {
     }
 
     public static void applyScoreboardNumbers(MinecraftClient mc, boolean hideNumbers) {}
+
+    public static float tickDelta(MinecraftClient mc, net.minecraft.client.render.Camera cam) {
+        return mc != null ? mc.getTickDelta() : 1.0f;
+    }
 }

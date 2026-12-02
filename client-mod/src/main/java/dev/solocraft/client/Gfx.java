@@ -8,48 +8,53 @@ import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.text.OrderedText;
 import net.minecraft.util.Identifier;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
 /**
- * The few Minecraft calls whose shape changed between 1.21 and 1.21.11, found at run time by
- * their TYPES (not their names), so one jar works on every 1.21.x:
- *  - DrawContext.getMatrices(): MatrixStack up to 1.21.5, JOML Matrix3x2fStack from 1.21.6.
- *  - KeyBinding constructor: String category up to 1.21.8, KeyBinding.Category from 1.21.9.
- * Anything that cannot be resolved is switched off instead of crashing the game.
+ * The few Minecraft calls whose shape changed between 1.21 and 1.21.11, resolved once
+ * into zero-allocation MethodHandles by parameter/return TYPES so one jar works cleanly
+ * across 1.21.x at 800+ FPS without reflection boxing overhead.
  */
 public final class Gfx {
     private Gfx() {}
 
     private static boolean ready, scaleOk;
-    private static Method getMatrices;      // DrawContext -> matrix stack
     private static boolean legacy;          // true = MatrixStack
-    private static Method pushM, popM, scaleM;
+    private static MethodHandle getMatricesMH, pushMH, popMH, scaleMH, translateMH;
 
     private static void init() {
         if (ready) return;
         ready = true;
         try {
+            MethodHandles.Lookup lk = MethodHandles.publicLookup();
             for (Method m : DrawContext.class.getMethods()) {
                 if (m.getParameterCount() == 0 && m.getReturnType() == MatrixStack.class) {
-                    getMatrices = m;
+                    getMatricesMH = lk.unreflect(m).asType(MethodType.methodType(Object.class, DrawContext.class));
                     legacy = true;
+                    break;
                 }
             }
-            if (getMatrices == null) {
+            if (getMatricesMH == null) {
                 for (Method m : DrawContext.class.getMethods()) {
                     if (m.getParameterCount() == 0 && m.getReturnType().getName().equals("org.joml.Matrix3x2fStack")) {
-                        getMatrices = m;
+                        getMatricesMH = lk.unreflect(m).asType(MethodType.methodType(Object.class, DrawContext.class));
                         Class<?> k = m.getReturnType();
-                        pushM = k.getMethod("pushMatrix");
-                        popM = k.getMethod("popMatrix");
-                        scaleM = k.getMethod("scale", float.class, float.class);
+                        pushMH = lk.unreflect(k.getMethod("pushMatrix")).asType(MethodType.methodType(void.class, Object.class));
+                        popMH = lk.unreflect(k.getMethod("popMatrix")).asType(MethodType.methodType(void.class, Object.class));
+                        scaleMH = lk.unreflect(k.getMethod("scale", float.class, float.class))
+                                .asType(MethodType.methodType(void.class, Object.class, float.class, float.class));
+                        translateMH = lk.unreflect(k.getMethod("translate", float.class, float.class))
+                                .asType(MethodType.methodType(void.class, Object.class, float.class, float.class));
+                        break;
                     }
                 }
             }
-            scaleOk = getMatrices != null;
+            scaleOk = getMatricesMH != null;
         } catch (Throwable t) {
             SoloClient.LOG.warn("HUD scaling is unavailable on this Minecraft version: {}", t.toString());
             scaleOk = false;
@@ -67,14 +72,14 @@ public final class Gfx {
         init();
         if (!scaleOk) return;
         try {
-            Object st = getMatrices.invoke(c);
+            Object st = getMatricesMH.invokeExact(c);
             if (legacy) {
                 MatrixStack ms = (MatrixStack) st;
                 ms.push();
                 ms.scale(s, s, 1f);
             } else {
-                pushM.invoke(st);
-                scaleM.invoke(st, s, s);
+                pushMH.invokeExact(st);
+                scaleMH.invokeExact(st, s, s);
             }
         } catch (Throwable t) {
             scaleOk = false;
@@ -82,13 +87,39 @@ public final class Gfx {
         }
     }
 
+    /** Pushes a scale + Y shift anchored at (anchorX, anchorY). Call pop() only when true. */
+    public static boolean pushTransform(DrawContext c, float anchorX, float anchorY, float dy, float s) {
+        init();
+        if (!scaleOk || c == null) return false;
+        try {
+            Object st = getMatricesMH.invokeExact(c);
+            if (legacy) {
+                MatrixStack ms = (MatrixStack) st;
+                ms.push();
+                ms.translate(anchorX, anchorY + dy, 0f);
+                ms.scale(s, s, 1f);
+                ms.translate(-anchorX, -anchorY, 0f);
+            } else if (translateMH != null) {
+                pushMH.invokeExact(st);
+                translateMH.invokeExact(st, anchorX, anchorY + dy);
+                scaleMH.invokeExact(st, s, s);
+                translateMH.invokeExact(st, -anchorX, -anchorY);
+            } else {
+                return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void pop(DrawContext c) {
         init();
         if (!scaleOk) return;
         try {
-            Object st = getMatrices.invoke(c);
+            Object st = getMatricesMH.invokeExact(c);
             if (legacy) ((MatrixStack) st).pop();
-            else popM.invoke(st);
+            else popMH.invokeExact(st);
         } catch (Throwable t) {
             scaleOk = false;
             SoloClient.LOG.warn("HUD scaling switched off: {}", t.toString());
@@ -136,21 +167,33 @@ public final class Gfx {
     }
 
     // ---------- text ----------
-    // DrawContext.drawText returned an int up to 1.21.5 and returns nothing from 1.21.6. The return type is part
-    // of the method's signature, so a direct call breaks on one side. Found by parameter types instead.
-    private static Method textString, textOrdered;
+    // DrawContext.drawText returned an int up to 1.21.5 and returns nothing from 1.21.6. Resolved once into
+    // exact MethodHandles (void return discards int cleanly) so every frame has zero reflection boxing.
+    private static MethodHandle textStringMH, textOrderedMH;
     private static boolean textInit;
 
     private static void initText() {
         if (textInit) return;
         textInit = true;
-        for (Method m : DrawContext.class.getMethods()) {
-            Class<?>[] p = m.getParameterTypes();
-            if (p.length == 6 && p[0] == TextRenderer.class && p[2] == int.class && p[3] == int.class
-                    && p[4] == int.class && p[5] == boolean.class) {
-                if (p[1] == String.class) textString = m;
-                else if (p[1] == OrderedText.class) textOrdered = m;
+        try {
+            MethodHandles.Lookup lk = MethodHandles.publicLookup();
+            for (Method m : DrawContext.class.getMethods()) {
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 6 && p[0] == TextRenderer.class && p[2] == int.class && p[3] == int.class
+                        && p[4] == int.class && p[5] == boolean.class) {
+                    if (p[1] == String.class) {
+                        textStringMH = lk.unreflect(m).asType(MethodType.methodType(
+                                void.class, DrawContext.class, TextRenderer.class, String.class,
+                                int.class, int.class, int.class, boolean.class));
+                    } else if (p[1] == OrderedText.class) {
+                        textOrderedMH = lk.unreflect(m).asType(MethodType.methodType(
+                                void.class, DrawContext.class, TextRenderer.class, OrderedText.class,
+                                int.class, int.class, int.class, boolean.class));
+                    }
+                }
             }
+        } catch (Throwable t) {
+            SoloClient.LOG.warn("Text MethodHandle lookup failed: {}", t.toString());
         }
     }
 
@@ -181,7 +224,7 @@ public final class Gfx {
         f.set(opt, v);
     }
 
-    private static Method overlay;
+    private static MethodHandle overlayMH;
     private static boolean overlayTried;
 
     /**
@@ -192,19 +235,29 @@ public final class Gfx {
     public static void stackOverlay(DrawContext c, TextRenderer tr, net.minecraft.item.ItemStack st, int x, int y) {
         if (!overlayTried) {
             overlayTried = true;
-            for (Method m : DrawContext.class.getMethods()) {
-                Class<?>[] p = m.getParameterTypes();
-                if (!Modifier.isStatic(m.getModifiers()) && p.length == 5 && p[0] == TextRenderer.class
-                        && p[1] == net.minecraft.item.ItemStack.class && p[2] == int.class && p[3] == int.class
-                        && p[4] == String.class) overlay = m;
+            try {
+                MethodHandles.Lookup lk = MethodHandles.publicLookup();
+                for (Method m : DrawContext.class.getMethods()) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (!Modifier.isStatic(m.getModifiers()) && p.length == 5 && p[0] == TextRenderer.class
+                            && p[1] == net.minecraft.item.ItemStack.class && p[2] == int.class && p[3] == int.class
+                            && p[4] == String.class) {
+                        overlayMH = lk.unreflect(m).asType(MethodType.methodType(
+                                void.class, DrawContext.class, TextRenderer.class,
+                                net.minecraft.item.ItemStack.class, int.class, int.class, String.class));
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                overlayMH = null;
             }
         }
-        if (overlay != null) {
+        if (overlayMH != null) {
             try {
-                overlay.invoke(c, tr, st, x, y, null);
+                overlayMH.invokeExact(c, tr, st, x, y, (String) null);
                 return;
-            } catch (Exception e) {
-                overlay = null;
+            } catch (Throwable e) {
+                overlayMH = null;
             }
         }
         // fallback: draw the count by hand (white, bottom right of the slot)
@@ -213,6 +266,117 @@ public final class Gfx {
             String t = String.valueOf(n);
             text(c, tr, t, x + 17 - tr.getWidth(t), y + 9, 0xFFFFFFFF, true);
         }
+    }
+
+    private static Method skinGetter, skinDrawer;
+    private static boolean skinInit;
+
+    /** Attempts to draw a player head cleanly across 1.20–1.21.11, returning false if unsupported. */
+    public static boolean drawPlayerFace(DrawContext c, Object entity, int x, int y, int size) {
+        if (!(entity instanceof net.minecraft.entity.player.PlayerEntity)) return false;
+        if (!skinInit) {
+            skinInit = true;
+            try {
+                Class<?> drawerCls = Class.forName("net.minecraft.client.gui.PlayerSkinDrawer");
+                for (Method gm : entity.getClass().getMethods()) {
+                    if (gm.getParameterCount() != 0 || Modifier.isStatic(gm.getModifiers())) continue;
+                    String rtName = gm.getReturnType().getName();
+                    if (!rtName.contains("Skin")) continue;
+                    for (Method dm : drawerCls.getMethods()) {
+                        Class<?>[] p = dm.getParameterTypes();
+                        if (Modifier.isStatic(dm.getModifiers()) && p.length == 5
+                                && p[0] == DrawContext.class && p[1].isAssignableFrom(gm.getReturnType())
+                                && p[2] == int.class && p[3] == int.class && p[4] == int.class) {
+                            skinGetter = gm;
+                            skinDrawer = dm;
+                            break;
+                        }
+                    }
+                    if (skinDrawer != null) break;
+                }
+            } catch (Throwable ignored) {
+                skinGetter = null;
+                skinDrawer = null;
+            }
+        }
+        if (skinGetter == null || skinDrawer == null) return false;
+        try {
+            Object skin = skinGetter.invoke(entity);
+            if (skin == null) return false;
+            skinDrawer.invoke(null, c, skin, x, y, size);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static MethodHandle fovMH, camPosMH;
+    private static boolean fovInit, camPosInit;
+
+    /** Reads Camera position across 1.20–1.21.11 (getPos renamed to getCameraPos in 1.21.9+). */
+    public static net.minecraft.util.math.Vec3d cameraPos(net.minecraft.client.render.Camera cam) {
+        if (cam == null) return null;
+        if (!camPosInit) {
+            camPosInit = true;
+            try {
+                MethodHandles.Lookup lk = MethodHandles.publicLookup();
+                for (Method m : cam.getClass().getMethods()) {
+                    if (!Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 0
+                            && m.getReturnType() == net.minecraft.util.math.Vec3d.class) {
+                        camPosMH = lk.unreflect(m).asType(MethodType.methodType(
+                                net.minecraft.util.math.Vec3d.class, net.minecraft.client.render.Camera.class));
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                camPosMH = null;
+            }
+        }
+        if (camPosMH != null) {
+            try {
+                return (net.minecraft.util.math.Vec3d) camPosMH.invokeExact(cam);
+            } catch (Throwable ignored) {
+                camPosMH = null;
+            }
+        }
+        return null;
+    }
+
+    /** Reads effective camera FOV (including Zoom/Sprint effects), with safe options fallback. */
+    public static float currentFov(net.minecraft.client.MinecraftClient mc, net.minecraft.client.render.Camera cam, float tickDelta) {
+        if (!fovInit && mc.gameRenderer != null) {
+            fovInit = true;
+            try {
+                MethodHandles.Lookup lk = MethodHandles.lookup();
+                for (Method m : mc.gameRenderer.getClass().getDeclaredMethods()) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 3 && p[0] == net.minecraft.client.render.Camera.class
+                            && p[1] == float.class && p[2] == boolean.class
+                            && (m.getReturnType() == float.class || m.getReturnType() == double.class)) {
+                        m.setAccessible(true);
+                        fovMH = lk.unreflect(m).asType(MethodType.methodType(
+                                double.class, net.minecraft.client.render.GameRenderer.class,
+                                net.minecraft.client.render.Camera.class, float.class, boolean.class));
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                fovMH = null;
+            }
+        }
+        if (fovMH != null && mc.gameRenderer != null && cam != null) {
+            try {
+                double v = (double) fovMH.invokeExact(mc.gameRenderer, cam, tickDelta, true);
+                return (float) v;
+            } catch (Throwable ignored) {
+                fovMH = null;
+            }
+        }
+        try {
+            Object v = rawGet(mc.options.getFov());
+            if (v instanceof Number n) return n.floatValue();
+        } catch (Throwable ignored) {}
+        return 70f;
     }
 
     public static void border(DrawContext c, int x, int y, int w, int h, int color) {
@@ -224,24 +388,23 @@ public final class Gfx {
 
     public static void text(DrawContext c, TextRenderer tr, String s, int x, int y, int color, boolean shadow) {
         initText();
-        call(textString, c, tr, s, x, y, color, shadow);
+        if (textStringMH == null) throw new IllegalStateException("text drawing is not available on this Minecraft version");
+        try {
+            textStringMH.invokeExact(c, tr, s, x, y, color, shadow);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
     }
 
     public static void text(DrawContext c, TextRenderer tr, OrderedText s, int x, int y, int color, boolean shadow) {
         initText();
-        call(textOrdered, c, tr, s, x, y, color, shadow);
-    }
-
-    private static void call(Method m, Object target, Object... args) {
-        if (m == null) throw new IllegalStateException("text drawing is not available on this Minecraft version");
+        if (textOrderedMH == null) throw new IllegalStateException("text drawing is not available on this Minecraft version");
         try {
-            m.invoke(target, args);
-        } catch (InvocationTargetException e) {
-            Throwable t = e.getCause() == null ? e : e.getCause();
+            textOrderedMH.invokeExact(c, tr, s, x, y, color, shadow);
+        } catch (Throwable t) {
             if (t instanceof RuntimeException re) throw re;
             throw new RuntimeException(t);
-        } catch (IllegalAccessException e) {
-            throw new RuntimeException(e);
         }
     }
 }

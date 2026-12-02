@@ -3,6 +3,7 @@ package dev.solocraft.client.mixin;
 import dev.solocraft.client.Compat;
 import dev.solocraft.client.Config;
 import dev.solocraft.client.Features;
+import dev.solocraft.client.Gfx;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.hud.InGameHud;
@@ -15,6 +16,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Crosshair Editor & Scoreboard Tweaks. */
 @Mixin(InGameHud.class)
 public abstract class InGameHudMixin {
+    private static final ThreadLocal<Boolean> SB_PUSHED = new ThreadLocal<>();
+
     @Inject(method = "renderCrosshair", at = @At("HEAD"), cancellable = true, require = 0)
     private void solocraft$crosshair(CallbackInfo ci) {
         if (Features.crosshairOn()) ci.cancel();
@@ -25,13 +28,33 @@ public abstract class InGameHudMixin {
             at = @At("HEAD"),
             cancellable = true,
             require = 0)
-    private void solocraft$scoreboard(DrawContext context, ScoreboardObjective objective, CallbackInfo ci) {
+    private void solocraft$scoreboardHead(DrawContext context, ScoreboardObjective objective, CallbackInfo ci) {
         if (!Features.scoreboardTweaksOn) return;
         Config cfg = Config.get();
         if (cfg.hideScoreboard) {
             ci.cancel();
             return;
         }
-        Compat.applyScoreboardNumbers(MinecraftClient.getInstance(), cfg.hideScoreNumbers);
+        if (context != null && (Math.abs(cfg.scoreboardScale - 1.0f) > 0.01f || cfg.scoreboardOffsetY != 0)) {
+            if (Gfx.pushTransform(
+                    context,
+                    context.getScaledWindowWidth(),
+                    context.getScaledWindowHeight() * 0.5f,
+                    cfg.scoreboardOffsetY,
+                    cfg.scoreboardScale)) {
+                SB_PUSHED.set(Boolean.TRUE);
+            }
+        }
+    }
+
+    @Inject(
+            method = "renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
+            at = @At("RETURN"),
+            require = 0)
+    private void solocraft$scoreboardReturn(DrawContext context, ScoreboardObjective objective, CallbackInfo ci) {
+        if (Boolean.TRUE.equals(SB_PUSHED.get())) {
+            SB_PUSHED.remove();
+            Gfx.pop(context);
+        }
     }
 }

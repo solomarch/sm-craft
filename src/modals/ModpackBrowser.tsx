@@ -29,8 +29,10 @@ const PAGE = 20;
 export function ModpackBrowser({ group }: { group: string }) {
   const toast = useApp((s) => s.toast);
   const adoptInstance = useApp((s) => s.adoptInstance);
+  const closeModal = useApp((s) => s.closeModal);
   const progress = useApp((s) => s.progress);
 
+  const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("downloads");
   const [loader, setLoader] = useState("fabric");
@@ -57,16 +59,20 @@ export function ModpackBrowser({ group }: { group: string }) {
       setLoading(true);
       setError(null);
       try {
-        const r = await api.modrinthSearch({
+        const payload = {
           query,
-          projectType: "modpack",
+          projectType: "modpack" as const,
           mcVersion: mc.trim() || null,
           loader: loader === "any" ? null : loader,
-          categories: cats,
+          categories: source === "modrinth" ? cats : [],
           sort: query.trim() === "" && sort === "relevance" ? "downloads" : sort,
           offset,
           limit: PAGE,
-        });
+        };
+        const r =
+          source === "curseforge"
+            ? await api.curseforgeSearch(payload)
+            : await api.modrinthSearch(payload);
         if (my !== reqId.current) return;
         setHits((h) => (offset === 0 ? r.hits : h.concat(r.hits)));
         setTotal(r.totalHits);
@@ -76,7 +82,7 @@ export function ModpackBrowser({ group }: { group: string }) {
         if (my === reqId.current) setLoading(false);
       }
     },
-    [query, sort, loader, mc, cats],
+    [query, sort, loader, mc, cats, source],
   );
 
   // Search as the person types or changes a filter.
@@ -93,10 +99,10 @@ export function ModpackBrowser({ group }: { group: string }) {
     setDetailError(null);
     setName(h.title);
     try {
-      const [p, v] = await Promise.all([
-        api.modrinthProject(h.projectId),
-        api.modrinthVersions(h.projectId, [], null),
-      ]);
+      const [p, v] =
+        source === "curseforge"
+          ? await Promise.all([api.curseforgeProject(h.projectId), api.curseforgeVersions(h.projectId, [], null)])
+          : await Promise.all([api.modrinthProject(h.projectId), api.modrinthVersions(h.projectId, [], null)]);
       setProject(p);
       setVersions(v);
       const firstOk = v.find((x) => supported(x));
@@ -117,7 +123,10 @@ export function ModpackBrowser({ group }: { group: string }) {
     if (!open) return;
     setInstalling(true);
     try {
-      const inst = await api.installModpack(open.projectId, versionId || null, name.trim() || null, group);
+      const inst =
+        source === "curseforge"
+          ? await api.curseforgeInstallModpack(open.projectId, versionId || null, name.trim() || null, group)
+          : await api.installModpack(open.projectId, versionId || null, name.trim() || null, group);
       toast(`${inst.name} is ready`);
       await adoptInstance(inst);
     } catch (e) {
@@ -211,11 +220,31 @@ export function ModpackBrowser({ group }: { group: string }) {
   return (
     <div className="mpbrowse">
       <div className="row" style={{ marginBottom: 6 }}>
+        <div className="row" style={{ gap: 4 }}>
+          <button
+            className={"pill" + (source === "modrinth" ? " on" : "")}
+            onClick={() => {
+              setSource("modrinth");
+              setHits([]);
+            }}
+          >
+            Modrinth
+          </button>
+          <button
+            className={"pill" + (source === "curseforge" ? " on" : "")}
+            onClick={() => {
+              setSource("curseforge");
+              setHits([]);
+            }}
+          >
+            CurseForge
+          </button>
+        </div>
         <div className="searchbox" style={{ flex: 1 }}>
           <Icon name="search" />
           <input
             type="text"
-            placeholder="Search Modrinth modpacks"
+            placeholder={`Search ${source === "curseforge" ? "CurseForge" : "Modrinth"} modpacks`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             autoFocus
@@ -242,23 +271,38 @@ export function ModpackBrowser({ group }: { group: string }) {
             {l === "any" ? "Any loader" : l === "neoforge" ? "NeoForge" : l[0].toUpperCase() + l.slice(1)}
           </button>
         ))}
-        <span className="sep" />
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            className={"pill" + (cats.includes(c) ? " on" : "")}
-            onClick={() => setCats((x) => (x.includes(c) ? x.filter((y) => y !== c) : [...x, c]))}
-          >
-            {c}
-          </button>
-        ))}
+        {source === "modrinth" && (
+          <>
+            <span className="sep" />
+            {CATEGORIES.map((c) => (
+              <button
+                key={c}
+                className={"pill" + (cats.includes(c) ? " on" : "")}
+                onClick={() => setCats((x) => (x.includes(c) ? x.filter((y) => y !== c) : [...x, c]))}
+              >
+                {c}
+              </button>
+            ))}
+          </>
+        )}
       </div>
       <div className="mplist">
         {error && (
           <div className="empty">
-            <h3>Could not reach Modrinth</h3>
+            <h3>Could not reach {source === "curseforge" ? "CurseForge" : "Modrinth"}</h3>
             {error}
             <div className="row" style={{ marginTop: 8, justifyContent: "center" }}>
+              {source === "curseforge" && error.toLowerCase().includes("api key") && (
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    closeModal();
+                    useApp.getState().setPage("settings");
+                  }}
+                >
+                  Open Settings
+                </button>
+              )}
               <button className="btn" onClick={() => run(0)}>
                 <Icon name="refresh" /> Try again
               </button>

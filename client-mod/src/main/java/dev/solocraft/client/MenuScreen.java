@@ -17,11 +17,11 @@ import java.util.List;
  */
 public class MenuScreen extends Screen {
     private static final int BASE_W = 580, BASE_H = 368;
-    private static final int BG = 0xEB080B10;
-    private static final int SIDEBAR = 0xE80B0F17;
-    private static final int CARD = 0xD8111723;
-    private static final int CARD_HOVER = 0xEB182132;
-    private static final int BORDER = 0x22FFFFFF;
+    private static final int BG = 0x7A080B10;
+    private static final int SIDEBAR = 0x6A0B0F17;
+    private static final int CARD = 0x5C111723;
+    private static final int CARD_HOVER = 0x8C182132;
+    private static final int BORDER = 0x26FFFFFF;
     private static final int TEXT = 0xFFF1F5F9;
     private static final int MUTED = 0xFF94A3B8;
     private static final int DIM = 0xFF64748B;
@@ -104,6 +104,10 @@ public class MenuScreen extends Screen {
         return n;
     }
 
+    public void renderBackground(DrawContext context) {}
+
+    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {}
+
     @Override
     public void render(DrawContext c, int mx, int my, float delta) {
         try {
@@ -151,9 +155,8 @@ public class MenuScreen extends Screen {
         }
 
         super.render(c, rawX, rawY, delta);
-        // Subtle Obsidian OLED atmospheric scrim + warm accent floor wash
-        c.fillGradient(0, 0, width, height, 0x4804060A, 0x7A080C14);
-        c.fillGradient(0, height * 2 / 3, width, height, 0x00000000, Config.get().accentWithAlpha(0x16));
+        // Transparent scrim so the live game world remains clear behind the menu
+        c.fillGradient(0, 0, width, height, 0x1204060A, 0x24080C14);
 
         hits.clear();
         Gfx.pushScale(c, s);
@@ -218,10 +221,10 @@ public class MenuScreen extends Screen {
             int bx = px + 8, bw = sbW - 16;
             boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 19;
             if (on) {
-                Hud.glassPanel(c, bx, sy, bw, 19, 0xEC141C2B, cfg.accentWithAlpha(0x66));
+                Hud.glassPanel(c, bx, sy, bw, 19, 0x7E141C2B, cfg.accentWithAlpha(0x78));
                 c.fill(bx + 1, sy + 3, bx + 3, sy + 16, accent);
             } else if (hov) {
-                Hud.glassPanel(c, bx, sy, bw, 19, 0xB8131A26, BORDER);
+                Hud.glassPanel(c, bx, sy, bw, 19, 0x68131A26, BORDER);
             }
             Gfx.text(c, tr, labels[i], bx + 8, sy + 6, on ? TEXT : MUTED, false);
             String n = String.valueOf(count(cat));
@@ -240,10 +243,10 @@ public class MenuScreen extends Screen {
             {"maxfps", "Max FPS"}
         };
         for (String[] p : profiles) {
-            if (sy + 18 > py + ph - 36) break;
+            if (sy + 18 > py + ph - 48) break;
             int bx = px + 8, bw = sbW - 16;
             boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 17;
-            Hud.glassPanel(c, bx, sy, bw, 17, hov ? CARD_HOVER : 0xCC0E131E, hov ? cfg.accentWithAlpha(0x70) : BORDER);
+            Hud.glassPanel(c, bx, sy, bw, 17, hov ? CARD_HOVER : 0x5C0E131E, hov ? cfg.accentWithAlpha(0x70) : BORDER);
             Gfx.text(c, tr, p[1], bx + 8, sy + 5, hov ? TEXT : MUTED, false);
             final String pid = p[0], plabel = p[1];
             hits.add(new Hit(bx, sy, bw, 17, () -> {
@@ -254,8 +257,9 @@ public class MenuScreen extends Screen {
             sy += 19;
         }
 
-        // Bottom Edit HUD Layout pill
+        // Bottom Publisher attribution & Edit HUD Layout pill
         int ey = py + ph - 31;
+        Gfx.text(c, tr, "by SoLoMarch", px + 11, ey - 11, DIM, false);
         boolean eh = mx >= px + 8 && mx < px + sbW - 8 && my >= ey && my < ey + 23;
         Hud.glassPanel(c, px + 8, ey, sbW - 16, 23, eh ? cfg.accentWithAlpha(0x3E) : cfg.accentWithAlpha(0x22), accent);
         String el = "Edit HUD Layout";
@@ -408,13 +412,11 @@ public class MenuScreen extends Screen {
         Config cfg = Config.get();
         int rowW = w - 6;
 
-        // Calculate total content height so scrolling is bounded smoothly
-        int totalH = 3 * 16 + 19 * 28 + 18;
-        settingsMaxScroll = Math.max(0, totalH - viewH);
         settingsScroll = Math.max(0, Math.min(settingsScroll, settingsMaxScroll));
 
         c.enableScissor(x - 1, viewTop, x + w + 1, viewBottom);
-        int y = viewTop - settingsScroll;
+        int startY = viewTop - settingsScroll;
+        int y = startY;
 
         y = settingSection(c, tr, x, y, "APPEARANCE & HUD");
         y = settingRow(c, tr, x, y, rowW, "Menu scale", String.format("%.1fx", cfg.menuScale), mx, my,
@@ -432,6 +434,24 @@ public class MenuScreen extends Screen {
                 () -> { cfg.background = !cfg.background; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Text drop shadow", cfg.shadow, accent,
                 () -> { cfg.shadow = !cfg.shadow; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Dynamic status colors", cfg.dynamicColors, accent,
+                () -> { cfg.dynamicColors = !cfg.dynamicColors; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "FPS sparkline & 1% low", cfg.fpsSparkline, accent,
+                () -> { cfg.fpsSparkline = !cfg.fpsSparkline; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "CPS peak & click flash", cfg.cpsPeak, accent,
+                () -> { cfg.cpsPeak = !cfg.cpsPeak; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Smooth keystroke animation", cfg.smoothKeystrokes, accent,
+                () -> { cfg.smoothKeystrokes = !cfg.smoothKeystrokes; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Armor % instead of points", cfg.armorPercent, accent,
+                () -> { cfg.armorPercent = !cfg.armorPercent; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Potion duration bars", cfg.potionBars, accent,
+                () -> { cfg.potionBars = !cfg.potionBars; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Coords Nether/Overworld sync", cfg.coordsPortal, accent,
+                () -> { cfg.coordsPortal = !cfg.coordsPortal; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "3D Waypoint marker in world", cfg.waypointWorldMarker, accent,
+                () -> { cfg.waypointWorldMarker = !cfg.waypointWorldMarker; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "24-hour clock format", cfg.clock24h, accent,
+                () -> { cfg.clock24h = !cfg.clock24h; Config.save(); });
 
         y = settingSection(c, tr, x, y + 2, "EDITOR & CROSSHAIR");
         y = settingToggle(c, tr, x, y, rowW, "HUD editor snap grid (4px)", cfg.snapToGrid, accent,
@@ -449,6 +469,15 @@ public class MenuScreen extends Screen {
         y = settingRow(c, tr, x, y, rowW, "Crosshair size", String.valueOf(cfg.crossSize), mx, my,
                 () -> { cfg.crossSize = Math.max(2, cfg.crossSize - 1); Config.save(); },
                 () -> { cfg.crossSize = Math.min(14, cfg.crossSize + 1); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Crosshair reach & hit markers", cfg.crosshairReach, accent,
+                () -> { cfg.crosshairReach = !cfg.crosshairReach; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Free Look toggle mode", cfg.freelookToggle, accent,
+                () -> { cfg.freelookToggle = !cfg.freelookToggle; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Quick Perspective front view", cfg.perspectiveFront, accent,
+                () -> { cfg.perspectiveFront = !cfg.perspectiveFront; Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Fullbright strength", cfg.fullbrightLevel + "x", mx, my,
+                () -> { cfg.fullbrightLevel = Math.max(4, cfg.fullbrightLevel - 4); Config.save(); },
+                () -> { cfg.fullbrightLevel = Math.min(16, cfg.fullbrightLevel + 4); Config.save(); });
 
         y = settingSection(c, tr, x, y + 2, "WORLD & PVP TWEAKS");
         int nt = Config.TIME_MODES.length, nw = Config.WEATHER_MODES.length;
@@ -459,20 +488,65 @@ public class MenuScreen extends Screen {
                 () -> { cfg.weatherMode = (cfg.weatherMode + nw - 1) % nw; setModule("weatherchanger", cfg.weatherMode > 0); Config.save(); },
                 () -> { cfg.weatherMode = (cfg.weatherMode + 1) % nw; setModule("weatherchanger", cfg.weatherMode > 0); Config.save(); });
         y = settingRow(c, tr, x, y, rowW, "Low fire offset", String.format("%.2f", cfg.fireOffset), mx, my,
-                () -> { cfg.fireOffset = Math.max(0.10f, Math.round((cfg.fireOffset - 0.04f) * 100) / 100f); Config.save(); },
-                () -> { cfg.fireOffset = Math.min(0.45f, Math.round((cfg.fireOffset + 0.04f) * 100) / 100f); Config.save(); });
+                () -> { cfg.fireOffset = Math.max(0.08f, Math.round((cfg.fireOffset - 0.04f) * 100) / 100f); Config.save(); },
+                () -> { cfg.fireOffset = Math.min(0.52f, Math.round((cfg.fireOffset + 0.04f) * 100) / 100f); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Low fire height scale", Math.round(cfg.fireScale * 100) + "%", mx, my,
+                () -> { cfg.fireScale = Math.max(0.55f, Math.round((cfg.fireScale - 0.05f) * 100) / 100f); Config.save(); },
+                () -> { cfg.fireScale = Math.min(1.00f, Math.round((cfg.fireScale + 0.05f) * 100) / 100f); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Hide fire with Fire Resistance", cfg.hideFireWithRes, accent,
+                () -> { cfg.hideFireWithRes = !cfg.hideFireWithRes; Config.save(); });
         y = settingRow(c, tr, x, y, rowW, "Low shield offset", String.format("%.2f", cfg.shieldOffset), mx, my,
                 () -> { cfg.shieldOffset = Math.max(0.05f, Math.round((cfg.shieldOffset - 0.03f) * 100) / 100f); Config.save(); },
-                () -> { cfg.shieldOffset = Math.min(0.35f, Math.round((cfg.shieldOffset + 0.03f) * 100) / 100f); Config.save(); });
+                () -> { cfg.shieldOffset = Math.min(0.42f, Math.round((cfg.shieldOffset + 0.03f) * 100) / 100f); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Low shield scale", Math.round(cfg.shieldScale * 100) + "%", mx, my,
+                () -> { cfg.shieldScale = Math.max(0.65f, Math.round((cfg.shieldScale - 0.05f) * 100) / 100f); Config.save(); },
+                () -> { cfg.shieldScale = Math.min(1.00f, Math.round((cfg.shieldScale + 0.05f) * 100) / 100f); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Keep shield low while blocking", cfg.shieldKeepLowBlocking, accent,
+                () -> { cfg.shieldKeepLowBlocking = !cfg.shieldKeepLowBlocking; Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "Unlock Toggle Sneak when flying", cfg.sneakFlyUnlock, accent,
+                () -> { cfg.sneakFlyUnlock = !cfg.sneakFlyUnlock; Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Hurt cam shake intensity", Math.round(cfg.hurtCamIntensity * 100) + "%", mx, my,
+                () -> { cfg.hurtCamIntensity = Math.max(0.0f, Math.round((cfg.hurtCamIntensity - 0.10f) * 100) / 100f); Config.save(); },
+                () -> { cfg.hurtCamIntensity = Math.min(1.0f, Math.round((cfg.hurtCamIntensity + 0.10f) * 100) / 100f); Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Hide scoreboard numbers", cfg.hideScoreNumbers, accent,
                 () -> { cfg.hideScoreNumbers = !cfg.hideScoreNumbers; if (cfg.hideScoreNumbers) setModule("scoreboardtweaks", true); Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Hide scoreboard sidebar", cfg.hideScoreboard, accent,
                 () -> { cfg.hideScoreboard = !cfg.hideScoreboard; if (cfg.hideScoreboard) setModule("scoreboardtweaks", true); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Scoreboard scale", Math.round(cfg.scoreboardScale * 100) + "%", mx, my,
+                () -> { cfg.scoreboardScale = Math.max(0.60f, Math.round((cfg.scoreboardScale - 0.05f) * 100) / 100f); setModule("scoreboardtweaks", true); Config.save(); },
+                () -> { cfg.scoreboardScale = Math.min(1.30f, Math.round((cfg.scoreboardScale + 0.05f) * 100) / 100f); setModule("scoreboardtweaks", true); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Scoreboard Y offset", (cfg.scoreboardOffsetY >= 0 ? "+" : "") + cfg.scoreboardOffsetY + "px", mx, my,
+                () -> { cfg.scoreboardOffsetY = Math.max(-80, cfg.scoreboardOffsetY - 8); setModule("scoreboardtweaks", true); Config.save(); },
+                () -> { cfg.scoreboardOffsetY = Math.min(80, cfg.scoreboardOffsetY + 8); setModule("scoreboardtweaks", true); Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Hide bossbar overlay", cfg.hideBossbar, accent,
-                () -> { cfg.hideBossbar = !cfg.hideBossbar; setModule("bossbartweaks", cfg.hideBossbar); Config.save(); });
+                () -> { cfg.hideBossbar = !cfg.hideBossbar; if (cfg.hideBossbar) setModule("bossbartweaks", true); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Bossbar scale", Math.round(cfg.bossbarScale * 100) + "%", mx, my,
+                () -> { cfg.bossbarScale = Math.max(0.55f, Math.round((cfg.bossbarScale - 0.05f) * 100) / 100f); setModule("bossbartweaks", true); Config.save(); },
+                () -> { cfg.bossbarScale = Math.min(1.15f, Math.round((cfg.bossbarScale + 0.05f) * 100) / 100f); setModule("bossbartweaks", true); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Bossbar Y offset", (cfg.bossbarOffsetY >= 0 ? "+" : "") + cfg.bossbarOffsetY + "px", mx, my,
+                () -> { cfg.bossbarOffsetY = Math.max(-8, cfg.bossbarOffsetY - 4); setModule("bossbartweaks", true); Config.save(); },
+                () -> { cfg.bossbarOffsetY = Math.min(48, cfg.bossbarOffsetY + 4); setModule("bossbartweaks", true); Config.save(); });
+
+        y = settingSection(c, tr, x, y + 2, "PERFORMANCE (ZERO-OVERHEAD)");
+        y = settingRow(c, tr, x, y, rowW, "FPS Boost entity cap", Math.round(cfg.fpsEntityDist * 100) + "%", mx, my,
+                () -> { cfg.fpsEntityDist = Math.max(0.50f, Math.round((cfg.fpsEntityDist - 0.05f) * 100) / 100f); reapplyFpsBoost(); Config.save(); },
+                () -> { cfg.fpsEntityDist = Math.min(1.00f, Math.round((cfg.fpsEntityDist + 0.05f) * 100) / 100f); reapplyFpsBoost(); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "FPS Boost minimal particles", cfg.fpsMinimalParticles, accent,
+                () -> { cfg.fpsMinimalParticles = !cfg.fpsMinimalParticles; reapplyFpsBoost(); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "FPS Boost disable clouds", cfg.fpsNoClouds, accent,
+                () -> { cfg.fpsNoClouds = !cfg.fpsNoClouds; reapplyFpsBoost(); Config.save(); });
+        y = settingToggle(c, tr, x, y, rowW, "FPS Boost disable entity shadows", cfg.fpsNoShadows, accent,
+                () -> { cfg.fpsNoShadows = !cfg.fpsNoShadows; reapplyFpsBoost(); Config.save(); });
+        y = settingRow(c, tr, x, y, rowW, "Idle unfocused FPS limit", cfg.unfocusedFpsTarget + " FPS", mx, my,
+                () -> { cfg.unfocusedFpsTarget = cfg.unfocusedFpsTarget == 60 ? 30 : 15; Config.save(); },
+                () -> { cfg.unfocusedFpsTarget = cfg.unfocusedFpsTarget == 15 ? 30 : 60; Config.save(); });
 
         Gfx.text(c, tr, "Tip: Scroll down for more settings. Change menu key in Keybinds.", x + 2, y + 2, DIM, false);
         c.disableScissor();
+
+        int totalH = (y + 18) - startY;
+        settingsMaxScroll = Math.max(0, totalH - viewH);
+        settingsScroll = Math.min(settingsScroll, settingsMaxScroll);
 
         if (settingsMaxScroll > 0) {
             int trackX = x + w - 3;
@@ -551,6 +625,15 @@ public class MenuScreen extends Screen {
         for (Module m : Modules.ALL) {
             if (m.id.equals(id)) {
                 m.setEnabled(on);
+                return;
+            }
+        }
+    }
+
+    private static void reapplyFpsBoost() {
+        for (Module m : Modules.ALL) {
+            if ("fpsboost".equals(m.id) && m.isEnabled()) {
+                m.stop(MinecraftClient.getInstance());
                 return;
             }
         }

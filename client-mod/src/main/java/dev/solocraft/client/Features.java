@@ -18,6 +18,14 @@ public final class Features {
     public static volatile boolean scoreboardTweaksOn;
     public static volatile boolean bossbarTweaksOn;
     public static volatile boolean shulkerPreviewOn = true;
+    public static volatile boolean targetHealthOn = true;
+    public static volatile boolean reachDisplayOn = true;
+    public static volatile boolean tntTimerOn;
+    public static volatile boolean waypointOn;
+    public static volatile boolean zoomEnabled = true;
+    public static volatile boolean toggleSneakOn;
+    public static volatile boolean crosshairEnabled;
+    public static volatile boolean bypassTimeOverride;
 
     public static void sync() {
         for (Module m : Modules.ALL) {
@@ -30,6 +38,13 @@ public final class Features {
                 case "scoreboardtweaks" -> scoreboardTweaksOn = on;
                 case "bossbartweaks" -> bossbarTweaksOn = on;
                 case "shulkerpreview" -> shulkerPreviewOn = on;
+                case "targethealth" -> targetHealthOn = on;
+                case "reachdisplay" -> reachDisplayOn = on;
+                case "tnttimer" -> tntTimerOn = on;
+                case "waypoint" -> waypointOn = on;
+                case "zoom" -> zoomEnabled = on;
+                case "togglesneak" -> toggleSneakOn = on;
+                case "crosshair" -> crosshairEnabled = on;
                 default -> {}
             }
         }
@@ -40,9 +55,15 @@ public final class Features {
     private static final int[] COLORS = {0xFFFFFFFF, 0xFFFF4D4D, 0xFF4DFF6E, 0xFF4DE1FF, 0xFFFFE14D, 0xFFFF7AD9};
 
     public static boolean held(KeyBinding k, int fallbackCode) {
-        // Poll GLFW as well as the keybinding state: some desktop/window-manager key grabs
-        // (notably Alt on Linux) prevent Minecraft's keybinding state from updating reliably.
-        return (k != null && k.isPressed()) || Input.keyDown(fallbackCode);
+        if (k == null) return Input.keyDown(fallbackCode);
+        if (k.isPressed()) return true;
+        // Poll GLFW directly when bound to Left Alt (Linux/Wayland compositors often intercept Alt binds).
+        try {
+            if (fallbackCode == GLFW.GLFW_KEY_LEFT_ALT && "key.keyboard.left.alt".equals(k.getBoundKeyTranslationKey())) {
+                return Input.keyDown(GLFW.GLFW_KEY_LEFT_ALT);
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static boolean zoomHeld() {
@@ -51,6 +72,68 @@ public final class Features {
 
     public static boolean freeHeld() {
         return held(freeKey, GLFW.GLFW_KEY_LEFT_ALT);
+    }
+
+    // ---------------- Smooth Zoom (frame-interpolated) ----------------
+    private static Object zoomSavedFov, zoomSavedSens;
+    private static boolean zoomActive;
+    private static float zoomProgress;
+    private static long zoomLastNs;
+
+    public static void resetZoom(MinecraftClient mc) {
+        try {
+            if (mc != null && mc.options != null) {
+                if (zoomSavedFov != null) Gfx.rawSet(mc.options.getFov(), zoomSavedFov);
+                if (zoomSavedSens != null) Gfx.rawSet(mc.options.getMouseSensitivity(), zoomSavedSens);
+            }
+        } catch (Throwable ignored) {}
+        zoomSavedFov = zoomSavedSens = null;
+        zoomActive = false;
+        zoomProgress = 0f;
+        zoomLastNs = 0L;
+    }
+
+    public static void stepZoom(MinecraftClient mc) {
+        if (mc == null || mc.player == null || mc.options == null) return;
+        boolean want = zoomEnabled && mc.currentScreen == null && zoomHeld();
+        long now = System.nanoTime();
+        float dt = zoomLastNs == 0L ? 0.016f : Math.min(0.1f, (now - zoomLastNs) / 1_000_000_000f);
+        zoomLastNs = now;
+
+        float target = want ? 1f : 0f;
+        if (want && !zoomActive) {
+            try {
+                zoomSavedFov = Gfx.rawGet(mc.options.getFov());
+                zoomSavedSens = Gfx.rawGet(mc.options.getMouseSensitivity());
+                zoomActive = true;
+            } catch (Throwable ignored) {
+                return;
+            }
+        }
+        if (!zoomActive) return;
+
+        float speed = want ? 16f : 14f;
+        zoomProgress += (target - zoomProgress) * Math.min(1f, dt * speed);
+        if (Math.abs(target - zoomProgress) < 0.004f) zoomProgress = target;
+
+        try {
+            if (zoomProgress <= 0f && !want) {
+                resetZoom(mc);
+                return;
+            }
+            // Smooth cubic ease-out curve for crisp, non-jarring FOV transition
+            float inv = 1f - zoomProgress;
+            float eased = 1f - inv * inv * inv;
+            int baseFov = ((Integer) zoomSavedFov);
+            double baseSens = ((Double) zoomSavedSens);
+            int targetFov = Math.max(5, baseFov / Math.max(2, Config.get().zoomLevel));
+            int curFov = Math.max(5, Math.round(baseFov + (targetFov - baseFov) * eased));
+            double curSens = baseSens / (1.0 + (Config.get().zoomLevel - 1.0) * eased);
+            Gfx.rawSet(mc.options.getFov(), Integer.valueOf(curFov));
+            Gfx.rawSet(mc.options.getMouseSensitivity(), Double.valueOf(curSens));
+        } catch (Throwable t) {
+            resetZoom(mc);
+        }
     }
 
     // ---------------- Free Look ----------------
@@ -95,10 +178,59 @@ public final class Features {
         freePitch = Math.max(-90f, Math.min(90f, freePitch + (float) dy * 0.15f));
     }
 
-    // ---------------- Crosshair ----------------
+    // ---------------- Crosshair & Reach Indications ----------------
+    private enum TargetRange { NONE, APPROACH, IN_RANGE }
+
+    private static TargetRange cachedRange = TargetRange.NONE;
+    private static long lastProbeNs;
+
     public static boolean crosshairOn() {
-        for (Module m : Modules.ALL) if (m.id.equals("crosshair")) return m.isEnabled() && !Hud.isBroken(m);
-        return false;
+        return crosshairEnabled;
+    }
+
+    public static boolean reachOverlayOn() {
+        return Config.get().crosshairReach && (reachDisplayOn || crosshairEnabled);
+    }
+
+    private static TargetRange probeTargetRange(MinecraftClient mc) {
+        if (!Config.get().crosshairReach || mc.player == null || mc.world == null) return TargetRange.NONE;
+        if (mc.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult hit
+                && hit.getEntity() instanceof net.minecraft.entity.LivingEntity living && living.isAlive()) {
+            double d = mc.player.getEyePos().distanceTo(hit.getPos());
+            cachedRange = d <= 3.05 ? TargetRange.IN_RANGE : TargetRange.APPROACH;
+            return cachedRange;
+        }
+        long now = System.nanoTime();
+        if (now - lastProbeNs < 25_000_000L) return cachedRange;
+        lastProbeNs = now;
+        // Extended 6-block look raycast (respecting closer solid blocks) to indicate entities just outside melee reach
+        var eye = mc.player.getEyePos();
+        var dir = mc.player.getRotationVec(1.0f);
+        double maxDist = 6.0;
+        if (mc.crosshairTarget != null && !mc.crosshairTarget.getType().name().equals("MISS")) {
+            maxDist = Math.min(maxDist, eye.distanceTo(mc.crosshairTarget.getPos()));
+        }
+        if (maxDist <= 0.2) {
+            cachedRange = TargetRange.NONE;
+            return TargetRange.NONE;
+        }
+        var end = eye.add(dir.multiply(maxDist));
+        var box = mc.player.getBoundingBox().stretch(dir.multiply(maxDist)).expand(1.0);
+        double bestDist = maxDist;
+        boolean found = false;
+        for (var e : mc.world.getOtherEntities(mc.player, box,
+                ent -> ent instanceof net.minecraft.entity.LivingEntity le && le.isAlive() && !ent.isSpectator() && !ent.isInvisibleTo(mc.player))) {
+            var opt = e.getBoundingBox().expand(0.1).raycast(eye, end);
+            if (opt.isPresent()) {
+                double d = eye.distanceTo(opt.get());
+                if (d < bestDist) {
+                    bestDist = d;
+                    found = true;
+                }
+            }
+        }
+        cachedRange = !found ? TargetRange.NONE : (bestDist <= 3.05 ? TargetRange.IN_RANGE : TargetRange.APPROACH);
+        return cachedRange;
     }
 
     public static void drawCrosshair(DrawContext c) {
@@ -107,7 +239,23 @@ public final class Features {
         if (!mc.options.getPerspective().isFirstPerson()) return;
         Config cfg = Config.get();
         int cx = c.getScaledWindowWidth() / 2, cy = c.getScaledWindowHeight() / 2;
-        int col = COLORS[cfg.crossColor], out = 0xAA000000, s = cfg.crossSize, gap = 2;
+        TargetRange range = probeTargetRange(mc);
+        float pulse = cfg.crosshairReach ? Tracker.attackPulse() : 0f;
+
+        int col = COLORS[cfg.crossColor];
+        int gap = 2;
+        if (range == TargetRange.IN_RANGE) {
+            col = 0xFF34D399;
+            gap = 1;
+        } else if (range == TargetRange.APPROACH) {
+            col = 0xFFFBBF24;
+            gap = 3;
+        }
+        if (pulse > 0.05f) {
+            col = Hud.lerpColor(col, 0xFFFFFFFF, pulse);
+        }
+
+        int out = 0xAA000000, s = cfg.crossSize;
         switch (cfg.crossStyle) {
             case 1 -> dot(c, cx, cy, 1, col, out);
             case 2 -> {
@@ -115,14 +263,15 @@ public final class Features {
                 dot(c, cx, cy, 0, col, out);
             }
             case 3 -> {
-                int r = Math.max(3, s - 1);
+                int r = Math.max(3, s - (range == TargetRange.IN_RANGE ? 2 : 1));
                 Gfx.border(c, cx - r - 1, cy - r - 1, 2 * r + 3, 2 * r + 3, out);
                 Gfx.border(c, cx - r, cy - r, 2 * r + 1, 2 * r + 1, col);
             }
             case 4 -> {
+                int span = s + (range == TargetRange.APPROACH ? 2 : range == TargetRange.IN_RANGE ? -1 : 0);
                 for (int sx = -1; sx <= 1; sx += 2) {
                     for (int sy = -1; sy <= 1; sy += 2) {
-                        int x = cx + sx * s, y = cy + sy * s;
+                        int x = cx + sx * span, y = cy + sy * span;
                         int hx1 = Math.min(x, x - sx * 3), hx2 = Math.max(x, x - sx * 3) + 1;
                         int vy1 = Math.min(y, y - sy * 3), vy2 = Math.max(y, y - sy * 3) + 1;
                         c.fill(hx1, y, hx2, y + 1, col);
@@ -131,6 +280,50 @@ public final class Features {
                 }
             }
             default -> arms(c, cx, cy, gap, s, col, out);
+        }
+        drawReachSignals(c, cx, cy, range, pulse);
+    }
+
+    /** Renders subtle target reach lock brackets & X hitmarker around vanilla crosshair when Custom Crosshair is off. */
+    public static void drawVanillaReachOverlay(DrawContext c) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.currentScreen != null || mc.options.hudHidden) return;
+        if (!mc.options.getPerspective().isFirstPerson()) return;
+        TargetRange range = probeTargetRange(mc);
+        float pulse = Tracker.attackPulse();
+        if (range == TargetRange.NONE && pulse <= 0.02f) return;
+        int cx = c.getScaledWindowWidth() / 2, cy = c.getScaledWindowHeight() / 2;
+        drawReachSignals(c, cx, cy, range, pulse);
+    }
+
+    private static void drawReachSignals(DrawContext c, int cx, int cy, TargetRange range, float pulse) {
+        if (range != TargetRange.NONE) {
+            boolean inRange = range == TargetRange.IN_RANGE;
+            int r = inRange ? 7 : 10;
+            int bCol = inRange ? 0xE634D399 : 0xCCFBBF24;
+            int arm = inRange ? 3 : 2;
+            for (int sx = -1; sx <= 1; sx += 2) {
+                for (int sy = -1; sy <= 1; sy += 2) {
+                    int x = cx + sx * r;
+                    int y = cy + sy * r;
+                    int hx1 = Math.min(x, x - sx * arm), hx2 = Math.max(x, x - sx * arm) + 1;
+                    int vy1 = Math.min(y, y - sy * arm), vy2 = Math.max(y, y - sy * arm) + 1;
+                    c.fill(hx1, y, hx2, y + 1, bCol);
+                    c.fill(x, vy1, x + 1, vy2, bCol);
+                }
+            }
+        }
+        if (pulse > 0.04f) {
+            int hmCol = Hud.withAlpha(Hud.lerpColor(0xFFFB7185, 0xFFFFFFFF, pulse * 0.7f), Math.round(pulse * 245));
+            int start = 3 + Math.round((1f - pulse) * 2f);
+            int len = 3;
+            for (int i = 0; i < len; i++) {
+                int o = start + i;
+                c.fill(cx - o, cy - o, cx - o + 1, cy - o + 1, hmCol);
+                c.fill(cx + o, cy - o, cx + o + 1, cy - o + 1, hmCol);
+                c.fill(cx - o, cy + o, cx - o + 1, cy + o + 1, hmCol);
+                c.fill(cx + o, cy + o, cx + o + 1, cy + o + 1, hmCol);
+            }
         }
     }
 

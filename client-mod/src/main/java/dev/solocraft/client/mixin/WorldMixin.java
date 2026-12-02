@@ -14,10 +14,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class WorldMixin {
     @Inject(method = "getTimeOfDay", at = @At("RETURN"), cancellable = true, require = 0)
     private void solocraft$timeOfDay(CallbackInfoReturnable<Long> cir) {
-        if (!((Object) this instanceof ClientWorld) || !Features.timeChangerOn) return;
+        if (!((Object) this instanceof ClientWorld) || !Features.timeChangerOn || Features.bypassTimeOverride) return;
         int mode = Config.get().timeMode;
-        if (mode > 0 && mode < Config.TIME_TICKS.length) {
-            cir.setReturnValue(Config.TIME_TICKS[mode]);
+        if (mode <= 0 || mode >= Config.TIME_TICKS.length) return;
+        long preset = Config.TIME_TICKS[mode];
+        if (preset == -2L) {
+            // Smooth 2-minute scenic daylight cycle independent of server ticks
+            cir.setReturnValue((System.currentTimeMillis() / 5L) % 24000L);
+        } else if (preset >= 0L) {
+            cir.setReturnValue(preset);
         }
     }
 
@@ -26,14 +31,15 @@ public abstract class WorldMixin {
         if (!((Object) this instanceof ClientWorld) || !Features.weatherChangerOn) return;
         int mode = Config.get().weatherMode;
         if (mode == 1) cir.setReturnValue(0.0f);
-        else if (mode == 2 || mode == 3) cir.setReturnValue(1.0f);
+        else if (mode == 2) cir.setReturnValue(0.45f);
+        else if (mode == 3 || mode == 4) cir.setReturnValue(1.0f);
     }
 
     @Inject(method = "getThunderGradient", at = @At("RETURN"), cancellable = true, require = 0)
     private void solocraft$thunderGradient(float delta, CallbackInfoReturnable<Float> cir) {
         if (!((Object) this instanceof ClientWorld) || !Features.weatherChangerOn) return;
         int mode = Config.get().weatherMode;
-        if (mode == 1 || mode == 2) cir.setReturnValue(0.0f);
-        else if (mode == 3) cir.setReturnValue(1.0f);
+        if (mode >= 1 && mode <= 3) cir.setReturnValue(0.0f);
+        else if (mode == 4) cir.setReturnValue(1.0f);
     }
 }

@@ -40,10 +40,8 @@ public abstract class HeldItemRendererMixin {
             int light,
             CallbackInfo ci) {
         if (Features.lowShieldOn && item != null && item.isOf(Items.SHIELD) && matrices != null && PUSHED.get() == null) {
-            float off = Config.get().shieldOffset;
-            if (player != null && player.isBlocking()) off *= 0.65f;
             matrices.push();
-            matrices.translate(0.0f, -off, 0.0f);
+            applyShieldTransform(matrices, player);
             PUSHED.set(matrices);
         }
     }
@@ -72,18 +70,28 @@ public abstract class HeldItemRendererMixin {
     @ModifyVariable(
             method = "method_3228(Lnet/minecraft/class_742;FFLnet/minecraft/class_1268;FLnet/minecraft/class_1799;FLnet/minecraft/class_4587;Lnet/minecraft/class_11659;I)V",
             remap = false,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/class_4587;method_22903()V", shift = At.Shift.AFTER),
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/class_4587;method_22903()V", ordinal = 0, shift = At.Shift.AFTER),
             argsOnly = true,
             require = 0)
     private MatrixStack solocraft$translateShieldModern(MatrixStack matrices) {
         ItemStack item = MODERN_STACK.get();
         MODERN_STACK.remove();
         if (Features.lowShieldOn && item != null && item.isOf(Items.SHIELD) && matrices != null) {
-            float off = Config.get().shieldOffset;
             MinecraftClient mc = MinecraftClient.getInstance();
-            if (mc != null && mc.player != null && mc.player.isBlocking()) off *= 0.65f;
-            matrices.translate(0.0f, -off, 0.0f);
+            applyShieldTransform(matrices, mc != null ? mc.player : null);
         }
         return matrices;
+    }
+
+    private static void applyShieldTransform(MatrixStack matrices, AbstractClientPlayerEntity player) {
+        Config cfg = Config.get();
+        float off = cfg.shieldOffset;
+        if (!cfg.shieldKeepLowBlocking && player != null && player.isBlocking()) {
+            off *= 0.60f;
+        }
+        matrices.translate(0.0f, -off, 0.0f);
+        if (cfg.shieldScale < 0.99f) {
+            matrices.scale(cfg.shieldScale, cfg.shieldScale, cfg.shieldScale);
+        }
     }
 }

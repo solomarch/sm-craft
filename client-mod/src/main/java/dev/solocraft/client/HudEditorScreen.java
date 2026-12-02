@@ -33,6 +33,10 @@ public class HudEditorScreen extends Screen {
         return false;
     }
 
+    public void renderBackground(DrawContext context) {}
+
+    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {}
+
     @Override
     public void render(DrawContext c, int mouseX, int mouseY, float delta) {
         try {
@@ -125,8 +129,8 @@ public class HudEditorScreen extends Screen {
             Config.save();
         }
 
-        // Obsidian OLED translucent backdrop (no blur dependency)
-        c.fillGradient(0, 0, width, height, 0x6C05070B, 0x86090C12);
+        // Clear transparent backdrop so you position HUD elements directly over your world
+        c.fillGradient(0, 0, width, height, 0x1005070B, 0x1C090C12);
 
         // Subtle alignment grid + center axes
         if (cfg.snapToGrid) {

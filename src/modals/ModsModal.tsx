@@ -59,12 +59,13 @@ export function ModsModal() {
   };
 
   const [query, setQuery] = useState("");
+  const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
   const [sort, setSort] = useState("downloads");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [total, setTotal] = useState(0);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [plan, setPlan] = useState<{ hit: SearchHit; items: PlannedMod[] } | null>(null);
+  const [plan, setPlan] = useState<{ hit: SearchHit; items: PlannedMod[]; source: "modrinth" | "curseforge" } | null>(null);
   const reqId = useRef(0);
 
   const running = !!inst && isActive(states, inst.id);
@@ -94,16 +95,20 @@ export function ModsModal() {
       setSearching(true);
       setSearchError(null);
       try {
-        const r = await api.modrinthSearch({
+        const payload = {
           query,
-          projectType: "mod",
+          projectType: "mod" as const,
           mcVersion: inst.mcVersion,
           loader: inst.loader,
           categories: [],
           sort: query.trim() === "" && sort === "relevance" ? "downloads" : sort,
           offset,
           limit: 20,
-        });
+        };
+        const r =
+          source === "curseforge"
+            ? await api.curseforgeSearch(payload)
+            : await api.modrinthSearch(payload);
         if (my !== reqId.current) return;
         setHits((h) => (offset === 0 ? r.hits : h.concat(r.hits)));
         setTotal(r.totalHits);
@@ -113,7 +118,7 @@ export function ModsModal() {
         if (my === reqId.current) setSearching(false);
       }
     },
-    [inst, query, sort],
+    [inst, query, sort, source],
   );
 
   useEffect(() => {
@@ -173,25 +178,32 @@ export function ModsModal() {
 
   const askInstall = (hit: SearchHit) =>
     guard("plan:" + hit.projectId, async () => {
-      const items = await api.planModInstall(inst.id, hit.projectId);
+      const items =
+        source === "curseforge"
+          ? await api.curseforgePlanModInstall(inst.id, hit.projectId)
+          : await api.planModInstall(inst.id, hit.projectId);
       if (items.length === 0) {
         toast(`${hit.title} is already installed`);
         return;
       }
       if (items.length === 1) {
-        await api.installMod(inst.id, hit.projectId);
+        if (source === "curseforge") await api.curseforgeInstallMod(inst.id, hit.projectId);
+        else await api.installMod(inst.id, hit.projectId);
         toast(`${hit.title} installed`);
         return;
       }
-      setPlan({ hit, items });
+      setPlan({ hit, items, source });
     });
 
   const confirmInstall = () => {
     if (!plan) return;
-    const { hit } = plan;
+    const { hit, source: src } = plan;
     setPlan(null);
     void guard("install", async () => {
-      const done = await api.installMod(inst.id, hit.projectId);
+      const done =
+        src === "curseforge"
+          ? await api.curseforgeInstallMod(inst.id, hit.projectId)
+          : await api.installMod(inst.id, hit.projectId);
       toast(`Installed ${done.map((d) => d.title).join(", ")}`);
     });
   };
@@ -356,11 +368,31 @@ export function ModsModal() {
             {tab === "browse" && (
               <div className="mbody">
                 <div className="row" style={{ marginBottom: 8 }}>
+                  <div className="row" style={{ gap: 4 }}>
+                    <button
+                      className={"pill" + (source === "modrinth" ? " on" : "")}
+                      onClick={() => {
+                        setSource("modrinth");
+                        setHits([]);
+                      }}
+                    >
+                      Modrinth
+                    </button>
+                    <button
+                      className={"pill" + (source === "curseforge" ? " on" : "")}
+                      onClick={() => {
+                        setSource("curseforge");
+                        setHits([]);
+                      }}
+                    >
+                      CurseForge
+                    </button>
+                  </div>
                   <div className="searchbox" style={{ flex: 1 }}>
                     <Icon name="search" />
                     <input
                       type="text"
-                      placeholder={`Search mods for ${inst.mcVersion} (${inst.loader})`}
+                      placeholder={`Search ${source === "curseforge" ? "CurseForge" : "Modrinth"} mods for ${inst.mcVersion} (${inst.loader})`}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       autoFocus
@@ -377,13 +409,26 @@ export function ModsModal() {
                 <div className="modlist">
                   {searchError && (
                     <div className="empty">
-                      <h3>Could not reach Modrinth</h3>
+                      <h3>Could not reach {source === "curseforge" ? "CurseForge" : "Modrinth"}</h3>
                       {searchError}
+                      {source === "curseforge" && searchError.toLowerCase().includes("api key") && (
+                        <div style={{ marginTop: 8 }}>
+                          <button
+                            className="btn primary"
+                            onClick={() => {
+                              closeModal();
+                              useApp.getState().setPage("settings");
+                            }}
+                          >
+                            Open Settings
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                   {!searchError &&
                     hits.map((h) => {
-                      const have = installedIds.has(h.projectId);
+                      const have = installedIds.has(h.projectId) || installedIds.has("cf:" + h.projectId);
                       return (
                         <div key={h.projectId} className="modrow">
                           <MrIcon url={h.iconUrl} title={h.title} size={34} />

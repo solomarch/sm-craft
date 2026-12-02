@@ -13,7 +13,7 @@ import java.util.Set;
 
 /** Saved to .minecraft/config/solocraft-client.json */
 public final class Config {
-    public int configVersion = 2;
+    public int configVersion = 12;
     public Map<String, Boolean> enabled = new HashMap<>();
     public Map<String, int[]> positions = new HashMap<>();
     public Set<String> favourites = new HashSet<>();
@@ -24,18 +24,47 @@ public final class Config {
     public boolean glassHud = true;
     public boolean hudAccentBar = true;
     public boolean snapToGrid = true;
+    public boolean fpsSparkline = true;
+    public boolean cpsPeak = true;
+    public boolean smoothKeystrokes = true;
+    public boolean dynamicColors = true;
+    public boolean armorPercent = false;
+    public boolean potionBars = true;
+    public boolean targetSticky = true;
+    public boolean coordsPortal = true;
+    public boolean crosshairReach = true;
+    public boolean waypointWorldMarker = true;
+    public boolean clock24h = true;
+    public boolean freelookToggle = false;
+    public boolean perspectiveFront = false;
+    public int fullbrightLevel = 16; // 4, 8, 12, 16
     public int accent = 0;
     public int zoomLevel = 4;        // 2..10
     public int crossStyle = 0;
     public int crossColor = 0;
     public int crossSize = 6;        // 2..14
-    public int timeMode = 0;         // 0=Real, 1=Day, 2=Sunset, 3=Midnight
-    public int weatherMode = 0;      // 0=Real, 1=Clear, 2=Rain, 3=Thunder
+    public int timeMode = 0;         // 0=Real, 1=Day, 2=Dawn, 3=Sunset, 4=Midnight, 5=Cycle
+    public int weatherMode = 0;      // 0=Real, 1=Clear, 2=Light Rain, 3=Storm, 4=Thunder
     public boolean hideScoreNumbers = true;
     public boolean hideScoreboard = false;
+    public float scoreboardScale = 1.00f;  // 0.60..1.30
+    public int scoreboardOffsetY = 0;      // -80..80
     public boolean hideBossbar = false;
-    public float fireOffset = 0.28f;   // 0.10..0.45
-    public float shieldOffset = 0.14f; // 0.05..0.35
+    public float bossbarScale = 0.85f;     // 0.55..1.15
+    public int bossbarOffsetY = 0;         // -8..48
+    public boolean sneakFlyUnlock = true;
+    public float hurtCamIntensity = 0.0f;  // 0.0..1.0
+    public float fpsEntityDist = 0.65f;    // 0.50..1.00
+    public boolean fpsMinimalParticles = true;
+    public boolean fpsNoClouds = true;
+    public boolean fpsNoShadows = true;
+    public int unfocusedFpsTarget = 30;    // 15, 30, 60
+    public float fireOffset = 0.30f;   // 0.08..0.52
+    public float fireScale = 0.85f;    // 0.55..1.00
+    public boolean hideFireWithRes = true;
+    public float shieldOffset = 0.16f; // 0.05..0.42
+    public float shieldScale = 0.88f;  // 0.65..1.00
+    public boolean shieldKeepLowBlocking = false;
     public int[] waypoint;
 
     public static final int[] ACCENTS = {
@@ -44,9 +73,9 @@ public final class Config {
     public static final String[] ACCENT_NAMES = {
         "Sunset", "Emerald", "Sky", "Violet", "Rose", "Amber"
     };
-    public static final String[] TIME_MODES = {"Real", "Day", "Sunset", "Midnight"};
-    public static final long[] TIME_TICKS = {-1L, 6000L, 12500L, 18000L};
-    public static final String[] WEATHER_MODES = {"Real", "Clear", "Rain", "Thunder"};
+    public static final String[] TIME_MODES = {"Real", "Day", "Dawn", "Sunset", "Midnight", "Cycle"};
+    public static final long[] TIME_TICKS = {-1L, 6000L, 23200L, 12600L, 18000L, -2L};
+    public static final String[] WEATHER_MODES = {"Real", "Clear", "Light Rain", "Storm", "Thunder"};
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static Config instance = new Config();
@@ -86,8 +115,85 @@ public final class Config {
                         c.shieldOffset = 0.14f;
                         c.configVersion = 2;
                     }
-                    c.fireOffset = Math.max(0.10f, Math.min(0.45f, c.fireOffset == 0f ? 0.28f : c.fireOffset));
-                    c.shieldOffset = Math.max(0.05f, Math.min(0.35f, c.shieldOffset == 0f ? 0.14f : c.shieldOffset));
+                    if (c.configVersion < 3) {
+                        c.fpsSparkline = true;
+                        c.cpsPeak = true;
+                        c.smoothKeystrokes = true;
+                        c.dynamicColors = true;
+                        c.configVersion = 3;
+                    }
+                    if (c.configVersion < 4) {
+                        c.potionBars = true;
+                        c.targetSticky = true;
+                        c.configVersion = 4;
+                    }
+                    if (c.configVersion < 5) {
+                        c.coordsPortal = true;
+                        c.configVersion = 5;
+                    }
+                    if (c.configVersion < 6) {
+                        c.crosshairReach = true;
+                        c.configVersion = 6;
+                    }
+                    if (c.configVersion < 7) {
+                        c.waypointWorldMarker = true;
+                        c.configVersion = 7;
+                    }
+                    if (c.configVersion < 8) {
+                        c.clock24h = true;
+                        c.configVersion = 8;
+                    }
+                    if (c.configVersion < 9) {
+                        c.fullbrightLevel = 16;
+                        c.configVersion = 9;
+                    }
+                    if (c.configVersion < 10) {
+                        c.fireScale = 0.85f;
+                        c.hideFireWithRes = true;
+                        c.shieldScale = 0.88f;
+                        c.configVersion = 10;
+                    }
+                    if (c.configVersion < 11) {
+                        c.scoreboardScale = 1.00f;
+                        c.bossbarScale = 0.85f;
+                        c.sneakFlyUnlock = true;
+                        c.hurtCamIntensity = 0.0f;
+                        c.configVersion = 11;
+                    }
+                    if (c.configVersion < 12) {
+                        c.fpsEntityDist = 0.65f;
+                        c.fpsMinimalParticles = true;
+                        c.fpsNoClouds = true;
+                        c.fpsNoShadows = true;
+                        c.unfocusedFpsTarget = 30;
+                        // Compress legacy 8 performance items cleanly into 4
+                        if (Boolean.TRUE.equals(c.enabled.get("lagspike")) || Boolean.TRUE.equals(c.enabled.get("optimizationmods"))) {
+                            c.enabled.put("framediagnostics", Boolean.TRUE);
+                        }
+                        if (Boolean.TRUE.equals(c.enabled.get("particlelimiter"))) {
+                            c.enabled.put("fpsboost", Boolean.TRUE);
+                        }
+                        for (String old : new String[]{"lagspike", "optimizationmods", "particlelimiter", "maxfpsprofile"}) {
+                            c.enabled.remove(old);
+                            c.positions.remove(old);
+                            c.favourites.remove(old);
+                        }
+                        c.configVersion = 12;
+                    }
+                    c.fullbrightLevel = Math.max(4, Math.min(16, c.fullbrightLevel == 0 ? 16 : c.fullbrightLevel));
+                    c.fireOffset = Math.max(0.08f, Math.min(0.52f, c.fireOffset == 0f ? 0.30f : c.fireOffset));
+                    c.fireScale = Math.max(0.55f, Math.min(1.00f, c.fireScale == 0f ? 0.85f : c.fireScale));
+                    c.shieldOffset = Math.max(0.05f, Math.min(0.42f, c.shieldOffset == 0f ? 0.16f : c.shieldOffset));
+                    c.shieldScale = Math.max(0.65f, Math.min(1.00f, c.shieldScale == 0f ? 0.88f : c.shieldScale));
+                    c.scoreboardScale = Math.max(0.60f, Math.min(1.30f, c.scoreboardScale == 0f ? 1.00f : c.scoreboardScale));
+                    c.scoreboardOffsetY = Math.max(-80, Math.min(80, c.scoreboardOffsetY));
+                    c.bossbarScale = Math.max(0.55f, Math.min(1.15f, c.bossbarScale == 0f ? 0.85f : c.bossbarScale));
+                    c.bossbarOffsetY = Math.max(-8, Math.min(48, c.bossbarOffsetY));
+                    c.hurtCamIntensity = Math.max(0.0f, Math.min(1.0f, c.hurtCamIntensity));
+                    c.fpsEntityDist = Math.max(0.50f, Math.min(1.00f, c.fpsEntityDist == 0f ? 0.65f : c.fpsEntityDist));
+                    if (c.unfocusedFpsTarget != 15 && c.unfocusedFpsTarget != 30 && c.unfocusedFpsTarget != 60) {
+                        c.unfocusedFpsTarget = 30;
+                    }
                     if (c.accent < 0 || c.accent >= ACCENTS.length) c.accent = 0;
                     instance = c;
                 }
