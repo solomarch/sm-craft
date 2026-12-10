@@ -23,7 +23,6 @@ use std::path::Path;
 const GAME_MINECRAFT: u32 = 432;
 const CLASS_MODS: u32 = 6;
 const CLASS_MODPACKS: u32 = 4471;
-const DEFAULT_CF_API_KEY: &str = "$2a$10$M0DBUYgLSAmvodZSRQ7xIejQbMBT.kZtq/5LaFM7CUwyfbJSQeIWe";
 
 fn api_base() -> String {
     std::env::var("CURSEFORGE_API").unwrap_or_else(|_| "https://api.curseforge.com/v1".into())
@@ -45,7 +44,15 @@ pub fn resolve_api_key(store: Option<&Store>) -> Result<String> {
             return Ok(trimmed.to_string());
         }
     }
-    Ok(DEFAULT_CF_API_KEY.to_string())
+    if let Some(baked) = option_env!("SOLOCRAFT_CURSEFORGE_KEY") {
+        let trimmed = baked.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err(anyhow!(
+        "CurseForge API key missing. Build with SOLOCRAFT_CURSEFORGE_KEY or set CURSEFORGE_API_KEY."
+    ))
 }
 
 fn cf_loader_type(loader: &str) -> Option<u32> {

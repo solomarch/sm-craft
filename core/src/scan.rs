@@ -119,7 +119,109 @@ pub fn parse_version_id(id: &str) -> Option<(String, String, String)> {
     }
     if let Some((mc, rest)) = id.split_once("-forge") {
         if is_mc_version(mc) {
-            return Some((mc.to_string(), "forge".into(), rest.trim_start_matches('-').to_string()));
+            let clean = rest.trim_start_matches('-');
+            let lv = clean.strip_prefix(&format!("{mc}-")).unwrap_or(clean);
+            return Some((mc.to_string(), "forge".into(), lv.to_string()));
+        }
+    }
+    None
+}
+
+fn infer_from_mods(game: &Path) -> Option<(String, String, String)> {
+    let mut loader = String::new();
+    let mut mc = String::new();
+    if game.join(".fabric").is_dir() {
+        loader = "fabric".into();
+    } else if game.join(".quilt").is_dir() {
+        loader = "quilt".into();
+    }
+    let mods_dir = game.join("mods");
+    let Ok(rd) = std::fs::read_dir(&mods_dir) else { return None };
+    let mut checked = 0usize;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.extension().map(|s| s.eq_ignore_ascii_case("jar")).unwrap_or(false) {
+            continue;
+        }
+        checked += 1;
+        if checked > 25 {
+            break;
+        }
+        let Ok(f) = std::fs::File::open(&p) else { continue };
+        let Ok(mut zip) = zip::ZipArchive::new(f) else { continue };
+        let fabric_json = {
+            if let Ok(mut entry) = zip.by_name("fabric.mod.json") {
+                let mut s = String::new();
+                let _ = std::io::Read::read_to_string(&mut entry, &mut s);
+                Some(s)
+            } else {
+                None
+            }
+        };
+        if let Some(s) = fabric_json {
+            if loader.is_empty() {
+                loader = "fabric".into();
+            }
+            if let Ok(j) = serde_json::from_str::<Value>(&s) {
+                if let Some(v) = j.pointer("/depends/minecraft").and_then(|v| v.as_str()) {
+                    let clean = v.trim_start_matches(|c: char| !c.is_ascii_digit());
+                    let cand = clean.split(|c: char| c != '.' && !c.is_ascii_digit()).next().unwrap_or("");
+                    if is_mc_version(cand) && cand.len() > mc.len() {
+                        mc = cand.to_string();
+                    }
+                }
+            }
+        } else if zip.file_names().any(|n| n == "quilt.mod.json") {
+            if loader.is_empty() {
+                loader = "quilt".into();
+            }
+        } else if zip.file_names().any(|n| n == "META-INF/neoforge.mods.toml") {
+            if loader.is_empty() {
+                loader = "neoforge".into();
+            }
+        } else if loader.is_empty() && zip.file_names().any(|n| n == "META-INF/mods.toml") {
+            loader = "forge".into();
+        }
+        if !mc.is_empty() && !loader.is_empty() {
+            break;
+        }
+    }
+    if mc.is_empty() {
+        None
+    } else {
+        Some((mc, if loader.is_empty() { "vanilla".into() } else { loader }, String::new()))
+    }
+}
+
+fn infer_from_logs(game: &Path) -> Option<(String, String, String)> {
+    let log = std::fs::read_to_string(game.join("logs/latest.log")).ok()?;
+    for l in log.lines().take(500) {
+        if let Some(i) = l.find("Loading Minecraft ") {
+            let rest = &l[i + "Loading Minecraft ".len()..];
+            let mut w = rest.split_whitespace();
+            let mc = w.next().unwrap_or("").to_string();
+            if is_mc_version(&mc) {
+                if rest.contains("Fabric Loader") {
+                    let lv = rest.split("Fabric Loader").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("").to_string();
+                    return Some((mc, "fabric".into(), lv));
+                } else if rest.contains("Quilt Loader") {
+                    let lv = rest.split("Quilt Loader").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("").to_string();
+                    return Some((mc, "quilt".into(), lv));
+                }
+                return Some((mc, "vanilla".into(), String::new()));
+            }
+        } else if l.contains("MinecraftForge v") || l.contains("Forge Mod Loader version") {
+            for tok in l.split(|c: char| c.is_whitespace() || c == ',' || c == ')') {
+                if is_mc_version(tok) {
+                    return Some((tok.to_string(), "forge".into(), String::new()));
+                }
+            }
+        } else if l.contains("NeoForge") {
+            for tok in l.split(|c: char| c.is_whitespace() || c == ',') {
+                if is_mc_version(tok) {
+                    return Some((tok.to_string(), "neoforge".into(), String::new()));
+                }
+            }
         }
     }
     None
@@ -134,6 +236,11 @@ fn official(out: &mut Vec<Found>) {
     }
     if let Some(h) = dirs::home_dir() {
         roots.push(h.join(".minecraft"));
+        roots.push(h.join(".var/app/com.mojang.Minecraft/data/.minecraft"));
+        roots.push(h.join("Library/Application Support/minecraft"));
+    }
+    if let Some(d) = dirs::data_dir() {
+        roots.push(d.join(".minecraft"));
     }
     roots.dedup();
     for root in roots.into_iter().filter(|r| r.is_dir()) {
@@ -142,27 +249,33 @@ fn official(out: &mut Vec<Found>) {
         ids.sort();
         let latest_release = ids.iter().filter(|i| is_mc_version(i)).max_by_key(|i| i.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()).cloned();
         let mut seen = std::collections::HashSet::new();
-        if let Some(profiles) = read_json(&root.join("launcher_profiles.json")).and_then(|j| j.get("profiles").cloned()) {
-            if let Some(map) = profiles.as_object() {
-                for (_, p) in map {
-                    let ty = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if ty == "latest-snapshot" {
-                        continue;
+        for (pfile, label) in [
+            ("launcher_profiles.json", "Official Minecraft Launcher"),
+            ("launcher_profiles_microsoft_store.json", "Official Minecraft Launcher"),
+            ("TlauncherProfiles.json", "TLauncher"),
+        ] {
+            if let Some(profiles) = read_json(&root.join(pfile)).and_then(|j| j.get("profiles").cloned()) {
+                if let Some(map) = profiles.as_object() {
+                    for (_, p) in map {
+                        let ty = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if ty == "latest-snapshot" {
+                            continue;
+                        }
+                        let mut vid = p.get("lastVersionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if vid.is_empty() || vid == "latest-release" {
+                            vid = latest_release.clone().unwrap_or_default();
+                        }
+                        let Some((mc, loader, lv)) = parse_version_id(&vid) else { continue };
+                        let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let name = if pname.is_empty() { if ty == "latest-release" { "Latest release".to_string() } else { vid.clone() } } else { pname };
+                        let game = p.get("gameDir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| root.clone());
+                        if !seen.insert((vid.clone(), game.clone())) {
+                            continue;
+                        }
+                        let mut f = Found { launcher: label.into(), name, mc_version: mc, loader, loader_version: lv, ..Default::default() };
+                        fill(&mut f, &game);
+                        out.push(f);
                     }
-                    let mut vid = p.get("lastVersionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    if vid.is_empty() || vid == "latest-release" {
-                        vid = latest_release.clone().unwrap_or_default();
-                    }
-                    let Some((mc, loader, lv)) = parse_version_id(&vid) else { continue };
-                    let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                    let name = if pname.is_empty() { if ty == "latest-release" { "Latest release".to_string() } else { vid.clone() } } else { pname };
-                    let game = p.get("gameDir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| root.clone());
-                    if !seen.insert((vid.clone(), game.clone())) {
-                        continue;
-                    }
-                    let mut f = Found { launcher: "Official Minecraft Launcher".into(), name, mc_version: mc, loader, loader_version: lv, ..Default::default() };
-                    fill(&mut f, &game);
-                    out.push(f);
                 }
             }
         }
@@ -180,14 +293,21 @@ fn prism_family(out: &mut Vec<Found>) {
         homes.push(("Prism Launcher", a.join("PrismLauncher")));
         homes.push(("PolyMC", a.join("PolyMC")));
         homes.push(("MultiMC", a.join("MultiMC")));
+        homes.push(("PollyMC", a.join("PollyMC")));
+        homes.push(("ElyPrismLauncher", a.join("ElyPrismLauncher")));
     }
     if let Some(d) = dirs::data_dir() {
         homes.push(("Prism Launcher", d.join("PrismLauncher")));
         homes.push(("PolyMC", d.join("polymc")));
         homes.push(("MultiMC", d.join("multimc")));
+        homes.push(("PollyMC", d.join("PollyMC")));
+        homes.push(("ElyPrismLauncher", d.join("ElyPrismLauncher")));
     }
     if let Some(h) = dirs::home_dir() {
         homes.push(("Prism Launcher", h.join(".var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher")));
+        homes.push(("PolyMC", h.join(".var/app/org.polymc.PolyMC/data/polymc")));
+        homes.push(("MultiMC", h.join("MultiMC")));
+        homes.push(("Prism Launcher", h.join("PrismLauncher")));
     }
     let mut seen = std::collections::HashSet::new();
     for (launcher, home) in homes {
@@ -232,9 +352,16 @@ fn curseforge(out: &mut Vec<Found>) {
     let mut roots = vec![];
     if let Some(h) = dirs::home_dir() {
         roots.push(h.join("curseforge/minecraft/Instances"));
+        roots.push(h.join("Documents/curseforge/minecraft/Instances"));
     }
     if let Some(d) = dirs::document_dir() {
         roots.push(d.join("curseforge/minecraft/Instances"));
+    }
+    if let Some(a) = env_path("APPDATA") {
+        roots.push(a.join("CurseForge/minecraft/Instances"));
+    }
+    if let Some(a) = env_path("LOCALAPPDATA") {
+        roots.push(a.join("CurseForge/minecraft/Instances"));
     }
     roots.dedup();
     for root in roots {
@@ -261,22 +388,36 @@ fn curseforge(out: &mut Vec<Found>) {
     }
 }
 
-/// Modrinth App keeps its profile list in a database, so the version is read from the profile's own files.
+/// Modrinth App keeps its profile list in a database, so the version is read from profile metadata, logs, or mod jars.
 fn modrinth_app(out: &mut Vec<Found>) {
     let mut roots = vec![];
     if let Some(a) = env_path("APPDATA") {
         roots.push(a.join("ModrinthApp/profiles"));
     }
+    if let Some(a) = env_path("LOCALAPPDATA") {
+        roots.push(a.join("ModrinthApp/profiles"));
+    }
     if let Some(d) = dirs::data_dir() {
         roots.push(d.join("ModrinthApp/profiles"));
     }
+    if let Some(c) = dirs::config_dir() {
+        roots.push(c.join("ModrinthApp/profiles"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        roots.push(h.join(".var/app/com.modrinth.ModrinthApp/data/ModrinthApp/profiles"));
+        roots.push(h.join(".var/app/com.modrinth.ModrinthApp/config/ModrinthApp/profiles"));
+    }
     roots.dedup();
+    let mut seen = std::collections::HashSet::new();
     for root in roots {
         for dir in subdirs(&root) {
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
             let name = dir_name(&dir);
             let mut f = Found { launcher: "Modrinth App".into(), name, loader: "vanilla".into(), ..Default::default() };
             let mut done = false;
-            if let Some(j) = read_json(&dir.join("profile.json")) {
+            if let Some(j) = read_json(&dir.join("profile.json")).or_else(|| read_json(&dir.join("metadata.json"))) {
                 let m = j.get("metadata").unwrap_or(&j);
                 if let Some(v) = m.get("game_version").and_then(|v| v.as_str()) {
                     f.mc_version = v.to_string();
@@ -286,33 +427,146 @@ fn modrinth_app(out: &mut Vec<Found>) {
                 }
             }
             if !done {
-                if let Ok(log) = std::fs::read_to_string(dir.join("logs/latest.log")) {
-                    for l in log.lines().take(400) {
-                        if let Some(i) = l.find("Loading Minecraft ") {
-                            let rest = &l[i + "Loading Minecraft ".len()..];
-                            let mut w = rest.split_whitespace();
-                            let mc = w.next().unwrap_or("").to_string();
-                            if is_mc_version(&mc) {
-                                f.mc_version = mc;
-                                if rest.contains("Fabric Loader") {
-                                    f.loader = "fabric".into();
-                                    f.loader_version = rest.split("Fabric Loader").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("").to_string();
-                                } else if rest.contains("Quilt Loader") {
-                                    f.loader = "quilt".into();
-                                    f.loader_version = rest.split("Quilt Loader").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("").to_string();
-                                }
-                                done = true;
-                                break;
-                            }
-                        }
-                    }
+                if let Some((mc, loader, lv)) = infer_from_logs(&dir).or_else(|| infer_from_mods(&dir)) {
+                    f.mc_version = mc;
+                    f.loader = loader;
+                    f.loader_version = lv;
+                    done = true;
                 }
             }
             fill(&mut f, &dir);
             if !done {
                 f.mc_version.clear();
-                f.note = "Version unknown: start it once in Modrinth App, then scan again.".into();
+                f.note = "Version unknown: launch once in Modrinth App (or add a mod), then scan again.".into();
             }
+            out.push(f);
+        }
+    }
+}
+
+fn atlauncher(out: &mut Vec<Found>) {
+    let mut roots = vec![];
+    if let Some(a) = env_path("APPDATA") {
+        roots.push(a.join("ATLauncher/instances"));
+    }
+    if let Some(d) = dirs::data_dir() {
+        roots.push(d.join("ATLauncher/instances"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        roots.push(h.join("ATLauncher/instances"));
+    }
+    roots.dedup();
+    for root in roots {
+        for dir in subdirs(&root) {
+            let Some(j) = read_json(&dir.join("instance.json")) else { continue };
+            let l = j.get("launcher").unwrap_or(&j);
+            let mc = l.get("minecraft").or_else(|| j.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !is_mc_version(&mc) {
+                continue;
+            }
+            let name = l.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let lv_obj = l.get("loaderVersion");
+            let ltype = lv_obj.and_then(|o| o.get("type")).and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let lv = lv_obj.and_then(|o| o.get("version")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let loader = match ltype.as_str() {
+                "fabric" | "quilt" | "neoforge" | "forge" => ltype,
+                _ => "vanilla".into(),
+            };
+            let mut f = Found { launcher: "ATLauncher".into(), name: if name.is_empty() { dir_name(&dir) } else { name }, mc_version: mc, loader, loader_version: lv, ..Default::default() };
+            fill(&mut f, &dir);
+            out.push(f);
+        }
+    }
+}
+
+fn gdlauncher_ftb_technic(out: &mut Vec<Found>) {
+    // GDLauncher / GDLauncher Carbon
+    let mut gd_roots = vec![];
+    if let Some(a) = env_path("APPDATA") {
+        gd_roots.push(a.join("gdlauncher_next/instances"));
+        gd_roots.push(a.join("gdlauncher_carbon/instances"));
+    }
+    if let Some(c) = dirs::config_dir() {
+        gd_roots.push(c.join("gdlauncher_next/instances"));
+    }
+    if let Some(d) = dirs::data_dir() {
+        gd_roots.push(d.join("gdlauncher_carbon/instances"));
+    }
+    gd_roots.dedup();
+    for root in gd_roots {
+        for dir in subdirs(&root) {
+            let Some(j) = read_json(&dir.join("config.json")) else { continue };
+            let l = j.get("loader").unwrap_or(&j);
+            let mc = l.get("mcVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !is_mc_version(&mc) {
+                continue;
+            }
+            let raw_l = l.get("loaderType").and_then(|v| v.as_str()).unwrap_or("vanilla").to_lowercase();
+            let loader = if matches!(raw_l.as_str(), "fabric" | "quilt" | "neoforge" | "forge") { raw_l } else { "vanilla".into() };
+            let lv = l.get("loaderVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut f = Found { launcher: "GDLauncher".into(), name: dir_name(&dir), mc_version: mc, loader, loader_version: lv, ..Default::default() };
+            fill(&mut f, &dir);
+            out.push(f);
+        }
+    }
+
+    // FTB App
+    let mut ftb_roots = vec![];
+    if let Some(a) = env_path("LOCALAPPDATA") {
+        ftb_roots.push(a.join(".ftba/instances"));
+    }
+    if let Some(d) = dirs::data_dir() {
+        ftb_roots.push(d.join(".ftba/instances"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        ftb_roots.push(h.join(".ftba/instances"));
+    }
+    ftb_roots.dedup();
+    for root in ftb_roots {
+        for dir in subdirs(&root) {
+            let Some(j) = read_json(&dir.join("instance.json")) else { continue };
+            let mc = j.get("mcVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !is_mc_version(&mc) {
+                continue;
+            }
+            let name = j.get("name").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| dir_name(&dir));
+            let ml = j.get("modLoader").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let (loader, lv) = infer_from_logs(&dir).or_else(|| infer_from_mods(&dir)).map(|(_, l, v)| (l, v)).unwrap_or_else(|| {
+                if ml.contains("fabric") { ("fabric".into(), String::new()) }
+                else if ml.contains("neoforge") { ("neoforge".into(), String::new()) }
+                else if ml.contains("forge") { ("forge".into(), String::new()) }
+                else { ("vanilla".into(), String::new()) }
+            });
+            let mut f = Found { launcher: "FTB App".into(), name, mc_version: mc, loader, loader_version: lv, ..Default::default() };
+            fill(&mut f, &dir);
+            out.push(f);
+        }
+    }
+
+    // Technic Launcher
+    let mut tech_roots = vec![];
+    if let Some(a) = env_path("APPDATA") {
+        tech_roots.push(a.join(".technic/modpacks"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        tech_roots.push(h.join(".technic/modpacks"));
+    }
+    tech_roots.dedup();
+    for root in tech_roots {
+        for dir in subdirs(&root) {
+            let ver = read_json(&dir.join("bin/version.json"))
+                .and_then(|j| j.get("inheritsFrom").or_else(|| j.get("id")).and_then(|v| v.as_str()).map(str::to_string));
+            let (mc, loader, lv) = ver
+                .as_deref()
+                .and_then(parse_version_id)
+                .or_else(|| infer_from_logs(&dir))
+                .or_else(|| infer_from_mods(&dir))
+                .unwrap_or_default();
+            if mc.is_empty() {
+                continue;
+            }
+            let mut f = Found { launcher: "Technic Launcher".into(), name: dir_name(&dir), mc_version: mc, loader, loader_version: lv, ..Default::default() };
+            fill(&mut f, &dir);
             out.push(f);
         }
     }
@@ -325,6 +579,8 @@ pub fn scan(store: &Store) -> Vec<Found> {
     prism_family(&mut out);
     curseforge(&mut out);
     modrinth_app(&mut out);
+    atlauncher(&mut out);
+    gdlauncher_ftb_technic(&mut out);
     let mine = store.paths.instances();
     // do not offer SM Craft's own folders, and mark what was imported before
     out.retain(|f| !Path::new(&f.game_dir).starts_with(&mine));
@@ -489,8 +745,11 @@ mod tests {
         assert!(src.join("options.txt").is_file(), "the original is untouched");
     }
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn prism_instance_is_found() {
+        let _g = ENV_LOCK.lock().unwrap();
         let home = tmp("prism");
         let inst = home.join("instances/Cool");
         std::fs::create_dir_all(inst.join(".minecraft/mods")).unwrap();
@@ -506,5 +765,66 @@ mod tests {
         prism_family(&mut out);
         let f = out.iter().find(|f| f.name == "Cool Pack").expect("found");
         assert_eq!((f.mc_version.as_str(), f.loader.as_str(), f.loader_version.as_str()), ("1.21.4", "fabric", "0.16.9"));
+    }
+
+    #[test]
+    fn infers_loader_from_mod_jars_and_logs() {
+        let game = tmp("mod-infer");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        {
+            let file = std::fs::File::create(game.join("mods/sodium.jar")).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("fabric.mod.json", opts).unwrap();
+            std::io::Write::write_all(
+                &mut zip,
+                br#"{"id":"sodium","depends":{"minecraft":"~1.21.4","fabricloader":">=0.16.9"}}"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let (mc, loader, _) = infer_from_mods(&game).expect("jar inferred");
+        assert_eq!((mc.as_str(), loader.as_str()), ("1.21.4", "fabric"));
+
+        std::fs::create_dir_all(game.join("logs")).unwrap();
+        std::fs::write(
+            game.join("logs/latest.log"),
+            "[main/INFO]: Loading Minecraft 1.20.1 with Quilt Loader 0.26.0\n",
+        )
+        .unwrap();
+        let (mc2, loader2, lv2) = infer_from_logs(&game).expect("log inferred");
+        assert_eq!((mc2.as_str(), loader2.as_str(), lv2.as_str()), ("1.20.1", "quilt", "0.26.0"));
+    }
+
+    #[test]
+    fn atlauncher_and_gdlauncher_are_found() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let home = tmp("atl-gd");
+        let atl = home.join("ATLauncher/instances/SkyFactory");
+        std::fs::create_dir_all(atl.join("mods")).unwrap();
+        std::fs::write(
+            atl.join("instance.json"),
+            r#"{"launcher":{"name":"Sky Factory","minecraft":"1.20.1","loaderVersion":{"type":"Forge","version":"47.2.0"}}}"#,
+        )
+        .unwrap();
+
+        let gd = home.join("gdlauncher_next/instances/Cobble");
+        std::fs::create_dir_all(gd.join("mods")).unwrap();
+        std::fs::write(
+            gd.join("config.json"),
+            r#"{"loader":{"mcVersion":"1.21.1","loaderType":"neoforge","loaderVersion":"21.1.50"}}"#,
+        )
+        .unwrap();
+
+        std::env::set_var("APPDATA", &home);
+        let mut out = vec![];
+        atlauncher(&mut out);
+        gdlauncher_ftb_technic(&mut out);
+
+        let a = out.iter().find(|f| f.launcher == "ATLauncher" && f.name == "Sky Factory").expect("ATLauncher found");
+        assert_eq!((a.mc_version.as_str(), a.loader.as_str(), a.loader_version.as_str()), ("1.20.1", "forge", "47.2.0"));
+
+        let g = out.iter().find(|f| f.launcher == "GDLauncher" && f.name == "Cobble").expect("GDLauncher found");
+        assert_eq!((g.mc_version.as_str(), g.loader.as_str(), g.loader_version.as_str()), ("1.21.1", "neoforge", "21.1.50"));
     }
 }

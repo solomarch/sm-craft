@@ -79,7 +79,9 @@ export function Home() {
     let live = true;
     api
       .accountSkin(account.uuid, account.kind)
-      .then((s) => live && setSkin(s))
+      .then((s) => {
+        if (live && s && typeof s.dataUrl === "string") setSkin(s);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -121,7 +123,12 @@ export function Home() {
       /* ignore */
     }
     setSkin({ dataUrl: "", slim: false });
-    api.accountSkin(account.uuid, account.kind).then(setSkin).catch(() => undefined);
+    api
+      .accountSkin(account.uuid, account.kind)
+      .then((s) => {
+        if (s && typeof s.dataUrl === "string") setSkin(s);
+      })
+      .catch(() => undefined);
   };
 
   const [week, setWeek] = useState<DayPlay[]>([]);

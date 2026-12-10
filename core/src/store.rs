@@ -218,6 +218,10 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

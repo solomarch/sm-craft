@@ -144,23 +144,24 @@ impl Engine {
     ) -> Result<()> {
         let paths = self.store.paths.clone();
         let inst = self.store.get_instance(id)?;
-        let account = self
-            .store
-            .resolve_account(&inst)
-            .ok_or_else(|| anyhow!("Add an account in Settings before launching"))?;
+        let account = match self.store.resolve_account(&inst) {
+            Some(a) => a,
+            None => self.store.add_offline_account("Player")?,
+        };
 
-        if matches!(inst.loader.as_str(), "forge" | "neoforge") {
+        let loader = inst.loader.trim().to_lowercase();
+        if matches!(loader.as_str(), "forge" | "neoforge") {
             let lv = if inst.loader_version.trim().is_empty() {
-                loaders::latest_loader_version(&inst.loader, &inst.mc_version).await?
+                loaders::latest_loader_version(&loader, &inst.mc_version).await?
             } else {
                 inst.loader_version.clone()
             };
-            let pid = loaders::profile_id(&inst.loader, &lv, &inst.mc_version);
+            let pid = loaders::profile_id(&loader, &lv, &inst.mc_version);
             if !paths.version_json(&pid).exists() {
                 emit_state(&*sink, id, "preparing", "Setting up the mod loader");
                 let vanilla = crate::versions::load_version(&paths, &inst.mc_version).await?;
                 let j = java::resolve_java(&paths, &inst, java::required_major(&vanilla), sink.clone(), id).await?;
-                crate::forge::ensure_installed(&paths, &inst.loader, &inst.mc_version, &lv, &j.path, &*sink, id).await?;
+                crate::forge::ensure_installed(&paths, &loader, &inst.mc_version, &lv, &j.path, &*sink, id).await?;
             }
         }
         if crate::clientmod::is_installed(&paths, id) {

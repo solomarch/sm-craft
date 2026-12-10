@@ -921,13 +921,25 @@ async fn read_log_file(state: State<'_, AppState>, id: String, kind: String, nam
 }
 
 pub fn run() {
-    let loc = solocraft_core::storage::resolve();
+    let mut loc = solocraft_core::storage::resolve();
     if std::env::args().any(|a| a == "--uninstall-client") {
         let paths = Paths::new(loc.root);
         solocraft_core::clientmod::remove_all_client_files(&paths);
         return;
     }
-    let engine = Engine::new(loc.root.clone()).expect("could not create the SM Craft data folder");
+    let engine = match Engine::new(loc.root.clone()) {
+        Ok(e) => e,
+        Err(first_err) => {
+            let fallback = std::env::temp_dir().join("SoloCraft");
+            loc.warning = Some(format!(
+                "Could not open data folder {} ({first_err}). Using temporary fallback {}.",
+                loc.root.display(),
+                fallback.display()
+            ));
+            loc.root = fallback.clone();
+            Engine::new(fallback).expect("could not create SM Craft fallback folder")
+        }
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { engine, first_run: loc.first_run, storage_warning: loc.warning.clone(), ms_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)), servers: Arc::new(ServerHost::default()) })

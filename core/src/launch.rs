@@ -87,14 +87,23 @@ pub fn build(
     let mut features: HashMap<String, bool> = HashMap::new();
     features.insert("has_custom_resolution".into(), custom_res);
 
-    let (min, max) = if inst.min_ram_mb > inst.max_ram_mb {
-        (inst.max_ram_mb, inst.max_ram_mb)
-    } else {
-        (inst.min_ram_mb, inst.max_ram_mb)
-    };
+    let raw_max = if inst.max_ram_mb == 0 { 2048 } else { inst.max_ram_mb.max(256) };
+    let raw_min = if inst.min_ram_mb == 0 { 512 } else { inst.min_ram_mb.max(256) };
+    let (min, max) = if raw_min > raw_max { (raw_max, raw_max) } else { (raw_min, raw_max) };
 
     let mut args: Vec<String> = vec![format!("-Xms{min}M"), format!("-Xmx{max}M")];
-    args.extend(split_args(&inst.jvm_args));
+    let modern_java = v.java_version.as_ref().map(|j| j.major_version >= 16).unwrap_or(false);
+    for a in split_args(&inst.jvm_args) {
+        if modern_java
+            && (a.starts_with("-XX:+UseConcMarkSweepGC")
+                || a.starts_with("-XX:+CMSIncrementalMode")
+                || a.starts_with("-XX:PermSize=")
+                || a.starts_with("-XX:MaxPermSize="))
+        {
+            continue;
+        }
+        args.push(a);
+    }
     if let Some(l) = &plan.logging_arg {
         args.push(l.clone());
     }

@@ -11,6 +11,7 @@ export function FpsPage() {
   const selectedId = useApp((s) => s.selectedId);
   const select = useApp((s) => s.select);
   const saveInstance = useApp((s) => s.saveInstance);
+  const saveSettings = useApp((s) => s.saveSettings);
   const states = useApp((s) => s.states);
   const setPage = useApp((s) => s.setPage);
   const openModal = useApp((s) => s.openModal);
@@ -162,9 +163,21 @@ export function FpsPage() {
         ) : (
           <>
             <div className="card" style={{ marginBottom: 10 }}>
-              <h3 style={{ marginTop: 0 }}>
-                <Icon name="sliders" /> Direct RAM Allocation
-              </h3>
+              <div className="row wrap" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                <h3 style={{ margin: 0 }}>
+                  <Icon name="sliders" /> Direct RAM Allocation
+                </h3>
+                <button
+                  className="smallbtn"
+                  type="button"
+                  onClick={() => {
+                    void saveSettings({ defaultMinRamMb: cur.minRamMb, defaultMaxRamMb: cur.maxRamMb });
+                    toast("Saved current Min/Max RAM as default for new profiles");
+                  }}
+                >
+                  Save as New Profile Default
+                </button>
+              </div>
               <p className="muted" style={{ marginTop: 0 }}>
                 Set any Min/Max RAM directly in GB (supports decimals like 2.1, 2.5, 10, 12, 100 GB) with zero automatic adaptation or capping.
               </p>

@@ -40,6 +40,7 @@ jobs:
           # Set the repository variable MS_CLIENT_ID (Settings > Secrets and variables > Actions > Variables)
           # once Mojang has approved your Azure app; the launcher then signs in with just a code.
           SOLOCRAFT_MS_CLIENT_ID: ${{ vars.MS_CLIENT_ID }}
+          SOLOCRAFT_CURSEFORGE_KEY: ${{ secrets.SOLOCRAFT_CURSEFORGE_KEY }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'SM Craft ${{ github.ref_name }}'

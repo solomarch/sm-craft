@@ -63,18 +63,18 @@ pub async fn list_loader_versions(loader: &str, mc: &str) -> Result<Vec<LoaderVe
 }
 
 pub async fn latest_loader_version(loader: &str, mc: &str) -> Result<String> {
-    let list = list_loader_versions(loader, mc).await?;
-    Ok(list
-        .iter()
+    let loader = loader.trim().to_lowercase();
+    let list = list_loader_versions(&loader, mc).await?;
+    list.iter()
         .find(|v| v.stable)
         .or_else(|| list.first())
         .map(|v| v.version.clone())
-        .unwrap())
+        .ok_or_else(|| anyhow!("No {loader} loader build found for Minecraft {mc}"))
 }
 
 pub fn profile_id(loader: &str, loader_version: &str, mc: &str) -> String {
-    match loader {
-        "forge" | "neoforge" => crate::forge::installed_id(loader, mc, loader_version),
+    match loader.trim().to_lowercase().as_str() {
+        "forge" | "neoforge" => crate::forge::installed_id(&loader.trim().to_lowercase(), mc, loader_version),
         "quilt" => format!("quilt-loader-{loader_version}-{mc}"),
         _ => format!("fabric-loader-{loader_version}-{mc}"),
     }
@@ -87,36 +87,37 @@ pub async fn load_effective_version(
     inst: &Instance,
 ) -> Result<(McVersion, String)> {
     let vanilla = versions::load_version(paths, &inst.mc_version).await?;
-    if inst.loader == "vanilla" || inst.loader.is_empty() {
+    let loader = inst.loader.trim().to_lowercase();
+    if loader == "vanilla" || loader.is_empty() {
         return Ok((vanilla, String::new()));
     }
     let lv = if inst.loader_version.trim().is_empty() {
-        latest_loader_version(&inst.loader, &inst.mc_version).await?
+        latest_loader_version(&loader, &inst.mc_version).await?
     } else {
         inst.loader_version.clone()
     };
-    let id = profile_id(&inst.loader, &lv, &inst.mc_version);
+    let id = profile_id(&loader, &lv, &inst.mc_version);
     let file = paths.version_json(&id);
-    if matches!(inst.loader.as_str(), "forge" | "neoforge") && !file.exists() {
-        return Err(anyhow!("{} {lv} is not installed yet", inst.loader));
+    if matches!(loader.as_str(), "forge" | "neoforge") && !file.exists() {
+        return Err(anyhow!("{loader} {lv} is not installed yet"));
     }
     if !file.exists() {
         let url = format!(
             "{}/{}/{}/profile/json",
-            meta_base(&inst.loader)?,
+            meta_base(&loader)?,
             inst.mc_version,
             lv
         );
         download_file(&DlTask::new(url, file.clone()))
             .await
-            .with_context(|| format!("downloading the {} profile", inst.loader))?;
+            .with_context(|| format!("downloading the {loader} profile"))?;
     }
     let bytes = tokio::fs::read(&file).await?;
     let child: McVersion = match serde_json::from_slice(&bytes) {
         Ok(c) => c,
         Err(e) => {
             let _ = tokio::fs::remove_file(&file).await;
-            return Err(anyhow!("The {} profile was unreadable ({e}). Try again.", inst.loader));
+            return Err(anyhow!("The {loader} profile was unreadable ({e}). Try again."));
         }
     };
     Ok((merge_loader(vanilla, child), lv))

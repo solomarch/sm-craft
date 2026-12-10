@@ -38,8 +38,13 @@ export default function App() {
 
   const [firstRun, setFirstRun] = useState<StorageInfo | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [visited, setVisited] = useState<Record<string, boolean>>({ home: true });
   const toast = useApp((s) => s.toast);
   const upd = useUpdate();
+
+  useEffect(() => {
+    setVisited((v) => (v[page] ? v : { ...v, [page]: true }));
+  }, [page]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -75,8 +80,16 @@ export default function App() {
 
   if (!ready) return <div className="app" />;
 
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement | null;
+    if (el && (el.closest("input, textarea, select, [contenteditable='true']") || window.getSelection()?.toString())) {
+      return;
+    }
+    e.preventDefault();
+  };
+
   return (
-    <div className="app">
+    <div className="app" onContextMenu={onContextMenu}>
       <Rail onOpenCmd={() => setCmdOpen(true)} />
       <div className="appcol">
         <header className="gnav-mini">
@@ -92,13 +105,13 @@ export default function App() {
           </button>
         </header>
         <UpdateBanner info={upd.info} />
-      <div className={page === "instances" ? "main instances-main" : page === "servers" ? "main servers-main" : "main"}>
-        {page === "home" && <Home />}
-        {page === "fps" && <FpsPage />}
-        {page === "instances" && <InstancesPage />}
-        {page === "servers" && <ServersPage />}
-        {page === "java" && <JavaPage />}
-        {page === "settings" && <SettingsPage />}
+      <div className="main-host">
+        {visited.home && <div className={"main" + (page === "home" ? " tab-on" : " tab-off")}><Home /></div>}
+        {visited.fps && <div className={"main" + (page === "fps" ? " tab-on" : " tab-off")}><FpsPage /></div>}
+        {visited.instances && <div className={"main instances-main" + (page === "instances" ? " tab-on" : " tab-off")}><InstancesPage /></div>}
+        {visited.servers && <div className={"main servers-main" + (page === "servers" ? " tab-on" : " tab-off")}><ServersPage /></div>}
+        {visited.java && <div className={"main" + (page === "java" ? " tab-on" : " tab-off")}><JavaPage /></div>}
+        {visited.settings && <div className={"main" + (page === "settings" ? " tab-on" : " tab-off")}><SettingsPage /></div>}
       </div>
       <StatusBar />
       </div>

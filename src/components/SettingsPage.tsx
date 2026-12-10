@@ -2,7 +2,6 @@ import { useState } from "react";
 import { api, DeviceCode, errText, SystemReport } from "../lib/api";
 import { useApp } from "../store/app";
 import { Icon } from "./Icon";
-import { RamControl } from "./RamControl";
 import { StorageCard } from "./Storage";
 import { useUpdate } from "./UpdateBanner";
 
@@ -171,13 +170,6 @@ export function SettingsPage() {
 
       <div className="card">
         <h3>Appearance</h3>
-        <div className="glass-badge-box">
-          <div>
-            <strong>Obsidian Crystal Glass</strong>
-            <div className="muted small">Unified frosted dark-glass client interface</div>
-          </div>
-          <span className="badge acc">Active</span>
-        </div>
         <div className="field">
           <label>Grid density</label>
           <div className="row">
@@ -199,24 +191,6 @@ export function SettingsPage() {
             <span style={{ color: "var(--muted)" }}>Turns off glass blur &amp; animations for low-end GPUs</span>
           </div>
         </div>
-      </div>
-
-      <div className="card">
-        <h3>Defaults for new instances</h3>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Any value in GB (including decimals like 2.1, 2.5, 10, 12, 100) with zero forced cap.
-        </p>
-        <RamControl
-          label="Minimum RAM"
-          valueMb={settings.defaultMinRamMb}
-          onChangeMb={(v) => save({ defaultMinRamMb: v })}
-        />
-        <RamControl
-          label="Maximum RAM"
-          valueMb={settings.defaultMaxRamMb}
-          onChangeMb={(v) => save({ defaultMaxRamMb: v })}
-          showPresets
-        />
       </div>
 
       <div className="card">
