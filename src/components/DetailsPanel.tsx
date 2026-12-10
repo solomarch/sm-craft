@@ -95,22 +95,22 @@ export function DetailsPanel() {
         <div className="details-label">Manage</div>
         <div className="instance-actions">
         <button className="btn block" onClick={() => openModal("edit")}>
-          <Icon name="edit" /> Edit instance
+          <Icon name="edit" /> Edit
         </button>
         <button className="btn block" onClick={() => openModal("mods")}>
           <Icon name="puzzle" /> Mods
         </button>
         <button className="btn block" onClick={() => openModal("maps")}>
-          <Icon name="folder" /> Maps &amp; worlds
+          <Icon name="folder" /> Worlds
         </button>
         <button className="btn block" onClick={() => toggleConsole()}>
-          <Icon name="terminal" /> Live console
+          <Icon name="terminal" /> Console
         </button>
         <button className="btn block" onClick={() => openModal("logs")}>
-          <Icon name="file" /> Log files
+          <Icon name="file" /> Logs
         </button>
         <button className="btn block" onClick={openFolder}>
-          <Icon name="folder" /> Open .minecraft folder
+          <Icon name="folder" /> Folder
         </button>
         </div>
         {confirm ? (
@@ -177,7 +177,7 @@ function ServerHosting({ id, loader }: { id: string; loader: string }) {
             {running ? "ONLINE" : supported ? "READY" : "UNSUPPORTED"}
           </span>
           <span className="muted" style={{ fontSize: 11 }}>
-            {config ? `Port ${config.port}` : "Loading…"}
+            {config?.port != null ? `Port ${config.port}` : "Loading…"}
           </span>
         </div>
         <button

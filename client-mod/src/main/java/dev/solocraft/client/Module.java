@@ -14,6 +14,13 @@ public abstract class Module {
 
     /** Last drawn rectangle in screen pixels (used by the layout editor). */
     public int lastX, lastY, lastW, lastH;
+    private final int[] sizeOut = new int[2];
+
+    protected final int[] size(int w, int h) {
+        sizeOut[0] = w;
+        sizeOut[1] = h;
+        return sizeOut;
+    }
 
     protected Module(String id, String name, String description, String category, boolean defaultOn,
                      boolean hasHud, int defX, int defY) {
@@ -65,7 +72,7 @@ public abstract class Module {
      * `editing` is true in the layout editor, where empty modules should still show a placeholder.
      */
     public int[] draw(DrawContext c, int x, int y, boolean editing) {
-        return new int[]{0, 0};
+        return size(0, 0);
     }
 
     /** Called when the game is closing; modules undo temporary changes here. */

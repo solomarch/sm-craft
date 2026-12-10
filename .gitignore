@@ -10,6 +10,7 @@ client-mod/build/
 client-mod/.gradle/
 client-mod/dist/
 client-mod/versions/*.properties
+releases/
 *.jar
 !client-mod/gradle/wrapper/gradle-wrapper.jar
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, UpdateInfo } from "../lib/api";
+import { api, errText, UpdateInfo } from "../lib/api";
+import { useApp } from "../store/app";
 import { Icon } from "./Icon";
 
 const DISMISS_KEY = "solocraft.update.dismissed";
@@ -32,7 +33,9 @@ export function useUpdate() {
 }
 
 export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
+  const toast = useApp((s) => s.toast);
   const [hidden, setHidden] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
   useEffect(() => {
     try {
       setHidden(localStorage.getItem(DISMISS_KEY));
@@ -49,6 +52,21 @@ export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
       /* ignore */
     }
   };
+  const installNow = async () => {
+    setUpdating(true);
+    try {
+      const res = await api.applyUpdate();
+      toast(res.message);
+      if (res.fallbackUrl) {
+        await api.openUpdatePage(res.fallbackUrl);
+      }
+    } catch (e) {
+      toast(errText(e), "error");
+      await api.openUpdatePage(info.downloadUrl).catch(() => undefined);
+    } finally {
+      setUpdating(false);
+    }
+  };
   return (
     <div className="updatebar">
       <Icon name="download" />
@@ -56,8 +74,8 @@ export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
         <strong>SM Craft {info.latest}</strong> is available (you have {info.current}).
       </span>
       <span className="grow" />
-      <button className="btn primary" onClick={() => api.openUpdatePage(info.downloadUrl).catch(() => undefined)}>
-        Download update
+      <button className="btn primary" disabled={updating} onClick={installNow}>
+        {updating ? "Updating…" : "Update now"}
       </button>
       <button className="btn" onClick={() => api.openUpdatePage(info.pageUrl).catch(() => undefined)}>
         What's new

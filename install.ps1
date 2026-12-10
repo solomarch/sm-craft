@@ -9,6 +9,24 @@ $Repo = $env:SOLOCRAFT_REPO
 if (-not $Repo) { $Repo = "solomarch/sm-craft" }
 $Headers = @{ "User-Agent" = "solocraft-installer" }
 
+if ($args -contains "--uninstall" -or $args -contains "-Uninstall" -or $env:SOLOCRAFT_UNINSTALL -eq "1") {
+    if (Get-Process -Name "solocraft-launcher" -ErrorAction SilentlyContinue) {
+        throw "SM Craft is running. Close it (and any game started from it), then run uninstall again."
+    }
+    $clientDir = Join-Path $env:APPDATA "SoloCraft\client"
+    $instDir = Join-Path $env:APPDATA "SoloCraft\instances"
+    $stateDir = Join-Path $env:LOCALAPPDATA "SoloCraft-installer"
+    Remove-Item "$clientDir\solocraft-client-*.jar*" -Force -ErrorAction SilentlyContinue
+    if (Test-Path $instDir) {
+        Get-ChildItem -Path $instDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item (Join-Path $_.FullName ".minecraft\mods\solocraft-client.jar*") -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "Removed SM Craft Client mod files and installer state." -ForegroundColor Green
+    return
+}
+
 Write-Host "SM Craft - looking for the latest version ..." -ForegroundColor Cyan
 try {
     $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $Headers
@@ -47,14 +65,28 @@ if ($have -eq $tag -and -not $env:SOLOCRAFT_FORCE) {
 # In-game menu mod: one small jar per Minecraft version, picked automatically by the launcher.
 $clientDir = Join-Path $env:APPDATA "SoloCraft\client"
 New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
-$jars = @($rel.assets | Where-Object { $_.name -like "solocraft-client-*.jar" })
+$jars = @($rel.assets | Where-Object { $_.name -like "solocraft-client-*.jar" -and $_.name -notlike "*-sources.jar" -and $_.name -notlike "*-dev.jar" })
 $updated = 0
+$keep = @{}
 foreach ($j in $jars) {
+    $keep[$j.name] = $true
     $dest = Join-Path $clientDir $j.name
     if (-not (Test-Path $dest) -or (Get-Item $dest).Length -ne $j.size) {
-        Invoke-WebRequest -Uri $j.browser_download_url -OutFile $dest -Headers $Headers -UseBasicParsing
+        Invoke-WebRequest -Uri $j.browser_download_url -OutFile "$dest.part" -Headers $Headers -UseBasicParsing
+        Move-Item -Force "$dest.part" $dest
         $updated++
     }
 }
-if ($jars.Count -gt 0) { Write-Host "SM Craft Client mod: $($jars.Count) Minecraft versions available ($updated new or updated)." }
+if ($jars.Count -gt 0) {
+    Get-ChildItem -Path $clientDir -Filter "solocraft-client-*.jar" -ErrorAction SilentlyContinue | Where-Object { -not $keep.ContainsKey($_.Name) } | Remove-Item -Force -ErrorAction SilentlyContinue
+    $latest121 = Get-ChildItem -Path $clientDir -Filter "solocraft-client-1.21.x-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    $instRoot = Join-Path $env:APPDATA "SoloCraft\instances"
+    if ($latest121 -and (Test-Path $instRoot)) {
+        Get-ChildItem -Path $instRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $m = Join-Path $_.FullName ".minecraft\mods\solocraft-client.jar"
+            if (Test-Path $m) { Copy-Item -Path $latest121.FullName -Destination $m -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Write-Host "SM Craft Client mod files: $($jars.Count) Minecraft versions available ($updated new or updated)."
+}
 Write-Host "Done. Open 'SM Craft' from the Start menu." -ForegroundColor Green

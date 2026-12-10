@@ -6,7 +6,8 @@ import { Icon } from "./Icon";
 const TIERS: { id: string; name: string; text: string }[] = [
   { id: "potato", name: "Potato", text: "Weak or old PC: short distances, minimal particles, lowest memory use." },
   { id: "balanced", name: "Balanced", text: "Mid-range PC: smooth with good looks." },
-  { id: "performance", name: "Performance+", text: "Strong PC: maximum FPS and a long view distance." },
+  { id: "performance", name: "Performance+", text: "Strong PC: high FPS with crisp quality and longer view distance." },
+  { id: "maxfps", name: "Max FPS", text: "Competitive unlocked FPS: VSync off, AO & shadows off, minimal particles & tight Sodium threads." },
 ];
 
 const MODS = ["Sodium", "Sodium Extra", "Lithium", "FerriteCore", "ModernFix", "ImmediatelyFast", "Entity Culling", "More Culling", "Dynamic FPS"];
@@ -103,7 +104,7 @@ export function Booster({ instId, running, onDone }: { instId: string; running: 
         ))}
       </div>
       <div className="muted" style={{ lineHeight: 1.6 }}>
-        Memory for the game: {Math.round(plan.maxRamMb / 102.4) / 10} GB (set automatically, never more than 60% of your RAM) · view distance {plan.renderDistance}, simulation {plan.simulationDistance} ·
+        Allocated RAM: {Math.round((plan.maxRamMb / 1024) * 100) / 100} GB (kept as you set) · view distance {plan.renderDistance}, simulation {plan.simulationDistance} ·
         particles {opt("particles") === "2" ? "minimal" : "reduced"} · clouds off · VSync off · max FPS {opt("maxFps") === "260" ? "unlimited" : opt("maxFps")}
         <br />
         Mods: {MODS.join(", ")} (Fabric / Quilt instances). Sodium is also tuned for your CPU.

@@ -3,8 +3,10 @@ import { ScanModal } from "./modals/ScanModal";
 import { MapsModal } from "./modals/MapsModal";
 import { UpdateBanner, useUpdate } from "./components/UpdateBanner";
 import { useApp } from "./store/app";
+import { Icon } from "./components/Icon";
 import { Rail } from "./components/Rail";
 import { Home } from "./components/Home";
+import { FpsPage } from "./components/FpsPage";
 import { InstancesPage } from "./components/InstancesPage";
 import { ServersPage } from "./components/ServersPage";
 import { JavaPage } from "./components/JavaPage";
@@ -16,6 +18,7 @@ import { EditInstanceModal } from "./modals/EditInstanceModal";
 import { ModsModal } from "./modals/ModsModal";
 import { LogsModal } from "./modals/LogsModal";
 import { StoragePrompt } from "./components/Storage";
+import { CommandPalette } from "./components/CommandPalette";
 import { api, StorageInfo } from "./lib/api";
 
 function readableOn(hex: string): string {
@@ -34,8 +37,20 @@ export default function App() {
   const init = useApp((s) => s.init);
 
   const [firstRun, setFirstRun] = useState<StorageInfo | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const toast = useApp((s) => s.toast);
   const upd = useUpdate();
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     void init();
@@ -49,34 +64,37 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [init]);
 
-  const VALID_THEMES = ["sm-night", "sm-obsidian", "sm-dusk", "sm-day"] as const;
-
-  // migrate legacy themes to Obsidian OLED (sm-night)
-  useEffect(() => {
-    if (!ready) return;
-    if (!VALID_THEMES.includes(settings.theme)) {
-      void useApp.getState().saveSettings({ theme: "sm-night", accent: "#ff7a45" });
-    }
-  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
-
   useEffect(() => {
     const el = document.documentElement;
-    el.dataset.theme = VALID_THEMES.includes(settings.theme) ? settings.theme : "sm-night";
+    el.dataset.theme = "sm-glass";
     el.dataset.density = settings.gridDensity;
     el.dataset.lite = String(settings.liteMode);
-    el.style.setProperty("--accent", settings.accent);
-    el.style.setProperty("--accent-ink", readableOn(settings.accent));
+    el.style.setProperty("--accent", "#38bdf8");
+    el.style.setProperty("--accent-ink", "#041826");
   }, [settings]);
 
   if (!ready) return <div className="app" />;
 
   return (
     <div className="app">
-      <Rail />
+      <Rail onOpenCmd={() => setCmdOpen(true)} />
       <div className="appcol">
-      <UpdateBanner info={upd.info} />
+        <header className="gnav-mini">
+          <div className="gnav-mini-left">
+            <span className="gnav-brand-name">SM CRAFT</span>
+            <span className="gnav-ver-pill">CLIENT 1.6.0</span>
+          </div>
+          <div className="gnav-sp" />
+          <button className="gnav-cmd" onClick={() => setCmdOpen(true)} title="Quick Commander (Ctrl+K)">
+            <Icon name="search" />
+            <span>Quick Command</span>
+            <kbd>Ctrl+K</kbd>
+          </button>
+        </header>
+        <UpdateBanner info={upd.info} />
       <div className={page === "instances" ? "main instances-main" : page === "servers" ? "main servers-main" : "main"}>
         {page === "home" && <Home />}
+        {page === "fps" && <FpsPage />}
         {page === "instances" && <InstancesPage />}
         {page === "servers" && <ServersPage />}
         {page === "java" && <JavaPage />}
@@ -91,6 +109,7 @@ export default function App() {
       {modal === "scan" && <ScanModal />}
       {modal === "maps" && <MapsModal />}
       {firstRun && <StoragePrompt info={firstRun} onClose={() => setFirstRun(null)} />}
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       <Toasts />
     </div>
   );

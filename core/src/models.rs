@@ -73,7 +73,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: "sm-night".into(),
-            accent: "#ff7a45".into(),
+            accent: "#4ade80".into(),
             background_image: None,
             background_blur: 12,
             grid_density: "comfortable".into(),

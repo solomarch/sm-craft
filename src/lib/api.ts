@@ -62,7 +62,7 @@ export interface ServerInternetInfo {
   publicIp: string | null;
 }
 
-export type ThemeId = "sm-night" | "sm-obsidian" | "sm-dusk" | "sm-day";
+export type ThemeId = "sm-night" | "sm-lunar" | "sm-laby" | "sm-obsidian" | "sm-dusk" | "sm-day";
 
 export interface Settings {
   theme: ThemeId;
@@ -330,6 +330,13 @@ export interface UpdateInfo {
   notes: string;
 }
 
+export interface UpdateInstallResult {
+  applied: boolean;
+  restartRequired: boolean;
+  message: string;
+  fallbackUrl: string | null;
+}
+
 export interface FoundInstance {
   key: string;
   launcher: string;
@@ -415,6 +422,7 @@ export const api = {
   importFoundInstance: (found: FoundInstance, opts: ImportOpts) =>
     invoke<Instance>("import_found_instance", { found, opts }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  applyUpdate: () => invoke<UpdateInstallResult>("apply_update"),
   openUpdatePage: (url: string) => invoke<void>("open_update_page", { url }),
   msBeginLogin: () => invoke<DeviceCode>("ms_begin_login"),
   msFinishLogin: (device: DeviceCode) => invoke<AccountStore>("ms_finish_login", { device }),

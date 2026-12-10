@@ -109,7 +109,6 @@ public class SoloClient implements ClientModInitializer {
                     fallback.rising(Input.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT));
                 }
                 if (mc.player != null) {
-                    FpsMetrics.recordTick();
                     Hud.tickWorldTargets(mc);
                     for (Module m : Modules.ALL) {
                         if (Hud.isBroken(m)) continue;
@@ -129,17 +128,10 @@ public class SoloClient implements ClientModInitializer {
         HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
             try {
                 MinecraftClient mc = MinecraftClient.getInstance();
-                FpsMetrics.capture(mc);
                 if (mc.player == null || mc.options.hudHidden) return;
-                Tracker.update(mc);
+                if (Features.trackerNeeded) Tracker.update(mc);
                 Features.stepZoom(mc);
-                Hud.CamFrame cam = null;
-                boolean needWorldProj = Features.targetHealthOn
-                        || Features.tntTimerOn
-                        || (Features.waypointOn && Config.get().waypointWorldMarker && Config.get().waypoint != null);
-                if (needWorldProj) {
-                    cam = Hud.captureCam(mc);
-                }
+                Hud.CamFrame cam = Hud.hasPendingWorldVisuals() ? Hud.captureCam(mc) : null;
                 if (cam != null) {
                     try {
                         Hud.drawOverheadHealthBars(ctx, cam);

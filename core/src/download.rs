@@ -158,7 +158,7 @@ async fn try_download(task: &DlTask, cb: Option<ByteCb>) -> Result<()> {
     if total > MAX_DOWNLOAD_BYTES || task.size.is_some_and(|sz| sz > MAX_DOWNLOAD_BYTES) {
         return Err(anyhow!("download exceeds the 8 GiB safety limit"));
     }
-    let part = task.dest.with_extension("part");
+    let part = PathBuf::from(format!("{}.part", task.dest.display()));
     let mut file = tokio::fs::File::create(&part).await?;
     let mut stream = resp.bytes_stream();
     let mut done: u64 = 0;
@@ -208,6 +208,10 @@ async fn try_download(task: &DlTask, cb: Option<ByteCb>) -> Result<()> {
             let _ = tokio::fs::remove_file(&part).await;
             return Err(anyhow!("SHA-512 mismatch: expected {want}, got {got}"));
         }
+    }
+    #[cfg(windows)]
+    if task.dest.exists() {
+        let _ = tokio::fs::remove_file(&task.dest).await;
     }
     tokio::fs::rename(&part, &task.dest).await?;
     Ok(())

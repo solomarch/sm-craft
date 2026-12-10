@@ -495,6 +495,13 @@ async fn resolve(
                 }
             }
         };
+        // Input may be a slug (e.g. "sodium", "fabric-api") while `already` stores base62 project IDs.
+        if !seen.insert(version.project_id.clone()) && pid != version.project_id {
+            continue;
+        }
+        if already.contains(&version.project_id) {
+            continue;
+        }
         let file = version
             .primary_file()
             .ok_or_else(|| anyhow!("Version {} has no downloadable file", version.version_number))?

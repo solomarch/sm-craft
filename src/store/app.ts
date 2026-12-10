@@ -13,7 +13,7 @@ import {
   VersionEntry,
 } from "../lib/api";
 
-export type Page = "home" | "instances" | "servers" | "java" | "settings";
+export type Page = "home" | "fps" | "instances" | "servers" | "java" | "settings";
 export const ACTIVE_STATES = ["preparing", "downloading", "launching", "running"];
 const MAX_LINES = 4000;
 
@@ -25,7 +25,7 @@ export interface Toast {
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "sm-night",
-  accent: "#ff7a45",
+  accent: "#4ade80",
   backgroundImage: null,
   backgroundBlur: 12,
   gridDensity: "comfortable",
@@ -180,7 +180,8 @@ export const useApp = create<AppState>((set, get) => ({
         set((s) => {
           const next: Partial<AppState> = { states: { ...s.states, [g.instanceId]: g } };
           if (g.state === "preparing" && !wasActive) {
-            next.logs = { ...s.logs, [g.instanceId]: [] };
+            const serverLines = (s.logs[g.instanceId] || []).filter((l) => l.text.startsWith("[Server]"));
+            next.logs = { ...s.logs, [g.instanceId]: serverLines };
           }
           if (g.state === "running" || !ACTIVE_STATES.includes(g.state)) {
             const p = { ...s.progress };

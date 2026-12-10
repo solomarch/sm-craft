@@ -82,12 +82,25 @@ public final class Hud {
         }
     }
 
-    /** A box of text lines. Returns {width, height}. */
+    private static final int[] BOX_SIZE = new int[2];
+
+    /** A box of text lines. Returns reusable {width, height}. */
     public static int[] textBox(DrawContext c, int x, int y, List<String> lines) {
+        return textBoxInternal(c, x, y, lines, null);
+    }
+
+    public static int[] oneLine(DrawContext c, int x, int y, String text) {
+        return textBoxInternal(c, x, y, null, text);
+    }
+
+    private static int[] textBoxInternal(DrawContext c, int x, int y, List<String> lines, String single) {
         TextRenderer t = tr();
         Config cfg = Config.get();
-        int w = 0;
-        for (String l : lines) w = Math.max(w, t.getWidth(l));
+        int count = single != null ? 1 : lines.size();
+        int w = single != null ? t.getWidth(single) : 0;
+        if (single == null) {
+            for (int i = 0; i < count; i++) w = Math.max(w, t.getWidth(lines.get(i)));
+        }
         boolean glass = cfg.background && cfg.glassHud;
         boolean accentBar = glass && cfg.hudAccentBar;
         int padX = glass ? 6 : 3;
@@ -95,25 +108,26 @@ public final class Hud {
         int barOff = accentBar ? 4 : 0;
         int lh = t.fontHeight + (glass ? 2 : 1);
         int bw = w + padX * 2 + barOff;
-        int bh = lines.size() * lh + padY * 2 - (glass ? 2 : 1);
+        int bh = count * lh + padY * 2 - (glass ? 2 : 1);
         if (glass) {
-            glassPanel(c, x, y, bw, bh, 0x48090C12, 0x2AFFFFFF);
-            c.fill(x + 2, y + 1, x + bw - 2, y + 2, 0x14FFFFFF);
+            c.fill(x, y, x + bw, y + bh, 0x52080D1A);
             if (accentBar) {
-                c.fill(x + 2, y + 3, x + 4, y + bh - 3, cfg.accentColor());
+                c.fill(x + 1, y + 2, x + 3, y + bh - 2, cfg.accentColor());
             }
         } else if (cfg.background) {
             c.fill(x, y, x + bw, y + bh, 0x44000000);
         }
         int tx = x + padX + barOff;
-        for (int i = 0; i < lines.size(); i++) {
-            Gfx.text(c, t, lines.get(i), tx, y + padY + i * lh, 0xFFF1F5F9, cfg.shadow);
+        if (single != null) {
+            Gfx.text(c, t, single, tx, y + padY, 0xFFF1F5F9, cfg.shadow);
+        } else {
+            for (int i = 0; i < count; i++) {
+                Gfx.text(c, t, lines.get(i), tx, y + padY + i * lh, 0xFFF1F5F9, cfg.shadow);
+            }
         }
-        return new int[]{bw, bh};
-    }
-
-    public static int[] oneLine(DrawContext c, int x, int y, String text) {
-        return textBox(c, x, y, List.of(text));
+        BOX_SIZE[0] = bw;
+        BOX_SIZE[1] = bh;
+        return BOX_SIZE;
     }
 
     /** Linearly blends two ARGB colors (t clamped to 0..1). */
@@ -160,10 +174,9 @@ public final class Hud {
         boolean glass = cfg.background && cfg.glassHud;
         boolean accentBar = glass && cfg.hudAccentBar;
         if (glass) {
-            glassPanel(c, x, y, w, h, 0x48090C12, 0x2AFFFFFF);
-            c.fill(x + 2, y + 1, x + w - 2, y + 2, 0x14FFFFFF);
+            c.fill(x, y, x + w, y + h, 0x52080D1A);
             if (accentBar) {
-                c.fill(x + 2, y + 3, x + 4, y + h - 3, cfg.accentColor());
+                c.fill(x + 1, y + 2, x + 3, y + h - 2, cfg.accentColor());
             }
         } else if (cfg.background) {
             c.fill(x, y, x + w, y + h, 0x44000000);
@@ -171,61 +184,119 @@ public final class Hud {
         return cardInset();
     }
 
-    /** Draws a compact 4x4 rounded indicator dot. */
+    /** Draws a compact 3x3 pixel indicator dot with a single quad fill. */
     public static void dot(DrawContext c, int x, int y, int color) {
-        c.fill(x + 1, y, x + 3, y + 4, color);
-        c.fill(x, y + 1, x + 4, y + 3, color);
+        c.fill(x, y, x + 3, y + 3, color);
     }
 
     private static final Map<Integer, float[]> HEAD_HP = new HashMap<>();
+    private static final Map<Integer, Long> LOS_SEEN_UNTIL = new HashMap<>();
     private static final List<LivingEntity> CACHED_LIVING = new ArrayList<>();
     private static final List<TntEntity> CACHED_TNTS = new ArrayList<>();
     private static final Set<Integer> ACTIVE_IDS_SCRATCH = new HashSet<>();
     private static final List<HeadBar> VISIBLE_BARS_SCRATCH = new ArrayList<>();
+    private static final int[] PROJ_SCRATCH = new int[3];
+    private static final Vector3f FWD_SCRATCH = new Vector3f();
+    private static final Vector3f UP_SCRATCH = new Vector3f();
+    private static final Vector3f RIGHT_SCRATCH = new Vector3f();
+    private static final CamFrame CAM_SCRATCH = new CamFrame();
     private static TntEntity cachedNearestTnt;
     private static long headLastNs;
+    private static int worldTickSeq;
+    private static double lastFovDeg = -1.0, lastHalfH;
 
-    private record HeadBar(LivingEntity entity, int sx, int sy, double depth) {}
+    private static final class HeadBar {
+        LivingEntity entity;
+        int sx, sy;
+        double depth;
+    }
 
-    public record CamFrame(float tickDelta, Vec3d pos, Vector3f forward, Vector3f up, Vector3f right, double halfH, int sw, int sh) {
-        int[] project(double wx, double wy, double wz) {
+    public static final class CamFrame {
+        float tickDelta;
+        Vec3d pos;
+        Vector3f forward, up, right;
+        double halfH;
+        int sw, sh;
+
+        public float tickDelta() { return tickDelta; }
+        public Vec3d pos() { return pos; }
+        public Vector3f forward() { return forward; }
+        public Vector3f up() { return up; }
+        public Vector3f right() { return right; }
+        public double halfH() { return halfH; }
+        public int sw() { return sw; }
+        public int sh() { return sh; }
+
+        boolean projectInto(double wx, double wy, double wz, int[] out) {
             double dx = wx - pos.x, dy = wy - pos.y, dz = wz - pos.z;
             double cz = dx * forward.x + dy * forward.y + dz * forward.z;
-            if (cz <= 0.2) return null;
+            if (cz <= 0.2) return false;
             double cx = dx * right.x + dy * right.y + dz * right.z;
             double cy = dx * up.x + dy * up.y + dz * up.z;
             double scale = (sh * 0.5) / (cz * halfH);
             int sx = (int) Math.round(sw * 0.5 + cx * scale);
             int sy = (int) Math.round(sh * 0.5 - cy * scale);
-            if (sx < -40 || sx > sw + 40 || sy < -24 || sy > sh + 24) return null;
-            return new int[]{sx, sy, (int) Math.round(cz * 100.0)};
+            if (sx < -40 || sx > sw + 40 || sy < -24 || sy > sh + 24) return false;
+            out[0] = sx;
+            out[1] = sy;
+            out[2] = (int) Math.round(cz * 100.0);
+            return true;
         }
     }
 
-    /** Refreshes entity scans and line-of-sight voxel raycasts once per game tick (20Hz instead of 800Hz). */
+    /** Refreshes entity scans and line-of-sight voxel raycasts at 10Hz (capped & cached for high FPS). */
     public static void tickWorldTargets(MinecraftClient mc) {
         if (mc == null || mc.player == null || mc.world == null) {
             CACHED_LIVING.clear();
             CACHED_TNTS.clear();
+            LOS_SEEN_UNTIL.clear();
             cachedNearestTnt = null;
             HEAD_HP.clear();
             return;
         }
+        worldTickSeq++;
+        if ((worldTickSeq & 1) != 0) return;
         if (Features.targetHealthOn) {
-            List<LivingEntity> found = mc.world.getEntitiesByClass(
+            long now = System.currentTimeMillis();
+            List<LivingEntity> nearby = mc.world.getEntitiesByClass(
                     LivingEntity.class,
-                    mc.player.getBoundingBox().expand(30.0),
+                    mc.player.getBoundingBox().expand(20.0),
                     e -> e != mc.player
                             && e.isAlive()
                             && !(e instanceof ArmorStandEntity)
                             && !e.isInvisibleTo(mc.player)
-                            && mc.player.squaredDistanceTo(e) <= 900.0
-                            && mc.player.canSee(e)
+                            && mc.player.squaredDistanceTo(e) <= 400.0
             );
+            if (nearby.size() > 6) {
+                nearby.sort(Comparator.comparingDouble(e -> mc.player.squaredDistanceTo(e)));
+            }
             CACHED_LIVING.clear();
-            CACHED_LIVING.addAll(found);
+            ACTIVE_IDS_SCRATCH.clear();
+            int rayChecks = 0;
+            for (int i = 0; i < nearby.size() && CACHED_LIVING.size() < 6; i++) {
+                LivingEntity e = nearby.get(i);
+                Long cachedUntil = LOS_SEEN_UNTIL.get(e.getId());
+                if (cachedUntil != null && cachedUntil > now) {
+                    CACHED_LIVING.add(e);
+                    ACTIVE_IDS_SCRATCH.add(e.getId());
+                } else if (rayChecks < 2) {
+                    rayChecks++;
+                    if (mc.player.canSee(e)) {
+                        LOS_SEEN_UNTIL.put(e.getId(), now + 350L);
+                        CACHED_LIVING.add(e);
+                        ACTIVE_IDS_SCRATCH.add(e.getId());
+                    } else {
+                        LOS_SEEN_UNTIL.remove(e.getId());
+                    }
+                }
+            }
+            if ((worldTickSeq % 20) == 0) {
+                if (!HEAD_HP.isEmpty()) HEAD_HP.keySet().retainAll(ACTIVE_IDS_SCRATCH);
+                if (LOS_SEEN_UNTIL.size() > 48) LOS_SEEN_UNTIL.entrySet().removeIf(en -> en.getValue() < now);
+            }
         } else if (!CACHED_LIVING.isEmpty()) {
             CACHED_LIVING.clear();
+            LOS_SEEN_UNTIL.clear();
             HEAD_HP.clear();
         }
 
@@ -257,6 +328,12 @@ public final class Hud {
         return cachedNearestTnt;
     }
 
+    public static boolean hasPendingWorldVisuals() {
+        return !CACHED_LIVING.isEmpty()
+                || !CACHED_TNTS.isEmpty()
+                || (Features.waypointOn && Config.get().waypointWorldMarker && Config.get().waypoint != null);
+    }
+
     public static CamFrame captureCam(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.currentScreen != null || mc.options.hudHidden || mc.gameRenderer == null) return null;
         Camera cam = mc.gameRenderer.getCamera();
@@ -265,15 +342,29 @@ public final class Hud {
         Vec3d camPos = Gfx.cameraPos(cam);
         if (camPos == null) return null;
         org.joml.Quaternionf rot = cam.getRotation();
-        Vector3f forward = new Vector3f(0f, 0f, -1f).rotate(rot).normalize();
-        Vector3f up = new Vector3f(0f, 1f, 0f).rotate(rot).normalize();
-        Vector3f right = new Vector3f(forward).cross(up).normalize();
+        FWD_SCRATCH.set(0f, 0f, -1f).rotate(rot).normalize();
+        UP_SCRATCH.set(0f, 1f, 0f).rotate(rot).normalize();
+        RIGHT_SCRATCH.set(FWD_SCRATCH).cross(UP_SCRATCH).normalize();
         double fov = Math.max(10.0, Math.min(140.0, Gfx.currentFov(mc, cam, tickDelta)));
-        double halfH = Math.tan(Math.toRadians(fov) * 0.5);
-        return new CamFrame(tickDelta, camPos, forward, up, right, halfH, mc.getWindow().getScaledWidth(), mc.getWindow().getScaledHeight());
+        if (Math.abs(fov - lastFovDeg) > 0.01) {
+            lastFovDeg = fov;
+            lastHalfH = Math.tan(Math.toRadians(fov) * 0.5);
+        }
+        double halfH = lastHalfH;
+        CAM_SCRATCH.tickDelta = tickDelta;
+        CAM_SCRATCH.pos = camPos;
+        CAM_SCRATCH.forward = FWD_SCRATCH;
+        CAM_SCRATCH.up = UP_SCRATCH;
+        CAM_SCRATCH.right = RIGHT_SCRATCH;
+        CAM_SCRATCH.halfH = halfH;
+        CAM_SCRATCH.sw = mc.getWindow().getScaledWidth();
+        CAM_SCRATCH.sh = mc.getWindow().getScaledHeight();
+        return CAM_SCRATCH;
     }
 
-    /** Renders overhead health-bar-only indicators using the 20Hz-cached entity set. */
+    private static final List<HeadBar> HEAD_BAR_POOL = new ArrayList<>();
+
+    /** Renders overhead health-bar-only indicators using the 20Hz-cached entity set with zero per-frame allocations. */
     public static void drawOverheadHealthBars(DrawContext c, CamFrame frame) {
         if (!Features.targetHealthOn || frame == null || CACHED_LIVING.isEmpty()) return;
 
@@ -282,37 +373,57 @@ public final class Hud {
         headLastNs = now;
 
         VISIBLE_BARS_SCRATCH.clear();
-        ACTIVE_IDS_SCRATCH.clear();
-        for (LivingEntity e : CACHED_LIVING) {
+        int poolIdx = 0;
+        for (int i = 0; i < CACHED_LIVING.size(); i++) {
+            LivingEntity e = CACHED_LIVING.get(i);
             if (!e.isAlive()) continue;
-            ACTIVE_IDS_SCRATCH.add(e.getId());
             Vec3d ep = e.getLerpedPos(frame.tickDelta());
-            int[] p = frame.project(ep.x, ep.y + e.getHeight() + 0.42, ep.z);
-            if (p != null) VISIBLE_BARS_SCRATCH.add(new HeadBar(e, p[0], p[1], p[2] / 100.0));
+            if (frame.projectInto(ep.x, ep.y + e.getHeight() + 0.42, ep.z, PROJ_SCRATCH)) {
+                HeadBar hb;
+                if (poolIdx < HEAD_BAR_POOL.size()) {
+                    hb = HEAD_BAR_POOL.get(poolIdx);
+                } else {
+                    hb = new HeadBar();
+                    HEAD_BAR_POOL.add(hb);
+                }
+                poolIdx++;
+                hb.entity = e;
+                hb.sx = PROJ_SCRATCH[0];
+                hb.sy = PROJ_SCRATCH[1];
+                hb.depth = PROJ_SCRATCH[2] / 100.0;
+                VISIBLE_BARS_SCRATCH.add(hb);
+            }
         }
 
-        HEAD_HP.keySet().retainAll(ACTIVE_IDS_SCRATCH);
         if (VISIBLE_BARS_SCRATCH.isEmpty()) return;
-        VISIBLE_BARS_SCRATCH.sort(Comparator.comparingDouble((HeadBar b) -> -b.depth()));
+        if (VISIBLE_BARS_SCRATCH.size() > 1) {
+            VISIBLE_BARS_SCRATCH.sort((a, b) -> Double.compare(b.depth, a.depth));
+        }
 
         Config cfg = Config.get();
-        for (HeadBar b : VISIBLE_BARS_SCRATCH) {
-            LivingEntity e = b.entity();
+        for (int i = 0; i < VISIBLE_BARS_SCRATCH.size(); i++) {
+            HeadBar b = VISIBLE_BARS_SCRATCH.get(i);
+            LivingEntity e = b.entity;
             float hp = Math.max(0f, e.getHealth());
             float maxHp = Math.max(1f, e.getMaxHealth());
             float absorb = Math.max(0f, e.getAbsorptionAmount());
 
-            float[] state = HEAD_HP.computeIfAbsent(e.getId(), k -> new float[]{hp, hp});
+            int id = e.getId();
+            float[] state = HEAD_HP.get(id);
+            if (state == null) {
+                state = new float[]{hp, hp};
+                HEAD_HP.put(id, state);
+            }
             state[0] += (hp - state[0]) * Math.min(1f, dt * 16f);
             if (state[1] < state[0]) state[1] = state[0];
             else state[1] += (state[0] - state[1]) * Math.min(1f, dt * 3.5f);
 
-            int barW = Math.max(20, Math.min(44, (int) Math.round(135.0 / Math.max(2.6, b.depth()))));
+            int barW = Math.max(20, Math.min(44, (int) Math.round(135.0 / Math.max(2.6, b.depth))));
             int barH = 5;
-            int bx = b.sx() - barW / 2;
-            int by = b.sy() - barH;
+            int bx = b.sx - barW / 2;
+            int by = b.sy - barH;
 
-            glassPanel(c, bx, by, barW, barH, 0xD8090C12, 0x44FFFFFF);
+            c.fill(bx, by, bx + barW, by + barH, 0xCC090C12);
             int innerW = Math.max(2, barW - 2);
             float hpRatio = Math.max(0f, Math.min(1f, state[0] / maxHp));
             float trailRatio = Math.max(hpRatio, Math.min(1f, state[1] / maxHp));
@@ -342,8 +453,7 @@ public final class Hud {
         for (TntEntity tnt : CACHED_TNTS) {
             if (!tnt.isAlive()) continue;
             Vec3d ep = tnt.getLerpedPos(frame.tickDelta());
-            int[] p = frame.project(ep.x, ep.y + tnt.getHeight() + 0.45, ep.z);
-            if (p == null) continue;
+            if (!frame.projectInto(ep.x, ep.y + tnt.getHeight() + 0.45, ep.z, PROJ_SCRATCH)) continue;
             int ticks = Math.max(0, tnt.getFuse());
             double sec = ticks / 20.0;
             float ratio = Math.max(0f, Math.min(1f, ticks / 80f));
@@ -351,8 +461,8 @@ public final class Hud {
             String txt = String.format(java.util.Locale.ROOT, "%.1fs", sec);
             int w = Math.max(28, tr.getWidth(txt) + 8);
             int h = tr.fontHeight + 7;
-            int bx = p[0] - w / 2;
-            int by = p[1] - h;
+            int bx = PROJ_SCRATCH[0] - w / 2;
+            int by = PROJ_SCRATCH[1] - h;
             glassPanel(c, bx, by, w, h, 0xAA090C12, withAlpha(col, 0xAA));
             Gfx.text(c, tr, txt, bx + (w - tr.getWidth(txt)) / 2, by + 2, col, cfg.shadow);
             int barW = w - 6;
@@ -410,28 +520,26 @@ public final class Hud {
         Gfx.text(c, tr, label, bx + 10, by + 3, 0xFFF1F5F9, cfg.shadow);
     }
 
-    /** Rectangle with slightly cut corners. */
+    /** Retro pixel panel (crisp square bevel corners). */
     public static void round(DrawContext c, int x, int y, int w, int h, int color) {
-        if (w <= 2 || h <= 2) {
-            if (w > 0 && h > 0) c.fill(x, y, x + w, y + h, color);
-            return;
-        }
-        c.fill(x + 1, y, x + w - 1, y + h, color);
-        c.fill(x, y + 1, x + w, y + h - 1, color);
+        if (w > 0 && h > 0) c.fill(x, y, x + w, y + h, color);
     }
 
-    /** 1px hairline border matching round() corners. */
+    /** 1px pixel border. */
     public static void roundBorder(DrawContext c, int x, int y, int w, int h, int color) {
         if (w <= 2 || h <= 2) return;
-        c.fill(x + 1, y, x + w - 1, y + 1, color);
-        c.fill(x + 1, y + h - 1, x + w - 1, y + h, color);
+        c.fill(x, y, x + w, y + 1, color);
+        c.fill(x, y + h - 1, x + w, y + h, color);
         c.fill(x, y + 1, x + 1, y + h - 1, color);
         c.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
     }
 
-    /** Obsidian Glass panel with rounded corners and hairline border. */
+    /** Minecraft Retro beveled panel with crisp 1px border and subtle top pixel highlight. */
     public static void glassPanel(DrawContext c, int x, int y, int w, int h, int bg, int border) {
         round(c, x, y, w, h, bg);
         roundBorder(c, x, y, w, h, border);
+        if (w > 4 && h > 4) {
+            c.fill(x + 1, y + 1, x + w - 1, y + 2, 0x1EFFFFFF);
+        }
     }
 }

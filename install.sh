@@ -11,6 +11,22 @@ BIN_DIR="$HOME/.local/bin"
 CLIENT_DIR="$DATA_HOME/SoloCraft/client"   # where the launcher looks for the in-game mod jars
 APPIMAGE="$INSTALL_DIR/SM-Craft-Launcher.AppImage"
 
+if [ "${1:-}" = "--uninstall" ] || [ "${SOLOCRAFT_UNINSTALL:-}" = "1" ]; then
+  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher" >/dev/null 2>&1; then
+    echo "SM Craft is running. Close it (and any game started from it), then run uninstall again."
+    exit 1
+  fi
+  if [ -x "$APPIMAGE" ]; then
+    APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --uninstall-client >/dev/null 2>&1 || true
+  fi
+  rm -rf "$INSTALL_DIR"
+  rm -f "$BIN_DIR/solocraft" "$DATA_HOME/applications/solocraft-launcher.desktop"
+  rm -f "$CLIENT_DIR"/solocraft-client-*.jar "$CLIENT_DIR"/solocraft-client-*.jar.part
+  find "$DATA_HOME/SoloCraft/instances" -maxdepth 3 -path "*/.minecraft/mods/solocraft-client.jar*" -delete 2>/dev/null || true
+  echo "Uninstalled SM Craft launcher and removed SM Craft Client jars."
+  exit 0
+fi
+
 command -v curl >/dev/null 2>&1 || { echo "Please install curl first."; exit 1; }
 [ "$(uname -m)" = "x86_64" ] || { echo "Only x86_64 builds are published for now (this is $(uname -m))."; exit 1; }
 
@@ -29,7 +45,7 @@ have=""
 if [ "$have" = "$tag" ] && [ -x "$APPIMAGE" ] && [ -z "${SOLOCRAFT_FORCE:-}" ]; then
   echo "SM Craft is already up to date ($tag)."
 else
-  if pgrep -x solocraft-launcher >/dev/null 2>&1; then
+  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher" >/dev/null 2>&1; then
     echo "SM Craft is running. Close it (and any game started from it), then run this command again."
     exit 1
   fi
@@ -57,8 +73,11 @@ fi
 
 # In-game menu mod: one small jar per Minecraft version, picked automatically by the launcher.
 count=0
+keep_names=""
 for u in $(printf '%s\n' "$urls" | grep '/solocraft-client-.*\.jar$' || true); do
-  f="$CLIENT_DIR/$(basename "$u")"
+  b="$(basename "$u")"
+  keep_names="$keep_names|$b"
+  f="$CLIENT_DIR/$b"
   if curl -fsSL -z "$f" -o "$f.part" "$u" && [ -s "$f.part" ]; then
     mv -f "$f.part" "$f"
     count=$((count + 1))
@@ -66,6 +85,22 @@ for u in $(printf '%s\n' "$urls" | grep '/solocraft-client-.*\.jar$' || true); d
     rm -f "$f.part"
   fi
 done
+if [ -n "$keep_names" ]; then
+  for existing in "$CLIENT_DIR"/solocraft-client-*.jar; do
+    [ -e "$existing" ] || continue
+    case "$keep_names|" in
+      *"|$(basename "$existing")|"*) ;;
+      *) rm -f "$existing" ;;
+    esac
+  done
+  # Refresh any already-installed 1.21.x client mod copies in existing instances
+  if [ -d "$DATA_HOME/SoloCraft/instances" ] && [ -x "$APPIMAGE" ]; then
+    latest_121="$(ls -1 "$CLIENT_DIR"/solocraft-client-1.21.x-*.jar 2>/dev/null | tail -n1 || true)"
+    if [ -n "$latest_121" ]; then
+      find "$DATA_HOME/SoloCraft/instances" -maxdepth 3 -path "*/.minecraft/mods/solocraft-client.jar" -exec cp -f "$latest_121" {} \; 2>/dev/null || true
+    fi
+  fi
+fi
 echo "SM Craft Client mod files: $(ls "$CLIENT_DIR" 2>/dev/null | grep -c '\.jar$' || true) available ($count new)."
 
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "Note: add $BIN_DIR to your PATH to start it by typing 'solocraft'." ;; esac

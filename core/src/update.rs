@@ -15,6 +15,17 @@ pub struct UpdateInfo {
     pub notes: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub applied: bool,
+    pub restart_required: bool,
+    pub message: String,
+    pub fallback_url: Option<String>,
+    #[serde(skip_serializing)]
+    pub installer_path: Option<std::path::PathBuf>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ReleaseAsset {
     pub name: String,
@@ -86,6 +97,17 @@ fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
     None
 }
 
+/// Asks GitHub for the newest published release, and checks/syncs cached SM Craft Client jars.
+pub async fn check_with_client(
+    paths: &crate::paths::Paths,
+    store: &crate::store::Store,
+    current: &str,
+) -> anyhow::Result<UpdateInfo> {
+    let info = check(current).await?;
+    let _ = crate::clientmod::check_and_sync_installed(paths, store).await;
+    Ok(info)
+}
+
 /// Asks GitHub for the newest published release. A missing release is not an error.
 pub async fn check(current: &str) -> anyhow::Result<UpdateInfo> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo());
@@ -142,6 +164,129 @@ pub async fn latest_assets() -> anyhow::Result<Vec<ReleaseAsset>> {
 /// Only GitHub addresses of the configured repository may be opened from the UI.
 pub fn url_allowed(url: &str) -> bool {
     url.starts_with(&format!("https://github.com/{}/", repo()))
+}
+
+/// Downloads and applies the latest launcher update when possible (Linux AppImage in-place,
+/// otherwise downloads the verified installer into `<data>/downloads` and opens it), and refreshes
+/// cached SM Craft Client jars while pruning superseded jar versions.
+pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow::Result<UpdateInstallResult> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo());
+    let resp = crate::download::client()
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(UpdateInstallResult {
+            applied: false,
+            restart_required: false,
+            message: "No published release was found yet.".into(),
+            ..Default::default()
+        });
+    }
+    let rel: Release = resp.error_for_status()?.json().await?;
+    if rel.draft || rel.prerelease || !is_newer(&rel.tag_name, current) {
+        return Ok(UpdateInstallResult {
+            applied: false,
+            restart_required: false,
+            message: format!("SM Craft is already up to date ({current})."),
+            ..Default::default()
+        });
+    }
+    let Some(asset) = pick_asset(&rel.assets) else {
+        return Ok(UpdateInstallResult {
+            applied: false,
+            restart_required: false,
+            message: format!("No compatible installer found for {}. Opening release page.", rel.tag_name),
+            fallback_url: Some(rel.html_url),
+            ..Default::default()
+        });
+    };
+    if !url_allowed(&asset.browser_download_url) {
+        return Err(anyhow::anyhow!("Refusing to download update from untrusted URL"));
+    }
+
+    // Refresh SM Craft Client jars and prune older versions in <data>/client/.
+    let client_dir = paths.root.join("client");
+    if tokio::fs::create_dir_all(&client_dir).await.is_ok() {
+        let mut keep_names = std::collections::HashSet::new();
+        for a in &rel.assets {
+            if a.name.starts_with("solocraft-client-")
+                && a.name.ends_with(".jar")
+                && !a.name.contains("sources")
+                && !a.name.contains("-dev")
+                && url_allowed(&a.browser_download_url)
+            {
+                keep_names.insert(a.name.clone());
+                let dest = client_dir.join(&a.name);
+                let task = crate::download::DlTask::new(a.browser_download_url.clone(), dest)
+                    .with_size(Some(a.size).filter(|s| *s > 0));
+                let _ = crate::download::download_file(&task).await;
+            }
+        }
+        if !keep_names.is_empty() {
+            if let Ok(rd) = std::fs::read_dir(&client_dir) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with("solocraft-client-") && n.ends_with(".jar") && !keep_names.contains(&n) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+    }
+    let store = crate::store::Store::new(paths.clone());
+    let _ = crate::clientmod::sync_all_installed(paths, &store);
+
+    // Linux AppImage in-place update
+    #[cfg(target_os = "linux")]
+    if asset.name.to_lowercase().ends_with(".appimage") {
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::data_local_dir())
+            .unwrap_or_else(|| paths.root.clone());
+        let install_dir = data_home.join("solocraft-launcher");
+        let default_appimage = install_dir.join("SM-Craft-Launcher.AppImage");
+        let target = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.exists())
+            .unwrap_or(default_appimage);
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let task = crate::download::DlTask::new(asset.browser_download_url.clone(), target.clone())
+            .with_size(Some(asset.size).filter(|s| *s > 0));
+        crate::download::download_file(&task).await?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+        let _ = std::fs::create_dir_all(&install_dir);
+        let _ = std::fs::write(install_dir.join("version.txt"), format!("{}\n", rel.tag_name));
+        return Ok(UpdateInstallResult {
+            applied: true,
+            restart_required: true,
+            message: format!("Updated to {}! Restart SM Craft to run the new version.", rel.tag_name),
+            ..Default::default()
+        });
+    }
+
+    let dl_dir = paths.root.join("downloads");
+    tokio::fs::create_dir_all(&dl_dir).await?;
+    let safe_name = std::path::Path::new(&asset.name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("sm-craft-update");
+    let dest = dl_dir.join(safe_name);
+    let task = crate::download::DlTask::new(asset.browser_download_url.clone(), dest.clone())
+        .with_size(Some(asset.size).filter(|s| *s > 0));
+    crate::download::download_file(&task).await?;
+    Ok(UpdateInstallResult {
+        applied: true,
+        restart_required: true,
+        message: format!("Downloaded {} ({}). Finish the installer to update.", safe_name, rel.tag_name),
+        fallback_url: None,
+        installer_path: Some(dest),
+    })
 }
 
 #[cfg(test)]

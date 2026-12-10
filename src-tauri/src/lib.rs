@@ -793,8 +793,20 @@ fn open_login_page(url: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn check_update() -> Res<solocraft_core::update::UpdateInfo> {
-    solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(err)
+async fn check_update(state: State<'_, AppState>) -> Res<solocraft_core::update::UpdateInfo> {
+    let paths = state.engine.paths().clone();
+    let store = state.engine.store.clone();
+    solocraft_core::update::check_with_client(&paths, &store, env!("CARGO_PKG_VERSION")).await.map_err(err)
+}
+
+#[tauri::command]
+async fn apply_update(state: State<'_, AppState>) -> Res<solocraft_core::update::UpdateInstallResult> {
+    let paths = state.engine.paths().clone();
+    let res = solocraft_core::update::apply_update(&paths, env!("CARGO_PKG_VERSION")).await.map_err(err)?;
+    if let Some(path) = res.installer_path.as_ref() {
+        let _ = open::that(path);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -910,6 +922,11 @@ async fn read_log_file(state: State<'_, AppState>, id: String, kind: String, nam
 
 pub fn run() {
     let loc = solocraft_core::storage::resolve();
+    if std::env::args().any(|a| a == "--uninstall-client") {
+        let paths = Paths::new(loc.root);
+        solocraft_core::clientmod::remove_all_client_files(&paths);
+        return;
+    }
     let engine = Engine::new(loc.root.clone()).expect("could not create the SM Craft data folder");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -988,6 +1005,7 @@ pub fn run() {
             ms_verify,
             open_login_page,
             check_update,
+            apply_update,
             scan_instances,
             system_scan,
             account_skin,

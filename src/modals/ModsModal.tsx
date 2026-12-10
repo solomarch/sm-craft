@@ -373,6 +373,7 @@ export function ModsModal() {
                       className={"pill" + (source === "modrinth" ? " on" : "")}
                       onClick={() => {
                         setSource("modrinth");
+                        setSearchError(null);
                         setHits([]);
                       }}
                     >
@@ -382,6 +383,7 @@ export function ModsModal() {
                       className={"pill" + (source === "curseforge" ? " on" : "")}
                       onClick={() => {
                         setSource("curseforge");
+                        setSearchError(null);
                         setHits([]);
                       }}
                     >
@@ -411,19 +413,6 @@ export function ModsModal() {
                     <div className="empty">
                       <h3>Could not reach {source === "curseforge" ? "CurseForge" : "Modrinth"}</h3>
                       {searchError}
-                      {source === "curseforge" && searchError.toLowerCase().includes("api key") && (
-                        <div style={{ marginTop: 8 }}>
-                          <button
-                            className="btn primary"
-                            onClick={() => {
-                              closeModal();
-                              useApp.getState().setPage("settings");
-                            }}
-                          >
-                            Open Settings
-                          </button>
-                        </div>
-                      )}
                     </div>
                   )}
                   {!searchError &&

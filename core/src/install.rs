@@ -199,7 +199,9 @@ pub async fn install_version(
             for (name, hash) in entries {
                 let src = objects_root.join(&hash[..2]).join(&hash);
                 let dst = target.join(&name);
-                if dst.exists() {
+                let src_len = std::fs::metadata(&src).map(|m| m.len()).ok();
+                let dst_len = std::fs::metadata(&dst).map(|m| m.len()).ok();
+                if dst_len.is_some() && dst_len == src_len {
                     continue;
                 }
                 if let Some(p) = dst.parent() {

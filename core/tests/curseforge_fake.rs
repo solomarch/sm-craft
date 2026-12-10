@@ -173,25 +173,10 @@ async fn curseforge_end_to_end() {
         std::env::remove_var("SOLOCRAFT_CURSEFORGE_KEY");
     }
 
-    // Without API key, search gives actionable error.
-    let err = curseforge::search(
-        &engine.store,
-        &SearchQuery {
-            query: "jei".into(),
-            project_type: "mod".into(),
-            mc_version: Some("1.21.4".into()),
-            loader: Some("fabric".into()),
-            categories: vec![],
-            sort: "downloads".into(),
-            offset: 0,
-            limit: 20,
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(err.to_string().contains("API key"));
+    // Launcher ships with an integrated default CurseForge API key so users don't need manual setup.
+    assert!(!curseforge::resolve_api_key(Some(&engine.store)).unwrap().is_empty());
 
-    // Configure API key via Settings.
+    // Custom key override still takes precedence when configured.
     let mut settings = engine.store.load_settings();
     settings.curseforge_api_key = "test-cf-key".into();
     engine.store.save_settings(&settings).unwrap();

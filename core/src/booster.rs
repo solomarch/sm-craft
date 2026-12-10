@@ -102,6 +102,7 @@ pub enum Tier {
     Potato,
     Balanced,
     Performance,
+    MaxFps,
 }
 
 impl Tier {
@@ -110,6 +111,7 @@ impl Tier {
             Tier::Potato => "potato",
             Tier::Balanced => "balanced",
             Tier::Performance => "performance",
+            Tier::MaxFps => "maxfps",
         }
     }
     pub fn parse(s: &str) -> Option<Tier> {
@@ -117,6 +119,7 @@ impl Tier {
             "potato" => Some(Tier::Potato),
             "balanced" => Some(Tier::Balanced),
             "performance" => Some(Tier::Performance),
+            "maxfps" => Some(Tier::MaxFps),
             _ => None,
         }
     }
@@ -229,21 +232,44 @@ pub fn recommend(hw: &Hardware) -> Tier {
 
 // ---------- what each tier sets ----------
 
+pub fn make_plan_for_ram(
+    tier: Tier,
+    already_boosted: bool,
+    min_ram_mb: u32,
+    max_ram_mb: u32,
+) -> Plan {
+    let hw = Hardware { ram_mb: 0, threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4), gpu: String::new(), discrete_gpu: false };
+    make_plan_inner(&hw, tier, already_boosted, Some((min_ram_mb, max_ram_mb)))
+}
+
 pub fn make_plan(hw: &Hardware, tier: Tier, already_boosted: bool) -> Plan {
-    let ram = if hw.ram_mb == 0 { 8192 } else { hw.ram_mb };
-    let (max_ram, render, sim, entity, particles, graphics, clouds, ao, blend, mip, shadows, fps): (u64, u32, u32, &str, u32, u32, &str, bool, u32, u32, bool, u32) = match tier {
-        Tier::Potato => ((ram * 2 / 5).clamp(1536, 3072), 10, 8, "0.5", 2, 0, "false", false, 0, 0, false, 120),
-        Tier::Balanced => ((ram / 4).clamp(3072, 6144), 12, 10, "0.75", 1, 1, "false", true, 1, 2, false, 165),
-        Tier::Performance => ((ram / 4).clamp(4096, 8192), 12, 12, "0.85", 2, 1, "false", true, 2, 4, false, 260),
+    make_plan_inner(hw, tier, already_boosted, None)
+}
+
+fn make_plan_inner(
+    hw: &Hardware,
+    tier: Tier,
+    already_boosted: bool,
+    explicit_ram: Option<(u32, u32)>,
+) -> Plan {
+    let (render, sim, entity, particles, graphics, clouds, ao, blend, mip, shadows, fps): (u32, u32, &str, u32, u32, &str, bool, u32, u32, bool, u32) = match tier {
+        Tier::Potato => (10, 6, "0.5", 2, 0, "false", false, 0, 0, false, 120),
+        Tier::Balanced => (12, 8, "0.75", 1, 1, "false", true, 1, 2, false, 165),
+        Tier::Performance => (12, 10, "0.85", 2, 1, "false", true, 1, 2, false, 260),
+        Tier::MaxFps => (10, 6, "0.55", 2, 0, "false", false, 1, 1, false, 260),
     };
-    // never give the game more than 60% of the RAM
-    let max_ram = max_ram.min(ram * 3 / 5) as u32;
-    let min_ram = if tier == Tier::Potato { 512 } else { 1024 };
+    // Preserve user-configured RAM without automatic host clamping/adaptation
+    let (min_ram, max_ram) = explicit_ram.unwrap_or_else(|| {
+        let fallback_max = if tier == Tier::Potato { 2048 } else { 4096 };
+        let fallback_min = if tier == Tier::Potato { 512 } else { 1024 };
+        (fallback_min, fallback_max)
+    });
+    let max_ram = max_ram.max(min_ram);
     let mut jvm = String::from(
-        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=35 \
+        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=50 \
          -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem \
-         -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1ReservePercent=15 \
-         -XX:InitiatingHeapOccupancyPercent=15",
+         -XX:G1NewSizePercent=25 -XX:G1MaxNewSizePercent=45 -XX:G1ReservePercent=15 \
+         -XX:InitiatingHeapOccupancyPercent=25",
     );
     if max_ram >= 4096 {
         jvm.push_str(" -XX:G1HeapRegionSize=8M");
@@ -279,15 +305,14 @@ pub fn make_plan(hw: &Hardware, tier: Tier, already_boosted: bool) -> Plan {
 
 /// Sodium's settings for a tier, merged into the file it already has.
 fn sodium_patch(tier: Tier, hw: &Hardware) -> serde_json::Value {
-    let fast = tier == Tier::Potato;
-    let threads = if tier == Tier::Performance {
-        (hw.threads / 2).clamp(2, 8)
-    } else if tier == Tier::Balanced {
-        (hw.threads / 3).clamp(1, 4)
+    let fast = matches!(tier, Tier::Potato | Tier::MaxFps);
+    let threads = if tier == Tier::Potato {
+        1
     } else {
-        0
+        // Keep chunk meshing capped at <=4 threads so the render thread retains dedicated physical cores.
+        (hw.threads / 4).clamp(1, 4)
     };
-    let ahead = if fast { 1 } else { 2 };
+    let ahead = if fast { 2 } else { 3 };
     serde_json::json!({
         "quality": {
             "weather_quality": if fast { "FAST" } else { "DEFAULT" },
@@ -410,7 +435,7 @@ pub fn is_boosted(paths: &Paths, id: &str) -> bool {
 pub fn plan_for(paths: &Paths, inst: &Instance, tier: Option<&str>) -> Plan {
     let hw = detect();
     let t = tier.and_then(Tier::parse).unwrap_or_else(|| recommend(&hw));
-    make_plan(&hw, t, is_boosted(paths, &inst.id))
+    make_plan_inner(&hw, t, is_boosted(paths, &inst.id), Some((inst.min_ram_mb, inst.max_ram_mb)))
 }
 
 pub async fn apply(
@@ -422,7 +447,7 @@ pub async fn apply(
 ) -> Result<BoostReport> {
     let hw = detect();
     let t = tier.and_then(Tier::parse).unwrap_or_else(|| recommend(&hw));
-    let plan = make_plan(&hw, t, is_boosted(paths, &inst.id));
+    let plan = make_plan_inner(&hw, t, is_boosted(paths, &inst.id), Some((inst.min_ram_mb, inst.max_ram_mb)));
     let game = paths.game_dir(&inst.id);
     std::fs::create_dir_all(&game)?;
     let mut notes = vec![];
@@ -502,7 +527,9 @@ pub async fn apply(
     updated.min_ram_mb = plan.min_ram_mb;
     updated.max_ram_mb = plan.max_ram_mb;
     updated.jvm_args = plan.jvm_args.clone();
-    if hw.discrete_gpu {
+    // Only enable PRIME render offload env vars on hybrid dual-GPU systems (e.g. iGPU + dGPU),
+    // never on single-GPU systems where NVIDIA is already the primary display adapter.
+    if hw.discrete_gpu && hw.gpu.contains(';') {
         updated.use_nvidia_gpu = true;
     }
     store.save_instance(&updated)?;
@@ -561,11 +588,10 @@ mod tests {
     }
 
     #[test]
-    fn plan_never_takes_too_much_ram() {
-        let p = make_plan(&hw(8000, 8, "NVIDIA GeForce RTX 3060"), Tier::Performance, false);
-        assert!(p.max_ram_mb as u64 <= 8000 * 3 / 5);
-        let p = make_plan(&hw(32000, 12, "NVIDIA GeForce RTX 4050"), Tier::Performance, false);
-        assert_eq!(p.max_ram_mb, 8000.min(8192));
+    fn explicit_ram_is_preserved_without_adaptation() {
+        let p = make_plan_for_ram(Tier::Performance, false, 2150, 102400);
+        assert_eq!(p.min_ram_mb, 2150);
+        assert_eq!(p.max_ram_mb, 102400);
         assert!(p.jvm_args.contains("G1HeapRegionSize"));
     }
 
@@ -595,6 +621,18 @@ mod tests {
         let mut findings = Vec::new();
         diagnose_windows_graphics("Intel UHD | driver 31.0 | status 22", true, &mut findings);
         assert!(findings.iter().any(|d| d.contains("Device Manager status 10/22")));
+    }
+
+    #[test]
+    fn maxfps_tier_sets_aggressive_options() {
+        assert_eq!(Tier::parse("maxfps"), Some(Tier::MaxFps));
+        let p = make_plan(&hw(16000, 12, "NVIDIA GeForce RTX 4060"), Tier::MaxFps, false);
+        assert_eq!(p.tier, "maxfps");
+        assert!(p.options.iter().any(|(k, v)| k == "ao" && v == "false"));
+        assert!(p.options.iter().any(|(k, v)| k == "entityShadows" && v == "false"));
+        assert!(p.options.iter().any(|(k, v)| k == "entityDistanceScaling" && v == "0.55"));
+        assert!(p.options.iter().any(|(k, v)| k == "maxFps" && v == "260"));
+        assert!(p.options.iter().any(|(k, v)| k == "enableVsync" && v == "false"));
     }
 
     #[cfg(windows)]

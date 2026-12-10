@@ -26,8 +26,10 @@ public final class Features {
     public static volatile boolean toggleSneakOn;
     public static volatile boolean crosshairEnabled;
     public static volatile boolean bypassTimeOverride;
+    public static volatile boolean trackerNeeded = true;
 
     public static void sync() {
+        boolean needTracker = false;
         for (Module m : Modules.ALL) {
             boolean on = m.isEnabled() && !Hud.isBroken(m);
             switch (m.id) {
@@ -39,15 +41,17 @@ public final class Features {
                 case "bossbartweaks" -> bossbarTweaksOn = on;
                 case "shulkerpreview" -> shulkerPreviewOn = on;
                 case "targethealth" -> targetHealthOn = on;
-                case "reachdisplay" -> reachDisplayOn = on;
+                case "reachdisplay" -> { reachDisplayOn = on; needTracker |= on; }
                 case "tnttimer" -> tntTimerOn = on;
                 case "waypoint" -> waypointOn = on;
                 case "zoom" -> zoomEnabled = on;
                 case "togglesneak" -> toggleSneakOn = on;
                 case "crosshair" -> crosshairEnabled = on;
+                case "cps", "keys", "combo" -> needTracker |= on;
                 default -> {}
             }
         }
+        trackerNeeded = needTracker || (crosshairEnabled && Config.get().crosshairReach);
     }
 
     public static final String[] CROSS_STYLES = {"Cross", "Dot", "Plus + dot", "Ring", "Corners"};
@@ -96,6 +100,7 @@ public final class Features {
     public static void stepZoom(MinecraftClient mc) {
         if (mc == null || mc.player == null || mc.options == null) return;
         boolean want = zoomEnabled && mc.currentScreen == null && zoomHeld();
+        if (!want && !zoomActive) return;
         long now = System.nanoTime();
         float dt = zoomLastNs == 0L ? 0.016f : Math.min(0.1f, (now - zoomLastNs) / 1_000_000_000f);
         zoomLastNs = now;
@@ -194,15 +199,15 @@ public final class Features {
 
     private static TargetRange probeTargetRange(MinecraftClient mc) {
         if (!Config.get().crosshairReach || mc.player == null || mc.world == null) return TargetRange.NONE;
+        long now = System.nanoTime();
+        if (now - lastProbeNs < 50_000_000L) return cachedRange;
+        lastProbeNs = now;
         if (mc.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult hit
                 && hit.getEntity() instanceof net.minecraft.entity.LivingEntity living && living.isAlive()) {
             double d = mc.player.getEyePos().distanceTo(hit.getPos());
             cachedRange = d <= 3.05 ? TargetRange.IN_RANGE : TargetRange.APPROACH;
             return cachedRange;
         }
-        long now = System.nanoTime();
-        if (now - lastProbeNs < 25_000_000L) return cachedRange;
-        lastProbeNs = now;
         // Extended 6-block look raycast (respecting closer solid blocks) to indicate entities just outside melee reach
         var eye = mc.player.getEyePos();
         var dir = mc.player.getRotationVec(1.0f);

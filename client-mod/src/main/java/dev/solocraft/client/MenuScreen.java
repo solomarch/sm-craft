@@ -17,14 +17,15 @@ import java.util.List;
  */
 public class MenuScreen extends Screen {
     private static final int BASE_W = 580, BASE_H = 368;
-    private static final int BG = 0x7A080B10;
-    private static final int SIDEBAR = 0x6A0B0F17;
-    private static final int CARD = 0x5C111723;
-    private static final int CARD_HOVER = 0x8C182132;
-    private static final int BORDER = 0x26FFFFFF;
-    private static final int TEXT = 0xFFF1F5F9;
+    private static final int BORDER = 0x2C94A3B8;
+    private static final int TEXT = 0xFFF8FAFC;
     private static final int MUTED = 0xFF94A3B8;
     private static final int DIM = 0xFF64748B;
+
+    private static int bgCol() { return Config.MENU_BG[Config.get().menuTheme]; }
+    private static int sidebarCol() { return Config.MENU_SIDEBAR[Config.get().menuTheme]; }
+    private static int cardCol() { return Config.MENU_CARD[Config.get().menuTheme]; }
+    private static int cardHoverCol() { return Config.MENU_CARD_HOVER[Config.get().menuTheme]; }
 
     private enum Tab { MODS, KEYBINDS, SETTINGS }
 
@@ -173,16 +174,15 @@ public class MenuScreen extends Screen {
         int accent = cfg.accentColor();
         boolean searchable = tab == Tab.MODS || tab == Tab.KEYBINDS;
 
-        // Outer Obsidian glass frame
-        Hud.glassPanel(c, px, py, pw, ph, BG, BORDER);
-        c.fill(px + 2, py + 1, px + pw - 2, py + 2, 0x18FFFFFF);
+        // Outer themed glass frame
+        Hud.glassPanel(c, px, py, pw, ph, bgCol(), cfg.accentWithAlpha(0x52));
+        c.fill(px + 2, py + 1, px + pw - 2, py + 2, cfg.accentWithAlpha(0x38));
 
         // Header bar & divider
         c.fill(px + 1, py + 31, px + pw - 1, py + 32, 0x1FFFFFFF);
-        Hud.glassPanel(c, px + 10, py + 7, 19, 18, cfg.accentWithAlpha(0x32), accent);
-        Gfx.text(c, tr, "SM", px + 14, py + 12, accent, false);
+        drawBrandCrest(c, px + 10, py + 7, accent);
         Gfx.text(c, tr, "SM Craft", px + 34, py + 12, TEXT, false);
-        Gfx.text(c, tr, "CLIENT", px + 84, py + 12, DIM, false);
+        Gfx.text(c, tr, "CLIENT", px + 84, py + 12, accent, false);
 
         int tx = px + 132;
         tx = tabButton(c, tx, py + 7, "Mods", Tab.MODS, mx, my, accent);
@@ -200,21 +200,21 @@ public class MenuScreen extends Screen {
 
         int cx = px + pw - 22;
         boolean closeHov = mx >= cx && mx < cx + 16 && my >= py + 8 && my < py + 24;
-        Hud.glassPanel(c, cx, py + 8, 16, 16, closeHov ? 0x55FB7185 : CARD, closeHov ? 0xFFFB7185 : BORDER);
+        Hud.glassPanel(c, cx, py + 8, 16, 16, closeHov ? 0x55FB7185 : cardCol(), closeHov ? 0xFFFB7185 : BORDER);
         Gfx.text(c, tr, "x", cx + 5, py + 12, closeHov ? 0xFFFFFFFF : MUTED, false);
         hits.add(new Hit(cx, py + 8, 16, 16, this::close));
 
         // Left sidebar surface
         int sbW = 120;
-        c.fill(px + 1, py + 32, px + sbW, py + ph - 1, SIDEBAR);
+        c.fill(px + 1, py + 32, px + sbW, py + ph - 1, sidebarCol());
         c.fill(px + sbW, py + 32, px + sbW + 1, py + ph - 1, 0x1FFFFFFF);
 
         int sy = py + 39;
         Gfx.text(c, tr, "CATEGORIES", px + 11, sy, DIM, false);
         sy += 12;
 
-        String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility", "Performance"};
-        String[] labels = {"All Features", "Favourites", "HUD", "Visual", "Utility", "Performance"};
+        String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility"};
+        String[] labels = {"All Features", "Favourites", "HUD", "Visual", "Utility"};
         for (int i = 0; i < cats.length; i++) {
             final String cat = cats[i];
             boolean on = tab == Tab.MODS && category.equals(cat);
@@ -239,14 +239,13 @@ public class MenuScreen extends Screen {
         sy += 12;
         String[][] profiles = {
             {"pvp", "PvP Minimal"},
-            {"smp", "SMP Clean"},
-            {"maxfps", "Max FPS"}
+            {"smp", "SMP Clean"}
         };
         for (String[] p : profiles) {
             if (sy + 18 > py + ph - 48) break;
             int bx = px + 8, bw = sbW - 16;
             boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 17;
-            Hud.glassPanel(c, bx, sy, bw, 17, hov ? CARD_HOVER : 0x5C0E131E, hov ? cfg.accentWithAlpha(0x70) : BORDER);
+            Hud.glassPanel(c, bx, sy, bw, 17, hov ? cardHoverCol() : cardCol(), hov ? cfg.accentWithAlpha(0x70) : BORDER);
             Gfx.text(c, tr, p[1], bx + 8, sy + 5, hov ? TEXT : MUTED, false);
             final String pid = p[0], plabel = p[1];
             hits.add(new Hit(bx, sy, bw, 17, () -> {
@@ -326,7 +325,7 @@ public class MenuScreen extends Screen {
             Hud.glassPanel(c, x, y, w, 18, Config.get().accentWithAlpha(0x2C), accent);
             c.fill(x + 4, y + 16, x + w - 4, y + 17, accent);
         } else if (hov) {
-            Hud.glassPanel(c, x, y, w, 18, CARD_HOVER, BORDER);
+            Hud.glassPanel(c, x, y, w, 18, cardHoverCol(), BORDER);
         }
         Gfx.text(c, tr, label, x + 10, y + 5, on ? TEXT : MUTED, false);
         hits.add(new Hit(x, y, w, 18, () -> { tab = t; scrollRows = 0; }));
@@ -352,7 +351,7 @@ public class MenuScreen extends Screen {
             boolean action = m instanceof ActionModule;
             boolean on = !action && m.isEnabled();
             boolean hov = mx >= x && mx < x + cw && my >= y && my < y + chh;
-            int bg = hov ? CARD_HOVER : CARD;
+            int bg = hov ? cardHoverCol() : cardCol();
             int border = on ? Config.get().accentWithAlpha(0x66) : (hov ? 0x38FFFFFF : BORDER);
             Hud.glassPanel(c, x, y, cw, chh, bg, border);
             if (on) c.fill(x + 2, y + 1, x + cw - 2, y + 2, Config.get().accentWithAlpha(0x50));
@@ -425,6 +424,10 @@ public class MenuScreen extends Screen {
         y = settingRow(c, tr, x, y, rowW, "HUD scale", String.format("%.1fx", cfg.scale), mx, my,
                 () -> { cfg.scale = Math.max(0.5f, Math.round((cfg.scale - 0.1f) * 10) / 10f); Config.save(); },
                 () -> { cfg.scale = Math.min(2.0f, Math.round((cfg.scale + 0.1f) * 10) / 10f); Config.save(); });
+        int nmt = Config.MENU_THEME_NAMES.length;
+        y = settingRow(c, tr, x, y, rowW, "Client menu theme", Config.MENU_THEME_NAMES[cfg.menuTheme], mx, my,
+                () -> { cfg.menuTheme = (cfg.menuTheme + nmt - 1) % nmt; Config.save(); },
+                () -> { cfg.menuTheme = (cfg.menuTheme + 1) % nmt; Config.save(); });
         y = settingAccentRow(c, tr, x, y, rowW, mx, my, accent);
         y = settingToggle(c, tr, x, y, rowW, "Obsidian Glass HUD style", cfg.glassHud, accent,
                 () -> { cfg.glassHud = !cfg.glassHud; Config.save(); });
@@ -436,8 +439,6 @@ public class MenuScreen extends Screen {
                 () -> { cfg.shadow = !cfg.shadow; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Dynamic status colors", cfg.dynamicColors, accent,
                 () -> { cfg.dynamicColors = !cfg.dynamicColors; Config.save(); });
-        y = settingToggle(c, tr, x, y, rowW, "FPS sparkline & 1% low", cfg.fpsSparkline, accent,
-                () -> { cfg.fpsSparkline = !cfg.fpsSparkline; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "CPS peak & click flash", cfg.cpsPeak, accent,
                 () -> { cfg.cpsPeak = !cfg.cpsPeak; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "Smooth keystroke animation", cfg.smoothKeystrokes, accent,
@@ -527,20 +528,6 @@ public class MenuScreen extends Screen {
                 () -> { cfg.bossbarOffsetY = Math.max(-8, cfg.bossbarOffsetY - 4); setModule("bossbartweaks", true); Config.save(); },
                 () -> { cfg.bossbarOffsetY = Math.min(48, cfg.bossbarOffsetY + 4); setModule("bossbartweaks", true); Config.save(); });
 
-        y = settingSection(c, tr, x, y + 2, "PERFORMANCE (ZERO-OVERHEAD)");
-        y = settingRow(c, tr, x, y, rowW, "FPS Boost entity cap", Math.round(cfg.fpsEntityDist * 100) + "%", mx, my,
-                () -> { cfg.fpsEntityDist = Math.max(0.50f, Math.round((cfg.fpsEntityDist - 0.05f) * 100) / 100f); reapplyFpsBoost(); Config.save(); },
-                () -> { cfg.fpsEntityDist = Math.min(1.00f, Math.round((cfg.fpsEntityDist + 0.05f) * 100) / 100f); reapplyFpsBoost(); Config.save(); });
-        y = settingToggle(c, tr, x, y, rowW, "FPS Boost minimal particles", cfg.fpsMinimalParticles, accent,
-                () -> { cfg.fpsMinimalParticles = !cfg.fpsMinimalParticles; reapplyFpsBoost(); Config.save(); });
-        y = settingToggle(c, tr, x, y, rowW, "FPS Boost disable clouds", cfg.fpsNoClouds, accent,
-                () -> { cfg.fpsNoClouds = !cfg.fpsNoClouds; reapplyFpsBoost(); Config.save(); });
-        y = settingToggle(c, tr, x, y, rowW, "FPS Boost disable entity shadows", cfg.fpsNoShadows, accent,
-                () -> { cfg.fpsNoShadows = !cfg.fpsNoShadows; reapplyFpsBoost(); Config.save(); });
-        y = settingRow(c, tr, x, y, rowW, "Idle unfocused FPS limit", cfg.unfocusedFpsTarget + " FPS", mx, my,
-                () -> { cfg.unfocusedFpsTarget = cfg.unfocusedFpsTarget == 60 ? 30 : 15; Config.save(); },
-                () -> { cfg.unfocusedFpsTarget = cfg.unfocusedFpsTarget == 15 ? 30 : 60; Config.save(); });
-
         Gfx.text(c, tr, "Tip: Scroll down for more settings. Change menu key in Keybinds.", x + 2, y + 2, DIM, false);
         c.disableScissor();
 
@@ -567,7 +554,7 @@ public class MenuScreen extends Screen {
     private int settingAccentRow(DrawContext c, TextRenderer tr, int x, int y, int w, int mx, int my, int accent) {
         Config cfg = Config.get();
         if (y + 24 > settingsClipTop && y < settingsClipBottom) {
-            Hud.glassPanel(c, x, y, w, 24, CARD, BORDER);
+            Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
             Gfx.text(c, tr, "Accent theme", x + 10, y + 8, TEXT, false);
             int sx = x + w - 10 - Config.ACCENTS.length * 16 - tr.getWidth(Config.ACCENT_NAMES[cfg.accent]) - 10;
             Gfx.text(c, tr, Config.ACCENT_NAMES[cfg.accent], sx, y + 8, accent, false);
@@ -591,7 +578,7 @@ public class MenuScreen extends Screen {
 
     private int settingRow(DrawContext c, TextRenderer tr, int x, int y, int w, String label, String value, int mx, int my, Runnable minus, Runnable plus) {
         if (y + 24 > settingsClipTop && y < settingsClipBottom) {
-            Hud.glassPanel(c, x, y, w, 24, CARD, BORDER);
+            Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
             Gfx.text(c, tr, label, x + 10, y + 8, TEXT, false);
             int bx = x + w - 110;
             smallButton(c, tr, bx, y + 3, "-", mx, my, minus);
@@ -603,14 +590,14 @@ public class MenuScreen extends Screen {
 
     private void smallButton(DrawContext c, TextRenderer tr, int x, int y, String s, int mx, int my, Runnable a) {
         boolean hov = mx >= x && mx < x + 18 && my >= y && my < y + 18 && my >= settingsClipTop && my < settingsClipBottom;
-        Hud.glassPanel(c, x, y, 18, 18, hov ? CARD_HOVER : 0xCC182030, hov ? Config.get().accentColor() : BORDER);
+        Hud.glassPanel(c, x, y, 18, 18, hov ? cardHoverCol() : 0xCC182030, hov ? Config.get().accentColor() : BORDER);
         Gfx.text(c, tr, s, x + (18 - tr.getWidth(s)) / 2, y + 5, TEXT, false);
         addClippedHit(x, y, 18, 18, a);
     }
 
     private int settingToggle(DrawContext c, TextRenderer tr, int x, int y, int w, String label, boolean on, int accent, Runnable a) {
         if (y + 24 > settingsClipTop && y < settingsClipBottom) {
-            Hud.glassPanel(c, x, y, w, 24, CARD, on ? Config.get().accentWithAlpha(0x45) : BORDER);
+            Hud.glassPanel(c, x, y, w, 24, cardCol(), on ? Config.get().accentWithAlpha(0x45) : BORDER);
             Gfx.text(c, tr, label, x + 10, y + 8, TEXT, false);
             int tw = 22, th = 10, tx = x + w - tw - 10, ty = y + 7;
             Hud.round(c, tx, ty, tw, th, on ? accent : 0xFF283244);
@@ -621,19 +608,23 @@ public class MenuScreen extends Screen {
         return y + 28;
     }
 
+    private static void drawBrandCrest(DrawContext c, int x, int y, int accent) {
+        Hud.glassPanel(c, x, y, 18, 18, 0xE6071124, accent);
+        // Twin-wing diamond crystal crest (matches new SM Craft icon, no letter)
+        c.fill(x + 7, y + 3, x + 11, y + 5, 0xFFE0F7FF); // top crown
+        c.fill(x + 3, y + 6, x + 6, y + 12, accent);     // left wing
+        c.fill(x + 4, y + 12, x + 7, y + 15, accent);
+        c.fill(x + 12, y + 6, x + 15, y + 12, 0xFF3B82F6); // right wing
+        c.fill(x + 11, y + 12, x + 14, y + 15, 0xFF6366F1);
+        // Center crystal gem
+        c.fill(x + 8, y + 7, x + 10, y + 12, 0xFFFFFFFF);
+        c.fill(x + 7, y + 8, x + 11, y + 11, 0xFF67E8F9);
+    }
+
     private static void setModule(String id, boolean on) {
         for (Module m : Modules.ALL) {
             if (m.id.equals(id)) {
                 m.setEnabled(on);
-                return;
-            }
-        }
-    }
-
-    private static void reapplyFpsBoost() {
-        for (Module m : Modules.ALL) {
-            if ("fpsboost".equals(m.id) && m.isEnabled()) {
-                m.stop(MinecraftClient.getInstance());
                 return;
             }
         }

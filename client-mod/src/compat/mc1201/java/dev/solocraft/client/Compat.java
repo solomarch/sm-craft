@@ -46,7 +46,23 @@ public final class Compat {
     }
 
     public static List<ItemStack> shulkerItems(ItemStack stack) {
-        return List.of();
+        if (!isShulkerBox(stack)) return List.of();
+        try {
+            net.minecraft.nbt.NbtCompound tag = stack.getSubNbt("BlockEntityTag");
+            if (tag == null || !tag.contains("Items", net.minecraft.nbt.NbtElement.LIST_TYPE)) return List.of();
+            net.minecraft.nbt.NbtList itemsTag = tag.getList("Items", net.minecraft.nbt.NbtElement.COMPOUND_TYPE);
+            net.minecraft.util.collection.DefaultedList<ItemStack> list = net.minecraft.util.collection.DefaultedList.ofSize(27, ItemStack.EMPTY);
+            for (int i = 0; i < itemsTag.size(); i++) {
+                net.minecraft.nbt.NbtCompound itemNbt = itemsTag.getCompound(i);
+                int slot = itemNbt.getByte("Slot") & 255;
+                if (slot < list.size()) {
+                    list.set(slot, ItemStack.fromNbt(itemNbt));
+                }
+            }
+            return list;
+        } catch (Throwable ignored) {
+            return List.of();
+        }
     }
 
     public static void applyScoreboardNumbers(MinecraftClient mc, boolean hideNumbers) {}

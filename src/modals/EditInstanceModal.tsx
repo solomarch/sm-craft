@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Instance } from "../lib/api";
+import { RamControl } from "../components/RamControl";
 import { useApp } from "../store/app";
 import { Icon } from "../components/Icon";
 import { LoaderPicker } from "../components/LoaderPicker";
@@ -126,36 +127,8 @@ export function EditInstanceModal() {
               onChange={(e) => set("javaPath", e.target.value.trim() === "" ? null : e.target.value)}
             />
           </div>
-          <div className="field">
-            <label>Minimum RAM</label>
-            <div className="row">
-              <input
-                type="range"
-                min={256}
-                max={16384}
-                step={256}
-                value={inst.minRamMb}
-                onChange={(e) => set("minRamMb", Number(e.target.value))}
-                style={{ flex: 1 }}
-              />
-              <span style={{ width: 60, textAlign: "right" }}>{inst.minRamMb} MB</span>
-            </div>
-          </div>
-          <div className="field">
-            <label>Maximum RAM</label>
-            <div className="row">
-              <input
-                type="range"
-                min={512}
-                max={32768}
-                step={256}
-                value={inst.maxRamMb}
-                onChange={(e) => set("maxRamMb", Number(e.target.value))}
-                style={{ flex: 1 }}
-              />
-              <span style={{ width: 60, textAlign: "right" }}>{inst.maxRamMb} MB</span>
-            </div>
-          </div>
+          <RamControl label="Minimum RAM" valueMb={inst.minRamMb} onChangeMb={(v) => set("minRamMb", v)} />
+          <RamControl label="Maximum RAM" valueMb={inst.maxRamMb} onChangeMb={(v) => set("maxRamMb", v)} showPresets />
           <div className="field">
             <label>JVM arguments</label>
             <input

@@ -1,21 +1,14 @@
 import { useState } from "react";
-import { api, DeviceCode, errText, Settings, SystemReport } from "../lib/api";
+import { api, DeviceCode, errText, SystemReport } from "../lib/api";
 import { useApp } from "../store/app";
 import { Icon } from "./Icon";
+import { RamControl } from "./RamControl";
 import { StorageCard } from "./Storage";
 import { useUpdate } from "./UpdateBanner";
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return <button className={"toggle" + (on ? " on" : "")} onClick={() => onChange(!on)} aria-pressed={on} />;
 }
-
-const THEMES: { id: Settings["theme"]; label: string; sub: string; bg: string; card: string }[] = [
-  { id: "sm-night", label: "Obsidian OLED", sub: "Deep slate glass", bg: "#0a1120", card: "#18243b" },
-  { id: "sm-obsidian", label: "Stealth Carbon", sub: "True OLED black", bg: "#020304", card: "#15171c" },
-  { id: "sm-dusk", label: "Neon Dusk", sub: "Midnight violet", bg: "#120924", card: "#29164d" },
-  { id: "sm-day", label: "Frosted Day", sub: "Crisp light glass", bg: "#dde5ef", card: "#ffffff" },
-];
-const ACCENTS = ["#ff7a45", "#4ade80", "#38bdf8", "#a78bfa", "#f472b6", "#fbbf24"];
 
 export function SettingsPage() {
   const settings = useApp((s) => s.settings);
@@ -28,8 +21,6 @@ export function SettingsPage() {
   const upd = useUpdate();
   const [username, setUsername] = useState("");
   const [newGroup, setNewGroup] = useState("");
-  const [cfKeyDraft, setCfKeyDraft] = useState(settings.curseforgeApiKey || "");
-  const [showCfKey, setShowCfKey] = useState(false);
   const [device, setDevice] = useState<DeviceCode | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
   const [systemReport, setSystemReport] = useState<SystemReport | null>(null);
@@ -180,39 +171,12 @@ export function SettingsPage() {
 
       <div className="card">
         <h3>Appearance</h3>
-        <div className="themes">
-          {THEMES.map((t) => (
-            <button
-              key={t.id}
-              className={"themecard" + (settings.theme === t.id ? " on" : "")}
-              onClick={() => save({ theme: t.id })}
-            >
-              <i style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.card} 50%)` }} />
-              <strong>{t.label}</strong>
-              <small>{t.sub}</small>
-            </button>
-          ))}
-        </div>
-        <div className="field" style={{ marginTop: 12 }}>
-          <label>Accent color</label>
-          <div className="row">
-            <input type="color" value={settings.accent} onChange={(e) => save({ accent: e.target.value })} />
-            {ACCENTS.map((c) => (
-              <button
-                key={c}
-                aria-label={"Accent " + c}
-                onClick={() => save({ accent: c })}
-                style={{
-                  width: 18,
-                  height: 18,
-                  borderRadius: "50%",
-                  background: c,
-                  border: settings.accent === c ? "2px solid var(--text)" : "1px solid var(--border)",
-                  cursor: "pointer",
-                }}
-              />
-            ))}
+        <div className="glass-badge-box">
+          <div>
+            <strong>Obsidian Crystal Glass</strong>
+            <div className="muted small">Unified frosted dark-glass client interface</div>
           </div>
+          <span className="badge acc">Active</span>
         </div>
         <div className="field">
           <label>Grid density</label>
@@ -232,43 +196,27 @@ export function SettingsPage() {
           <label>Lite mode</label>
           <div className="row">
             <Toggle on={settings.liteMode} onChange={(v) => save({ liteMode: v })} />
-            <span style={{ color: "var(--muted)" }}>Turns off blur and animations for weaker PCs</span>
+            <span style={{ color: "var(--muted)" }}>Turns off glass blur &amp; animations for low-end GPUs</span>
           </div>
         </div>
       </div>
 
       <div className="card">
         <h3>Defaults for new instances</h3>
-        <div className="field">
-          <label>Minimum RAM</label>
-          <div className="row">
-            <input
-              type="range"
-              min={256}
-              max={16384}
-              step={256}
-              value={settings.defaultMinRamMb}
-              onChange={(e) => save({ defaultMinRamMb: Number(e.target.value) })}
-              style={{ flex: 1 }}
-            />
-            <span style={{ width: 60, textAlign: "right" }}>{settings.defaultMinRamMb} MB</span>
-          </div>
-        </div>
-        <div className="field">
-          <label>Maximum RAM</label>
-          <div className="row">
-            <input
-              type="range"
-              min={512}
-              max={32768}
-              step={256}
-              value={settings.defaultMaxRamMb}
-              onChange={(e) => save({ defaultMaxRamMb: Number(e.target.value) })}
-              style={{ flex: 1 }}
-            />
-            <span style={{ width: 60, textAlign: "right" }}>{settings.defaultMaxRamMb} MB</span>
-          </div>
-        </div>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Any value in GB (including decimals like 2.1, 2.5, 10, 12, 100) with zero forced cap.
+        </p>
+        <RamControl
+          label="Minimum RAM"
+          valueMb={settings.defaultMinRamMb}
+          onChangeMb={(v) => save({ defaultMinRamMb: v })}
+        />
+        <RamControl
+          label="Maximum RAM"
+          valueMb={settings.defaultMaxRamMb}
+          onChangeMb={(v) => save({ defaultMaxRamMb: v })}
+          showPresets
+        />
       </div>
 
       <div className="card">
@@ -326,39 +274,6 @@ export function SettingsPage() {
               Download update
             </button>
           )}
-        </div>
-      </div>
-
-      <div className="card">
-        <h3>CurseForge</h3>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Optional API key for browsing CurseForge mods, modpacks, and importing CurseForge .zip packs (free at
-          console.curseforge.com). Also checks CURSEFORGE_API_KEY in environment.
-        </p>
-        <div className="field">
-          <label>CurseForge API Key</label>
-          <div className="row">
-            <input
-              type={showCfKey ? "text" : "password"}
-              placeholder="Paste $2a$... key from CurseForge Console"
-              value={cfKeyDraft}
-              onChange={(e) => setCfKeyDraft(e.target.value)}
-              style={{ flex: 1 }}
-            />
-            <button className="btn" type="button" onClick={() => setShowCfKey((v) => !v)}>
-              {showCfKey ? "Hide" : "Show"}
-            </button>
-            <button
-              className="btn primary"
-              type="button"
-              onClick={async () => {
-                await save({ curseforgeApiKey: cfKeyDraft.trim() });
-                toast(cfKeyDraft.trim() ? "CurseForge API key saved" : "CurseForge API key cleared");
-              }}
-            >
-              Save
-            </button>
-          </div>
         </div>
       </div>
 

@@ -225,6 +225,7 @@ export function ModpackBrowser({ group }: { group: string }) {
             className={"pill" + (source === "modrinth" ? " on" : "")}
             onClick={() => {
               setSource("modrinth");
+              setError(null);
               setHits([]);
             }}
           >
@@ -234,6 +235,7 @@ export function ModpackBrowser({ group }: { group: string }) {
             className={"pill" + (source === "curseforge" ? " on" : "")}
             onClick={() => {
               setSource("curseforge");
+              setError(null);
               setHits([]);
             }}
           >
@@ -292,17 +294,6 @@ export function ModpackBrowser({ group }: { group: string }) {
             <h3>Could not reach {source === "curseforge" ? "CurseForge" : "Modrinth"}</h3>
             {error}
             <div className="row" style={{ marginTop: 8, justifyContent: "center" }}>
-              {source === "curseforge" && error.toLowerCase().includes("api key") && (
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    closeModal();
-                    useApp.getState().setPage("settings");
-                  }}
-                >
-                  Open Settings
-                </button>
-              )}
               <button className="btn" onClick={() => run(0)}>
                 <Icon name="refresh" /> Try again
               </button>

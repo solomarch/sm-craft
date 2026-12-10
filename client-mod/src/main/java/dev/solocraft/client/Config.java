@@ -24,7 +24,6 @@ public final class Config {
     public boolean glassHud = true;
     public boolean hudAccentBar = true;
     public boolean snapToGrid = true;
-    public boolean fpsSparkline = true;
     public boolean cpsPeak = true;
     public boolean smoothKeystrokes = true;
     public boolean dynamicColors = true;
@@ -39,6 +38,7 @@ public final class Config {
     public boolean perspectiveFront = false;
     public int fullbrightLevel = 16; // 4, 8, 12, 16
     public int accent = 0;
+    public int menuTheme = 0;        // 0=Arctic, 1=Lunar, 2=Laby, 3=Obsidian, 4=Emerald
     public int zoomLevel = 4;        // 2..10
     public int crossStyle = 0;
     public int crossColor = 0;
@@ -54,11 +54,6 @@ public final class Config {
     public int bossbarOffsetY = 0;         // -8..48
     public boolean sneakFlyUnlock = true;
     public float hurtCamIntensity = 0.0f;  // 0.0..1.0
-    public float fpsEntityDist = 0.65f;    // 0.50..1.00
-    public boolean fpsMinimalParticles = true;
-    public boolean fpsNoClouds = true;
-    public boolean fpsNoShadows = true;
-    public int unfocusedFpsTarget = 30;    // 15, 30, 60
     public float fireOffset = 0.30f;   // 0.08..0.52
     public float fireScale = 0.85f;    // 0.55..1.00
     public boolean hideFireWithRes = true;
@@ -68,10 +63,25 @@ public final class Config {
     public int[] waypoint;
 
     public static final int[] ACCENTS = {
-        0xFFFF7A45, 0xFF34D399, 0xFF38BDF8, 0xFFA78BFA, 0xFFFB7185, 0xFFFBBF24
+        0xFF4ADE80, 0xFF38BDF8, 0xFFFB7185, 0xFFFBBF24, 0xFFA78BFA, 0xFF22D3EE, 0xFFFF7A45
     };
     public static final String[] ACCENT_NAMES = {
-        "Sunset", "Emerald", "Sky", "Violet", "Rose", "Amber"
+        "Emerald", "Diamond", "Redstone", "Gold", "Ender", "Prismarine", "Torch"
+    };
+    public static final String[] MENU_THEME_NAMES = {
+        "Retro Stone", "Diamond Cave", "Nether Brick", "Obsidian", "End Stone"
+    };
+    public static final int[] MENU_BG = {
+        0xD4141416, 0xD40B1320, 0xD41A0B0E, 0xD809090B, 0xD4120E1C
+    };
+    public static final int[] MENU_SIDEBAR = {
+        0xDC1B1B1F, 0xDC101B2E, 0xDC241014, 0xDC111115, 0xDC191326
+    };
+    public static final int[] MENU_CARD = {
+        0xCC232329, 0xCC162338, 0xCC2C141A, 0xCC17171D, 0xCC221A33
+    };
+    public static final int[] MENU_CARD_HOVER = {
+        0xE62E2E36, 0xE61E304C, 0xE63B1B23, 0xE622222B, 0xE62E2444
     };
     public static final String[] TIME_MODES = {"Real", "Day", "Dawn", "Sunset", "Midnight", "Cycle"};
     public static final long[] TIME_TICKS = {-1L, 6000L, 23200L, 12600L, 18000L, -2L};
@@ -116,7 +126,6 @@ public final class Config {
                         c.configVersion = 2;
                     }
                     if (c.configVersion < 3) {
-                        c.fpsSparkline = true;
                         c.cpsPeak = true;
                         c.smoothKeystrokes = true;
                         c.dynamicColors = true;
@@ -161,19 +170,10 @@ public final class Config {
                         c.configVersion = 11;
                     }
                     if (c.configVersion < 12) {
-                        c.fpsEntityDist = 0.65f;
-                        c.fpsMinimalParticles = true;
-                        c.fpsNoClouds = true;
-                        c.fpsNoShadows = true;
-                        c.unfocusedFpsTarget = 30;
-                        // Compress legacy 8 performance items cleanly into 4
-                        if (Boolean.TRUE.equals(c.enabled.get("lagspike")) || Boolean.TRUE.equals(c.enabled.get("optimizationmods"))) {
-                            c.enabled.put("framediagnostics", Boolean.TRUE);
-                        }
-                        if (Boolean.TRUE.equals(c.enabled.get("particlelimiter"))) {
-                            c.enabled.put("fpsboost", Boolean.TRUE);
-                        }
-                        for (String old : new String[]{"lagspike", "optimizationmods", "particlelimiter", "maxfpsprofile"}) {
+                        for (String old : new String[]{
+                                "fps", "fpsboost", "unfocusedfps", "framediagnostics", "memcleaner",
+                                "lagspike", "optimizationmods", "particlelimiter", "maxfpsprofile"
+                        }) {
                             c.enabled.remove(old);
                             c.positions.remove(old);
                             c.favourites.remove(old);
@@ -190,11 +190,8 @@ public final class Config {
                     c.bossbarScale = Math.max(0.55f, Math.min(1.15f, c.bossbarScale == 0f ? 0.85f : c.bossbarScale));
                     c.bossbarOffsetY = Math.max(-8, Math.min(48, c.bossbarOffsetY));
                     c.hurtCamIntensity = Math.max(0.0f, Math.min(1.0f, c.hurtCamIntensity));
-                    c.fpsEntityDist = Math.max(0.50f, Math.min(1.00f, c.fpsEntityDist == 0f ? 0.65f : c.fpsEntityDist));
-                    if (c.unfocusedFpsTarget != 15 && c.unfocusedFpsTarget != 30 && c.unfocusedFpsTarget != 60) {
-                        c.unfocusedFpsTarget = 30;
-                    }
                     if (c.accent < 0 || c.accent >= ACCENTS.length) c.accent = 0;
+                    if (c.menuTheme < 0 || c.menuTheme >= MENU_THEME_NAMES.length) c.menuTheme = 0;
                     instance = c;
                 }
             }

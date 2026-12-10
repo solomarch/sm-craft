@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgG" cx="38%" cy="22%" r="84%">
+      <stop offset="0%" stop-color="#172c54"/>
+      <stop offset="55%" stop-color="#0a1226"/>
+      <stop offset="100%" stop-color="#050811"/>
+    </radialGradient>
+    <linearGradient id="rimG" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.82"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.68"/>
+    </linearGradient>
+    <linearGradient id="wingL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0f7ff"/>
+      <stop offset="42%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#a5f3fc"/>
+      <stop offset="48%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="gemG" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#67e8f9"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <filter id="aura" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="16" result="b"/>
+      <feComposite in="SourceGraphic" in2="b" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Deep midnight badge -->
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bgG)"/>
+  <rect x="19" y="19" width="474" height="474" rx="113" fill="none" stroke="url(#rimG)" stroke-width="5"/>
+
+  <!-- Subtle halo ring -->
+  <circle cx="256" cy="256" r="154" fill="none" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="3"/>
+  <circle cx="256" cy="248" r="118" fill="#22d3ee" opacity="0.13"/>
+
+  <!-- Left kinetic wing / shield blade -->
+  <polygon points="242,88 102,194 128,332 242,418 202,326 172,222" fill="url(#wingL)" filter="url(#aura)"/>
+  <!-- Right kinetic wing / shield blade -->
+  <polygon points="270,88 410,194 384,332 270,418 310,326 340,222" fill="url(#wingR)"/>
+
+  <!-- Top crown chevron -->
+  <polygon points="256,74 316,136 256,174 196,136" fill="#e0f7ff" fill-opacity="0.92"/>
+
+  <!-- Floating center crystal diamond -->
+  <polygon points="256,190 318,258 256,348 194,258" fill="url(#gemG)" filter="url(#aura)"/>
+  <polygon points="256,216 292,258 256,314 220,258" fill="#071226"/>
+  <polygon points="256,232 276,258 256,290 236,258" fill="#67e8f9"/>
+</svg>

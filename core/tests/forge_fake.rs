@@ -29,7 +29,7 @@ public class FakeInstaller { public static void main(String[] a) throws Exceptio
 }}"#;
 
 fn have(tool: &str) -> bool {
-    Command::new(tool).arg("-version").output().is_ok()
+    Command::new(tool).arg("-version").output().is_ok_and(|o| o.status.success())
 }
 
 #[tokio::test]

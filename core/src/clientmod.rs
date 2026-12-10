@@ -162,7 +162,7 @@ pub async fn sync_latest(paths: &Paths, mc: &str, force: bool) -> Result<bool> {
         }
     }
     if let Ok(mut cache) = remote_sync_cache().lock() {
-        cache.insert(key, Instant::now());
+        cache.insert(key.clone(), Instant::now());
     }
 
     let assets = crate::update::latest_assets().await?;
@@ -194,8 +194,35 @@ pub async fn sync_latest(paths: &Paths, mc: &str, force: bool) -> Result<bool> {
         return Err(anyhow!("downloaded client jar was not a valid zip archive"));
     }
     tokio::fs::write(&part, &bytes).await?;
+    #[cfg(windows)]
+    if dest.exists() {
+        let _ = tokio::fs::remove_file(&dest).await;
+    }
     tokio::fs::rename(&part, &dest).await?;
+    prune_old_jars_for_tag(&client_dir, &key);
     Ok(true)
+}
+
+/// Keeps only the highest-version jar for `tag` in `dir`, pruning superseded downloads.
+pub fn prune_old_jars_for_tag(dir: &Path, tag: &str) {
+    let prefix = format!("solocraft-client-{tag}-");
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut matches: Vec<(Vec<u64>, std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".jar") || name.contains("sources") || name.contains("-dev") || !name.starts_with(&prefix) {
+            continue;
+        }
+        let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        matches.push((jar_version(&name, tag), mtime, e.path()));
+    }
+    if matches.len() <= 1 {
+        return;
+    }
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    for (_, _, old_path) in matches.into_iter().skip(1) {
+        let _ = std::fs::remove_file(old_path);
+    }
 }
 
 fn target(paths: &Paths, id: &str) -> PathBuf {
@@ -271,6 +298,68 @@ pub fn remove(paths: &Paths, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn remove_client_jars_in(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if (n.starts_with("solocraft-client") || n == FILE)
+            && (n.ends_with(".jar") || n.ends_with(".jar.part") || n.ends_with(".jar.disabled"))
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Removes all cached SM Craft Client jars and every copy installed in instance `mods/` folders.
+pub fn remove_all_client_files(paths: &Paths) {
+    remove_client_jars_in(&paths.root.join("client"));
+    let default_client = crate::storage::default_root().join("client");
+    if default_client != paths.root.join("client") {
+        remove_client_jars_in(&default_client);
+    }
+    for base in [paths.root.join("instances"), crate::storage::default_root().join("instances")] {
+        let Ok(rd) = std::fs::read_dir(base) else { continue };
+        for inst in rd.flatten() {
+            let mods = inst.path().join(".minecraft").join("mods");
+            if mods.is_dir() {
+                remove_client_jars_in(&mods);
+            }
+        }
+    }
+}
+
+/// Refreshes SM Craft Client in every instance that already has it installed, using cached jars in `<data>/client/`.
+pub fn sync_all_installed(paths: &Paths, store: &crate::store::Store) -> usize {
+    let mut updated = 0;
+    for inst in store.list_instances() {
+        if is_installed(paths, &inst.id) && refresh(paths, &inst) {
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// Checks GitHub's latest release for SM Craft Client jars matching any installed instances (plus 1.21.x),
+/// caches updates into `<data>/client/`, prunes old jars, and refreshes already-installed instance jars.
+pub async fn check_and_sync_installed(paths: &Paths, store: &crate::store::Store) -> usize {
+    if std::env::var_os("SOLOCRAFT_CLIENT_JAR").is_some() {
+        return sync_all_installed(paths, store);
+    }
+    let mut mcs: Vec<String> = store
+        .list_instances()
+        .into_iter()
+        .filter(|i| supports(&i.mc_version) && (is_installed(paths, &i.id) || target(paths, &i.id).with_extension("jar.disabled").exists()))
+        .map(|i| i.mc_version)
+        .collect();
+    if mcs.is_empty() {
+        mcs.push("1.21.4".to_string());
+    }
+    for mc in mcs {
+        let _ = sync_latest(paths, &mc, false).await;
+    }
+    sync_all_installed(paths, store)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +379,10 @@ mod tests {
         std::fs::write(d.join("solocraft-client-1.21.x-1.1.0.jar"), "x").unwrap();
         assert!(pick_jar(&d, "1.21.11").unwrap().ends_with("solocraft-client-1.21.x-1.2.0.jar"));
         assert!(jar_version("solocraft-client-1.21.x-1.10.0.jar", "1.21.x") > jar_version("solocraft-client-1.21.x-1.9.0.jar", "1.21.x"));
+        prune_old_jars_for_tag(&d, "1.21.x");
+        assert!(d.join("solocraft-client-1.21.x-1.2.0.jar").exists());
+        assert!(!d.join("solocraft-client-1.21.x-1.1.0.jar").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -328,6 +421,27 @@ mod tests {
         assert_eq!(v20, vec![1, 5, 1]);
         assert_eq!(a20.name, "solocraft-client-1.20.1-1.5.1.jar");
         assert!(match_asset(&assets, "1.20.6").is_none());
+    }
+
+    #[test]
+    fn removes_all_cached_and_instance_client_jars() {
+        let root = std::env::temp_dir().join(format!("sc-cm-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(root.clone());
+        let client = root.join("client");
+        let mods = root.join("instances").join("demo").join(".minecraft").join("mods");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(client.join("solocraft-client-1.21.x-1.5.1.jar"), "x").unwrap();
+        std::fs::write(client.join("solocraft-client-1.21.x-1.5.1.jar.part"), "x").unwrap();
+        std::fs::write(mods.join("solocraft-client.jar"), "x").unwrap();
+        std::fs::write(mods.join("sodium-fabric.jar"), "keep").unwrap();
+        remove_all_client_files(&paths);
+        assert!(!client.join("solocraft-client-1.21.x-1.5.1.jar").exists());
+        assert!(!client.join("solocraft-client-1.21.x-1.5.1.jar.part").exists());
+        assert!(!mods.join("solocraft-client.jar").exists());
+        assert!(mods.join("sodium-fabric.jar").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
