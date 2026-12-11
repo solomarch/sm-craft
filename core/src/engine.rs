@@ -132,7 +132,13 @@ impl Engine {
         let res = self.run_pipeline(id, sink.clone(), rx).await;
         self.running.lock().unwrap().remove(id);
         if let Err(e) = res {
-            emit_state(&*sink, id, "error", &format!("{e:#}"));
+            let msg = format!("{e:#}");
+            sink.log(LogLine {
+                instance_id: id.to_string(),
+                level: "error".into(),
+                text: format!("[SM Craft] Launch failed: {msg}"),
+            });
+            emit_state(&*sink, id, "error", &msg);
         }
     }
 
@@ -157,7 +163,7 @@ impl Engine {
                 inst.loader_version.clone()
             };
             let pid = loaders::profile_id(&loader, &lv, &inst.mc_version);
-            if !paths.version_json(&pid).exists() {
+            if !crate::forge::has_all_libs(&paths, &pid) {
                 emit_state(&*sink, id, "preparing", "Setting up the mod loader");
                 let vanilla = crate::versions::load_version(&paths, &inst.mc_version).await?;
                 let j = java::resolve_java(&paths, &inst, java::required_major(&vanilla), sink.clone(), id).await?;
@@ -165,7 +171,13 @@ impl Engine {
             }
         }
         if crate::clientmod::is_installed(&paths, id) {
-            if let Ok(true) = crate::clientmod::sync_latest(&paths, &inst.mc_version, false).await {
+            emit_state(&*sink, id, "preparing", "Checking SM Craft Client");
+            if let Ok(Ok(true)) = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                crate::clientmod::sync_latest(&paths, &inst.mc_version, false),
+            )
+            .await
+            {
                 log_info(&*sink, id, "[SM Craft] Downloaded latest SM Craft Client build".to_string());
             }
             if crate::clientmod::refresh(&paths, &inst) {

@@ -38,6 +38,14 @@ impl EventSink for TeeSink {
         self.inner.log(l)
     }
     fn state(&self, s: GameState) {
+        if matches!(s.state.as_str(), "error" | "crashed") && !s.detail.trim().is_empty() {
+            if let Ok(mut g) = self.file.lock() {
+                if let Some(f) = g.as_mut() {
+                    let _ = writeln!(f, "[ERROR] [SM Craft] {}", s.detail);
+                    let _ = f.flush();
+                }
+            }
+        }
         self.inner.state(s)
     }
 }

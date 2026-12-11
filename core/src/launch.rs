@@ -146,6 +146,7 @@ pub fn build(
         env.push(("__GLX_VENDOR_LIBRARY_NAME".into(), "nvidia".into()));
         env.push(("__VK_LAYER_NV_optimus".into(), "NVIDIA_only".into()));
         env.push(("__GL_SYNC_TO_VBLANK".into(), "0".into()));
+        env.push(("__GL_THREADED_OPTIMIZATIONS".into(), "0".into()));
     }
     Launch { args, env }
 }

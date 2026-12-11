@@ -992,6 +992,16 @@ textarea:focus {
 }
 .stage-pill.live i {
   background: #04200e;
+  animation: beaconPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes beaconPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
 }
 
 .stage-chip {
@@ -2991,6 +3001,48 @@ textarea:focus {
 .statusbar .bar {
   width: 160px;
   margin: 0;
+}
+.statusbar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dim);
+}
+.statusbar-dot.ok {
+  background: var(--ok);
+}
+.statusbar-dot.busy {
+  background: var(--accent);
+}
+.statusbar-dot.err {
+  background: var(--danger);
+}
+.statusbar-err {
+  color: var(--danger);
+  max-width: 52ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-action {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.status-action:hover {
+  border-color: var(--border-hi);
+  background: var(--panel3);
+}
+.status-action:active {
+  transform: scale(0.96);
 }
 
 .toasts {

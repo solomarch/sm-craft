@@ -12,8 +12,8 @@ use tokio::io::AsyncWriteExt;
 static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .user_agent("SM-Craft-Launcher/1.0")
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .read_timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .read_timeout(std::time::Duration::from_secs(25))
         .build()
         .expect("http client")
 });
@@ -44,19 +44,19 @@ impl DlTask {
         }
     }
     pub fn with_sha1(mut self, s: Option<String>) -> Self {
-        self.sha1 = s;
+        self.sha1 = s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         self
     }
     pub fn with_sha256(mut self, s: Option<String>) -> Self {
-        self.sha256 = s;
+        self.sha256 = s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         self
     }
     pub fn with_sha512(mut self, s: Option<String>) -> Self {
-        self.sha512 = s;
+        self.sha512 = s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         self
     }
     pub fn with_size(mut self, s: Option<u64>) -> Self {
-        self.size = s;
+        self.size = s.filter(|&sz| sz > 0);
         self
     }
 }

@@ -328,7 +328,7 @@ fn sodium_patch(tier: Tier, hw: &Hardware) -> serde_json::Value {
             "use_entity_culling": true,
             "use_fog_occlusion": true,
             "use_block_face_culling": true,
-            "use_no_error_g_l_context": true
+            "use_no_error_g_l_context": false
         },
         "advanced": {
             "cpu_render_ahead_limit": ahead

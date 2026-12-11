@@ -95,7 +95,7 @@ export default function App() {
         <header className="gnav-mini">
           <div className="gnav-mini-left">
             <span className="gnav-brand-name">SM CRAFT</span>
-            <span className="gnav-ver-pill">CLIENT 1.6.1</span>
+            <span className="gnav-ver-pill">CLIENT 1.6.2</span>
           </div>
           <div className="gnav-sp" />
           <button className="gnav-cmd" onClick={() => setCmdOpen(true)} title="Quick Commander (Ctrl+K)">

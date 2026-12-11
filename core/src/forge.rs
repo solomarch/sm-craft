@@ -283,6 +283,51 @@ pub async fn run_installer(
     Ok(())
 }
 
+/// Ordered candidate `<full>` coordinates for Forge/NeoForge downloads.
+/// Uses `maven-metadata.xml` when available, then falls back to direct
+/// coordinates because Forge Maven omits some released builds (e.g. `40.3.11`).
+fn candidate_coords(loader: &str, mc: &str, lv: &str, meta_match: Option<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(m) = meta_match {
+        out.push(m);
+    }
+    if loader == "neoforge" {
+        let direct = lv.to_string();
+        if !out.contains(&direct) {
+            out.push(direct);
+        }
+    } else {
+        let std_coord = format!("{mc}-{lv}");
+        if !out.contains(&std_coord) {
+            out.push(std_coord);
+        }
+        let legacy_coord = format!("{mc}-{lv}-{mc}");
+        if (mc.starts_with("1.7.") || mc.starts_with("1.8.")) && !out.contains(&legacy_coord) {
+            out.push(legacy_coord);
+        }
+    }
+    out
+}
+
+/// Returns true when the Forge/NeoForge version JSON exists and all local
+/// installer-generated library jars (`url == ""`) referenced by it are present.
+pub fn has_all_libs(paths: &Paths, id: &str) -> bool {
+    let json = paths.version_json(id);
+    let Ok(bytes) = std::fs::read(&json) else { return false };
+    let Ok(v) = serde_json::from_slice::<crate::mcjson::McVersion>(&bytes) else { return false };
+    for lib in &v.libraries {
+        if let Some(a) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
+            if a.url.is_empty() {
+                let rel = a.path.clone().unwrap_or_else(|| crate::install::maven_path(&lib.name, None));
+                if !paths.libraries().join(rel).is_file() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Makes sure the Forge/NeoForge profile for this instance exists locally,
 /// installing it when needed. `java` must be able to run the installer.
 pub async fn ensure_installed(
@@ -295,9 +340,10 @@ pub async fn ensure_installed(
     task: &str,
 ) -> Result<()> {
     let id = installed_id(loader, mc, lv);
-    if paths.version_json(&id).exists() {
+    if has_all_libs(paths, &id) {
         return Ok(());
     }
+    let _ = tokio::fs::remove_file(paths.version_json(&id)).await;
     let label = if loader == "neoforge" { "NeoForge" } else { "Forge" };
 
     // vanilla json + jar, so the installer can patch it
@@ -309,26 +355,39 @@ pub async fn ensure_installed(
             .context("Minecraft client jar")?;
     }
 
-    let all = fetch_all(loader).await?;
-    let full = versions_for(loader, mc, &all)
-        .into_iter()
-        .find(|(v, _)| v == lv)
-        .map(|(_, f)| f)
-        .ok_or_else(|| anyhow!("{label} {lv} is not available for Minecraft {mc}"))?;
-    let url = installer_url(loader, &full)?;
+    let meta_match = match fetch_all(loader).await {
+        Ok(all) => versions_for(loader, mc, &all)
+            .into_iter()
+            .find(|(v, _)| v == lv)
+            .map(|(_, f)| f),
+        Err(_) => None,
+    };
+    let coords = candidate_coords(loader, mc, lv, meta_match);
     let dir = paths.root.join("downloads");
     tokio::fs::create_dir_all(&dir).await?;
-    let jar = dir.join(format!("{loader}-{full}-installer.jar"));
-    emit_progress(sink, task, &format!("Downloading the {label} installer"), 0, 0);
-    // maven publishes a .sha1 next to every file; use it when present
-    let sha1 = match client().get(format!("{url}.sha1")).send().await {
-        Ok(r) if r.status().is_success() => r.text().await.ok().map(|t| t.trim().to_lowercase()),
-        _ => None,
+    let mut downloaded: Option<PathBuf> = None;
+    let mut last_err = anyhow!("{label} {lv} is not available for Minecraft {mc}");
+    for full in coords {
+        let url = installer_url(loader, &full)?;
+        let jar = dir.join(format!("{loader}-{full}-installer.jar"));
+        emit_progress(sink, task, &format!("Downloading the {label} installer"), 0, 0);
+        // maven publishes a .sha1 next to every file; use it when present
+        let sha1 = match client().get(format!("{url}.sha1")).send().await {
+            Ok(r) if r.status().is_success() => r.text().await.ok().map(|t| t.trim().to_lowercase()),
+            _ => None,
+        }
+        .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        match download_file(&DlTask::new(url, jar.clone()).with_sha1(sha1)).await {
+            Ok(()) => {
+                downloaded = Some(jar);
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
     }
-    .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()));
-    download_file(&DlTask::new(url, jar.clone()).with_sha1(sha1))
-        .await
-        .with_context(|| format!("downloading the {label} installer"))?;
+    let jar = downloaded.ok_or(last_err).with_context(|| format!("downloading the {label} installer"))?;
 
     let res = run_installer(paths, &id, mc, &jar, java, sink, task, label).await;
     let _ = tokio::fs::remove_file(&jar).await;
@@ -379,5 +438,16 @@ mod tests {
         );
         assert_eq!(installed_id("forge", "1.20.1", "47.2.0"), "forge-1.20.1-47.2.0");
         assert_eq!(installed_id("neoforge", "1.21.4", "21.4.100"), "neoforge-21.4.100");
+        assert_eq!(
+            candidate_coords("forge", "1.18.2", "40.3.11", None),
+            vec!["1.18.2-40.3.11".to_string()]
+        );
+        assert_eq!(
+            candidate_coords("forge", "1.7.10", "10.13.4.1614", None),
+            vec![
+                "1.7.10-10.13.4.1614".to_string(),
+                "1.7.10-10.13.4.1614-1.7.10".to_string()
+            ]
+        );
     }
 }

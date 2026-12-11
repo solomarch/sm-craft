@@ -190,6 +190,11 @@ export const useApp = create<AppState>((set, get) => ({
           }
           return next as AppState;
         });
+        if (g.state === "running" || !ACTIVE_STATES.includes(g.state)) {
+          if (get().accounts.accounts.length === 0) {
+            void api.listAccounts().then((accounts) => set({ accounts })).catch(() => undefined);
+          }
+        }
         if (g.state === "error") get().toast(g.detail, "error");
         if (g.state === "crashed") get().toast(g.detail, "error");
         if (!ACTIVE_STATES.includes(g.state)) void get().refreshInstances();
@@ -328,11 +333,6 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   launch: async (id) => {
-    if (get().accounts.accounts.length === 0) {
-      get().toast("Add an account in Settings before launching", "error");
-      set({ page: "settings" });
-      return;
-    }
     set({ selectedId: id, consoleOpen: true });
     try {
       await api.launchInstance(id);

@@ -302,14 +302,18 @@ pub async fn detect_installs(paths: &Paths) -> Vec<JavaInstall> {
     list
 }
 
-/// Exact major match first. Newer Javas are accepted for 16+ requirements
-/// only when the exact one is absent. Java 8 games never accept newer Java.
+/// Exact major match first. Java 16 requirements accept Java 17, and Java 18+
+/// requirements accept newer LTS builds when the exact one is absent.
+/// Java 8 and Java 17 never jump to Java 21+, because Forge/modded 1.17-1.20.4 packs break on it.
 pub fn choose(installs: &[JavaInstall], required: u32) -> Option<JavaInstall> {
     let is64 = |j: &&JavaInstall| j.arch.contains("64");
     if let Some(j) = installs.iter().filter(is64).find(|j| j.major == required) {
         return Some(j.clone());
     }
-    if required >= 16 {
+    if required == 16 {
+        return installs.iter().filter(is64).find(|j| j.major == 17).cloned();
+    }
+    if required >= 18 {
         return installs
             .iter()
             .filter(is64)
@@ -358,6 +362,11 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
         }
         let mut w = std::fs::File::create(&out)?;
         std::io::copy(&mut entry, &mut w)?;
+        #[cfg(unix)]
+        if out.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("bin") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
+        }
     }
     Ok(())
 }
@@ -503,8 +512,12 @@ mod tests {
         assert_eq!(choose(&list, 17).unwrap().major, 17);
         assert_eq!(choose(&list, 8).unwrap().major, 8);
         let only21 = vec![j(21, "amd64")];
-        assert_eq!(choose(&only21, 17).unwrap().major, 21);
+        assert!(choose(&only21, 17).is_none());
         assert!(choose(&only21, 8).is_none());
+        let only17 = vec![j(17, "amd64")];
+        assert_eq!(choose(&only17, 16).unwrap().major, 17);
+        let only25 = vec![j(25, "amd64")];
+        assert_eq!(choose(&only25, 21).unwrap().major, 25);
         let only32 = vec![j(17, "x86")];
         assert!(choose(&only32, 17).is_none());
     }
