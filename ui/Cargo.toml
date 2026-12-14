@@ -1,0 +1,15 @@
+[package]
+name = "smcraft-ui"
+version = "1.7.0"
+authors = ["SoLoMarch"]
+edition = "2021"
+description = "SM Craft pure-Rust UI (Iced) on top of solocraft-core"
+
+[dependencies]
+solocraft-core = { path = "../core" }
+iced = { version = "0.14", features = ["tokio", "image", "svg", "advanced"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+open = "5"
+dirs = "5"
+rfd = "0.17"
+tokio = { version = "1", features = ["rt-multi-thread"] }

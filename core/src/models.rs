@@ -67,6 +67,8 @@ pub struct Settings {
     pub ms_client_id: String,
     /// Optional CurseForge Core API key (from console.curseforge.com)
     pub curseforge_api_key: String,
+    /// Download launcher updates in the background as soon as they are found
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -88,6 +90,7 @@ impl Default for Settings {
             close_on_launch: false,
             ms_client_id: String::new(),
             curseforge_api_key: String::new(),
+            auto_update: true,
         }
     }
 }
