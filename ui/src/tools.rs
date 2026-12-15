@@ -1,5 +1,5 @@
 //! Tools page: maps and worlds, log files, FPS Booster and the SM Client in-game mod, per instance.
-use crate::ops::{self, items, Item, Res};
+use crate::ops::{self, items, Item, Res, TIERS};
 use crate::theme;
 use crate::Run;
 use iced::widget::{button, column, container, pick_list, progress_bar, row, scrollable, text, text_input, Space};
@@ -12,13 +12,6 @@ use solocraft_core::models::Instance;
 use solocraft_core::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-const TIERS: [(&str, &str, &str); 4] = [
-    ("potato", "Potato", "Weak or old PC: short distances, minimal particles, lowest memory use."),
-    ("balanced", "Balanced", "Mid-range PC: smooth with good looks."),
-    ("performance", "Performance+", "Strong PC: high FPS with crisp quality and longer view distance."),
-    ("maxfps", "Max FPS", "Competitive unlocked FPS: VSync off, AO and shadows off, minimal particles."),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {

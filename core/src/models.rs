@@ -69,6 +69,10 @@ pub struct Settings {
     pub curseforge_api_key: String,
     /// Download launcher updates in the background as soon as they are found
     pub auto_update: bool,
+    /// Percentage of host CPU cores allocated to Minecraft (10..=100, works on all versions/loaders)
+    pub cpu_cores_pct: u8,
+    /// Request elevated OS process/I/O priority when launching Minecraft
+    pub game_high_priority: bool,
 }
 
 impl Default for Settings {
@@ -91,6 +95,8 @@ impl Default for Settings {
             ms_client_id: String::new(),
             curseforge_api_key: String::new(),
             auto_update: true,
+            cpu_cores_pct: 100,
+            game_high_priority: false,
         }
     }
 }

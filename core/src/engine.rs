@@ -220,7 +220,18 @@ impl Engine {
             account.username = session.username;
             mc_token = Some(tok);
         }
-        let built = launch::build(&paths, &inst, &version, &plan, &account, mc_token.as_deref(), &natives_dir, &game_dir);
+        let settings = self.store.load_settings();
+        let built = launch::build_with_cpu(
+            &paths,
+            &inst,
+            &version,
+            &plan,
+            &account,
+            mc_token.as_deref(),
+            &natives_dir,
+            &game_dir,
+            settings.cpu_cores_pct,
+        );
         if inst.use_nvidia_gpu {
             launch::set_gpu_preference(&java.path);
         }
@@ -246,6 +257,9 @@ impl Engine {
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("Could not start Java at {}: {e}", java.path))?;
+        if let Some(pid) = child.id() {
+            apply_process_cpu_tuning(pid, settings.cpu_cores_pct, settings.game_high_priority, &*sink, id);
+        }
 
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let h_out = child.stdout.take().map(|s| {
@@ -318,4 +332,66 @@ fn kill_tree(pid: Option<u32>) {
     {
         let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
     }
+}
+
+/// Applies OS-level CPU core affinity and process scheduling priority to the spawned Minecraft JVM.
+/// Works on all Minecraft versions, mod loaders, and modpacks without modifying game jars.
+fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool, sink: &dyn EventSink, id: &str) {
+    let total = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let cores = launch::allocated_cores(total, cpu_cores_pct);
+    let mut notes = vec![format!("{cores}/{total} CPU cores ({}%)", cpu_cores_pct.clamp(10, 100))];
+
+    #[cfg(target_os = "linux")]
+    {
+        if cores < total {
+            let range = if cores == 1 { "0".to_string() } else { format!("0-{}", cores - 1) };
+            let ok = std::process::Command::new("taskset")
+                .args(["-pc", &range, &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                notes.push(format!("pinned to cores {range}"));
+            }
+        }
+        if high_priority {
+            let _ = std::process::Command::new("ionice")
+                .args(["-c", "2", "-n", "0", "-p", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let reniced = std::process::Command::new("renice")
+                .args(["-n", "-5", "-p", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            notes.push(if reniced { "high CPU/I/O priority".into() } else { "high I/O priority".into() });
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mask: u64 = if cores >= 64 { u64::MAX } else { (1u64 << cores) - 1 };
+        let mut script = format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ ");
+        if cores < total {
+            script.push_str(&format!("$p.ProcessorAffinity = [IntPtr]{mask}; "));
+            notes.push(format!("affinity mask 0x{mask:x}"));
+        }
+        if high_priority {
+            script.push_str("$p.PriorityClass = 'AboveNormal'; ");
+            notes.push("AboveNormal priority".into());
+        }
+        script.push('}');
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(0x0800_0000)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    log_info(sink, id, format!("[SM Craft] Processing allocation: {}", notes.join(" · ")));
 }

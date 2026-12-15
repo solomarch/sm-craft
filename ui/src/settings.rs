@@ -1,9 +1,9 @@
 //! Settings page: accounts (offline + Microsoft), Java, general options and data folder.
-use crate::ops::{self, Res};
+use crate::ops::{self, Item, Res};
 use crate::{icons, theme};
-use iced::widget::{button, checkbox, column, container, row, scrollable, text, text_input, toggler, Space};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler, Space};
 use iced::{Element, Fill, Task};
-use solocraft_core::booster::SystemReport;
+use solocraft_core::booster::{self, Hardware, SystemReport, Tier};
 use solocraft_core::models::{AccountStore, JavaInstall, Settings};
 use solocraft_core::storage::{DriveInfo, UsageItem};
 use solocraft_core::update::UpdateInfo;
@@ -40,6 +40,8 @@ pub enum Msg {
     OpenData,
     Grid(String),
     Lite(bool),
+    CpuPct(u8),
+    HighPrio(bool),
     AutoUpd(bool),
     NewGroup(String),
     AddGroup,
@@ -54,10 +56,139 @@ pub enum Msg {
     StoreMoved(Res<String>),
     SysScan,
     SysReport(Option<SystemReport>),
+    OptTarget(Item),
+    OptimizePc,
+    OptimizeDone(Option<SystemReport>, Res<OptOutcome>),
+    OpenFpsLab,
+    CloseProc(u32, String),
+    ProcClosed(String, Option<SystemReport>, Res<()>),
     CheckUpd,
     UpdRes(Res<UpdateInfo>),
     OpenUpdate,
     Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct OptOutcome {
+    pub summary: String,
+    pub lite_mode: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PcOptPlan {
+    tier: Tier,
+    min_ram_mb: u32,
+    max_ram_mb: u32,
+    lite_mode: bool,
+    close_on_launch: bool,
+    cpu_cores_pct: u8,
+    high_priority: bool,
+}
+
+fn plan_for_pc(hw: &Hardware, avail_ram_mb: u64) -> PcOptPlan {
+    let tier = booster::recommend(hw);
+    let (min_ram_mb, max_ram_mb) = match hw.ram_mb {
+        0 => (512, 4096),
+        1..=4095 => (512, 1536),
+        4096..=6143 => (512, 2048),
+        6144..=10239 => (512, 3072),
+        10240..=16383 => (1024, 4096),
+        _ => (1024, 6144),
+    };
+    let lite_mode = !hw.discrete_gpu || (hw.ram_mb > 0 && hw.ram_mb < 6144);
+    let close_on_launch = (hw.ram_mb > 0 && hw.ram_mb <= 8192) || (avail_ram_mb > 0 && avail_ram_mb < 3072);
+    // Keep 1-2 cores for OS/audio on 6+ thread CPUs; dedicate all cores on <=4 thread CPUs.
+    let cpu_cores_pct = if hw.threads >= 6 { 75 } else { 100 };
+    PcOptPlan { tier, min_ram_mb, max_ram_mb, lite_mode, close_on_launch, cpu_cores_pct, high_priority: true }
+}
+
+fn is_actionable_diagnosis(d: &str) -> bool {
+    ["below 2 GB", "less than 4 GB", "Could not identify a graphics adapter", "disabled or failed to start"]
+        .iter()
+        .any(|pat| d.contains(pat))
+}
+
+async fn run_pc_optimization(
+    engine: Arc<Engine>,
+    existing: Option<SystemReport>,
+    target_id: Option<String>,
+) -> (Option<SystemReport>, Res<OptOutcome>) {
+    let root = engine.paths().root.clone();
+    let mut report = match existing {
+        Some(r) => r,
+        None => match tokio::task::spawn_blocking(move || booster::system_scan(&root)).await {
+            Ok(r) => r,
+            Err(e) => return (None, Err(ops::err(e))),
+        },
+    };
+    let opt = plan_for_pc(&report.hardware, report.available_ram_mb);
+    let mut settings = engine.store.load_settings();
+    settings.default_min_ram_mb = opt.min_ram_mb;
+    settings.default_max_ram_mb = opt.max_ram_mb;
+    settings.lite_mode = opt.lite_mode;
+    settings.close_on_launch = opt.close_on_launch;
+    settings.cpu_cores_pct = opt.cpu_cores_pct;
+    settings.game_high_priority = opt.high_priority;
+    if let Err(e) = engine.store.save_settings(&settings) {
+        return (Some(report), Err(ops::err(e)));
+    }
+
+    let paths_for_dev = engine.paths().clone();
+    let (power_note, cleaned_bytes) = tokio::task::spawn_blocking(move || {
+        let p = booster::enable_performance_power().ok().flatten();
+        let b = booster::clean_launcher_temp(&paths_for_dev).unwrap_or(0);
+        (p, b)
+    })
+    .await
+    .unwrap_or((None, 0));
+
+    let root_refresh = engine.paths().root.clone();
+    if let Ok(fresh) = tokio::task::spawn_blocking(move || booster::system_scan(&root_refresh)).await {
+        report = fresh;
+    }
+
+    let tier_label = ops::tier_name(opt.tier.id());
+    let mut parts = vec![format!(
+        "Defaults set ({tier_label} tier, {}-{} MB RAM, {}% CPU cores, Lite mode {}, close on play {})",
+        opt.min_ram_mb,
+        opt.max_ram_mb,
+        opt.cpu_cores_pct,
+        if opt.lite_mode { "on" } else { "off" },
+        if opt.close_on_launch { "on" } else { "off" }
+    )];
+    if let Some(p) = power_note {
+        parts.push(p);
+    }
+    if cleaned_bytes > 0 {
+        parts.push(format!("Cleaned {} MB of temp files", (cleaned_bytes / (1024 * 1024)).max(1)));
+    }
+
+    if let Some(id) = target_id {
+        match engine.store.get_instance(&id) {
+            Ok(inst) => {
+                let sink = crate::sink();
+                match booster::apply(engine.paths(), &engine.store, &inst, Some(opt.tier.id()), &*sink).await {
+                    Ok(rep) => {
+                        let mods_n = rep.mods.as_ref().map(|m| m.installed.len()).unwrap_or(0);
+                        let mut m = format!("Applied {tier_label} FPS tuning to \"{}\"", inst.name);
+                        if mods_n > 0 {
+                            m.push_str(&format!(" ({mods_n} FPS mod(s) installed)"));
+                        }
+                        if !rep.notes.is_empty() {
+                            m.push_str(&format!(" — {}", rep.notes.join(" ")));
+                        }
+                        parts.push(m);
+                    }
+                    Err(e) => parts.push(format!("Could not finish tuning \"{}\": {}", inst.name, ops::err(e))),
+                }
+            }
+            Err(e) => parts.push(format!("Instance lookup skipped ({})", ops::err(e))),
+        }
+    } else {
+        parts.push("Create an instance to also apply in-game FPS tuning".into());
+    }
+
+    (Some(report), Ok(OptOutcome { summary: parts.join(". ") + ".", lite_mode: opt.lite_mode }))
 }
 
 enum Ms {
@@ -82,6 +213,8 @@ pub struct State {
     verifying: Option<String>,
     grid: String,
     lite: bool,
+    cpu_pct: u8,
+    high_prio: bool,
     auto_upd: bool,
     groups: Vec<String>,
     new_group: String,
@@ -93,6 +226,10 @@ pub struct State {
     sdone: Option<String>,
     report: Option<SystemReport>,
     scanning: bool,
+    optimizing: bool,
+    opt_targets: Vec<Item>,
+    opt_target: Option<Item>,
+    opt_summary: Option<String>,
     upd: Option<Res<UpdateInfo>>,
     upd_busy: bool,
     note: Option<Result<String, String>>,
@@ -105,6 +242,8 @@ impl State {
 
     pub fn new(engine: &Engine) -> (Self, Task<Msg>) {
         let s = engine.store.load_settings();
+        let opt_targets = ops::items(engine);
+        let opt_target = opt_targets.first().cloned();
         let st = State {
             accounts: engine.store.load_accounts(),
             java: vec![],
@@ -121,6 +260,8 @@ impl State {
             verifying: None,
             grid: s.grid_density.clone(),
             lite: s.lite_mode,
+            cpu_pct: s.cpu_cores_pct.clamp(10, 100),
+            high_prio: s.game_high_priority,
             auto_upd: s.auto_update,
             groups: s.groups.clone(),
             new_group: String::new(),
@@ -132,6 +273,10 @@ impl State {
             sdone: None,
             report: None,
             scanning: false,
+            optimizing: false,
+            opt_targets,
+            opt_target,
+            opt_summary: None,
             upd: None,
             upd_busy: true,
             note: None,
@@ -331,6 +476,15 @@ impl State {
                 self.lite = v;
                 self.save_with(engine, |s| s.lite_mode = v);
             }
+            Msg::CpuPct(pct) => {
+                let p = pct.clamp(10, 100);
+                self.cpu_pct = p;
+                self.save_with(engine, |s| s.cpu_cores_pct = p);
+            }
+            Msg::HighPrio(v) => {
+                self.high_prio = v;
+                self.save_with(engine, |s| s.game_high_priority = v);
+            }
             Msg::AutoUpd(v) => {
                 self.auto_upd = v;
                 self.save_with(engine, |s| s.auto_update = v);
@@ -391,12 +545,84 @@ impl State {
             }
             Msg::SysScan => {
                 self.scanning = true;
+                self.refresh_targets(engine);
                 let root = engine.paths().root.clone();
-                return Task::perform(async move { tokio::task::spawn_blocking(move || solocraft_core::booster::system_scan(&root)).await.ok() }, Msg::SysReport);
+                return Task::perform(async move { tokio::task::spawn_blocking(move || booster::system_scan(&root)).await.ok() }, Msg::SysReport);
             }
             Msg::SysReport(r) => {
                 self.scanning = false;
                 self.report = r;
+            }
+            Msg::OptTarget(item) => self.opt_target = Some(item),
+            Msg::OptimizePc => {
+                if self.scanning || self.optimizing {
+                    return Task::none();
+                }
+                self.refresh_targets(engine);
+                if let Some(t) = &self.opt_target {
+                    if engine.is_running(&t.id) {
+                        self.note = Some(Err("Stop the running game before optimizing this instance.".into()));
+                        return Task::none();
+                    }
+                }
+                self.optimizing = true;
+                self.opt_summary = None;
+                let eng = engine.clone();
+                let existing = self.report.clone();
+                let target_id = self.opt_target.as_ref().map(|t| t.id.clone());
+                return Task::perform(run_pc_optimization(eng, existing, target_id), |(r, res)| Msg::OptimizeDone(r, res));
+            }
+            Msg::OptimizeDone(report, res) => {
+                self.optimizing = false;
+                if report.is_some() {
+                    self.report = report;
+                }
+                match res {
+                    Ok(out) => {
+                        let s = engine.store.load_settings();
+                        self.min_ram = s.default_min_ram_mb.to_string();
+                        self.max_ram = s.default_max_ram_mb.to_string();
+                        self.lite = s.lite_mode;
+                        self.cpu_pct = s.cpu_cores_pct.clamp(10, 100);
+                        self.high_prio = s.game_high_priority;
+                        self.close_on_launch = s.close_on_launch;
+                        self.opt_summary = Some(out.summary.clone());
+                        self.note = Some(Ok(out.summary));
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
+            }
+            Msg::OpenFpsLab => {}
+            Msg::CloseProc(pid, name) => {
+                if self.scanning || self.optimizing {
+                    return Task::none();
+                }
+                let root = engine.paths().root.clone();
+                return Task::perform(
+                    async move {
+                        let res = tokio::task::spawn_blocking(move || {
+                            booster::close_process(pid).map_err(ops::err)?;
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            Ok::<_, String>(booster::system_scan(&root))
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(rep)) => (name, Some(rep), Ok(())),
+                            Ok(Err(e)) => (name, None, Err(e)),
+                            Err(e) => (name, None, Err(ops::err(e))),
+                        }
+                    },
+                    |(name, rep, r)| Msg::ProcClosed(name, rep, r),
+                );
+            }
+            Msg::ProcClosed(name, rep, res) => {
+                if let Some(r) = rep {
+                    self.report = Some(r);
+                }
+                self.note = Some(match res {
+                    Ok(()) => Ok(format!("Sent close request to {name}")),
+                    Err(e) => Err(e),
+                });
             }
             Msg::CheckUpd => {
                 self.upd_busy = true;
@@ -414,9 +640,15 @@ impl State {
                     }
                 }
             }
-            Msg::Quit => std::process::exit(0),
+            Msg::Quit => {}
         }
         Task::none()
+    }
+
+    pub fn refresh_targets(&mut self, engine: &Engine) {
+        self.opt_targets = ops::items(engine);
+        let kept = self.opt_target.as_ref().and_then(|cur| self.opt_targets.iter().find(|it| it.id == cur.id)).cloned();
+        self.opt_target = kept.or_else(|| self.opt_targets.first().cloned());
     }
 
     fn save_with(&mut self, engine: &Engine, f: impl FnOnce(&mut Settings)) {
@@ -462,15 +694,15 @@ impl State {
         .width(Fill)
         .style(theme::panel);
 
-        let mut choices = row![].spacing(8);
+        let mut choices: Vec<Element<'a, Msg>> = Vec::with_capacity(4);
         for m in [8u32, 17, 21, 25] {
             let installed = self.java.iter().any(|j| j.major == m && j.managed);
             let label = format!("Java {}{}", m, if installed { " (installed)" } else { "" });
             let ic: Element<Msg> = icons::icon("download", 14.0, theme::MUTED).into();
             let b = button(row![ic, text(label).size(13).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::secondary);
-            choices = choices.push(if self.java_busy || installed { b } else { b.on_press(Msg::InstallJava(m)) });
+            choices.push(if self.java_busy || installed { b } else { b.on_press(Msg::InstallJava(m)) }.into());
         }
-        let mut dl = column![heading("Download Java"), choices].spacing(12);
+        let mut dl = column![heading("Download Java"), iced::widget::Row::with_children(choices).spacing(8).wrap().vertical_spacing(8.0)].spacing(12);
         if let Some(p) = run.progress.as_ref().filter(|p| self.java_busy && p.task == "java") {
             let frac = if p.total > 0 { p.current as f32 / p.total as f32 } else { 0.0 };
             dl = dl.push(text(&p.stage).size(12.5).color(theme::MUTED));
@@ -569,7 +801,15 @@ impl State {
                 column![
                     muted(format!("Open {} in any browser (a private window works) and enter this code:", dc.verification_uri)),
                     text(&dc.user_code).size(21).font(iced::Font::MONOSPACE).color(theme::CYAN),
-                    row![btn("Copy code", Some(Msg::MsCopyCode)), btn("Open page", Some(Msg::MsOpenPage)), button(text("Cancel").size(12.5).font(theme::bold()).color(theme::DANGER)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::MsCancel), muted("Waiting for you to enter the code…".into())].spacing(8).align_y(iced::Center),
+                    iced::widget::Row::with_children(vec![
+                        btn("Copy code", Some(Msg::MsCopyCode)),
+                        btn("Open page", Some(Msg::MsOpenPage)),
+                        button(text("Cancel").size(12.5).font(theme::bold()).color(theme::DANGER)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::MsCancel).into(),
+                        muted("Waiting for you to enter the code…".into()),
+                    ])
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8.0),
                 ]
                 .spacing(6),
             )
@@ -602,11 +842,15 @@ impl State {
         .align_y(iced::Center)]
         .spacing(10);
         if let Some(u) = &self.usage {
-            let mut chips = row![].spacing(8);
-            for it in u.iter().filter(|x| x.bytes > 0).take(6) {
-                chips = chips.push(container(row![text(it.name.clone()).size(12), text(fmt(it.bytes)).size(12).font(theme::bold())].spacing(7)).padding([6, 11]).style(theme::chip));
+            let chips: Vec<Element<'a, Msg>> = u
+                .iter()
+                .filter(|x| x.bytes > 0)
+                .take(6)
+                .map(|it| container(row![text(it.name.clone()).size(12), text(fmt(it.bytes)).size(12).font(theme::bold())].spacing(7)).padding([6, 11]).style(theme::chip).into())
+                .collect();
+            if !chips.is_empty() {
+                st = st.push(iced::widget::Row::with_children(chips).spacing(8).wrap().vertical_spacing(8.0));
             }
-            st = st.push(chips);
         }
         if self.changing {
             let body: Element<Msg> = if let Some(done) = &self.sdone {
@@ -646,8 +890,35 @@ impl State {
             st = st.push(container(column![muted("Pick a drive or folder. Everything is copied, checked, and only then removed from the old place. Works for external and secondary drives.".into()), body].spacing(8)).padding(12).width(Fill).style(theme::box2));
         }
 
-        // ── System scan
-        let mut sys = column![muted("Checks hardware, Windows/Linux graphics-driver status, free space, and Java compatibility. This is a read-only system check; it does not scan personal files.".into()), primary(if self.scanning { "Scanning this device…" } else { "Scan this device" }, None, (!self.scanning).then_some(Msg::SysScan))].spacing(10);
+        // ── System scan & PC optimization
+        let busy_scan = self.scanning || self.optimizing;
+        let scan_btn = primary(if self.scanning { "Scanning this device…" } else { "Scan this device" }, None, (!busy_scan).then_some(Msg::SysScan));
+        let opt_label = if self.optimizing {
+            "Optimizing…"
+        } else if self.report.is_some() {
+            "Optimize PC for Minecraft"
+        } else {
+            "Scan & Optimize PC"
+        };
+        let opt_btn = primary(opt_label, Some("bolt"), (!busy_scan).then_some(Msg::OptimizePc));
+        let fps_lab_btn = btn("Open FPS Lab", Some(Msg::OpenFpsLab));
+        let sys_actions = iced::widget::Row::with_children(vec![scan_btn, opt_btn, fps_lab_btn]).spacing(8).wrap().vertical_spacing(8.0);
+        let mut sys = column![
+            muted("Scans hardware, power profile, heavy RAM apps, free space, and Java; Optimize sets performance power mode, cleans temp files, tunes launcher defaults, and applies FPS Booster to an instance. (Does not scan for viruses.)".into()),
+            sys_actions,
+        ]
+        .spacing(10);
+        if !self.opt_targets.is_empty() {
+            sys = sys.push(
+                iced::widget::Row::with_children(vec![
+                    muted("Target instance:".into()),
+                    pick_list(self.opt_targets.as_slice(), self.opt_target.as_ref(), Msg::OptTarget).padding([7, 10]).text_size(12.5).width(320).style(theme::pick).into(),
+                ])
+                .spacing(8)
+                .wrap()
+                .vertical_spacing(6.0),
+            );
+        }
         if let Some(r) = &self.report {
             let mut c = column![
                 text(format!("{} · {}", r.os, r.architecture)).size(13).font(theme::bold()),
@@ -655,13 +926,54 @@ impl State {
                 muted(format!("RAM: {:.1} GB total, {:.1} GB available", r.hardware.ram_mb as f64 / 1024.0, r.available_ram_mb as f64 / 1024.0)),
                 muted(format!("Graphics: {}{}", if r.hardware.gpu.is_empty() { "Not identified" } else { &r.hardware.gpu }, if r.hardware.discrete_gpu { " · dedicated GPU detected" } else { " · integrated/unknown GPU" })),
                 muted(format!("Launcher drive: {}", r.free_disk_mb.map(|m| format!("{:.1} GB free", m as f64 / 1024.0)).unwrap_or_else(|| "Free space unavailable".into()))),
+                muted(format!("Power profile: {}", r.power_profile.as_deref().unwrap_or("Unavailable"))),
                 muted(format!("Java: {}", if self.java.is_empty() { "No Java installation detected".to_string() } else { self.java.iter().map(|j| format!("Java {} ({})", j.major, j.vendor)).collect::<Vec<_>>().join(", ") })),
             ]
-            .spacing(3);
+            .spacing(4);
             for d in &r.diagnoses {
-                c = c.push(text(format!("•  {d}")).size(12.5));
+                if is_actionable_diagnosis(d) {
+                    c = c.push(row![ico("bolt", theme::WARN), text(d).size(12.5).color(theme::WARN).width(Fill)].spacing(6).align_y(iced::Center));
+                } else {
+                    c = c.push(text(format!("•  {d}")).size(12.5).color(theme::MUTED));
+                }
+            }
+            let opt = plan_for_pc(&r.hardware, r.available_ram_mb);
+            c = c.push(
+                text(format!(
+                    "Recommended for this PC: {} FPS Booster · {}-{} MB RAM · Lite mode {} · Close launcher on play {}",
+                    ops::tier_name(opt.tier.id()),
+                    opt.min_ram_mb,
+                    opt.max_ram_mb,
+                    if opt.lite_mode { "on" } else { "off" },
+                    if opt.close_on_launch { "on" } else { "off" },
+                ))
+                .size(12.5)
+                .color(theme::CYAN),
+            );
+            if !r.heavy_processes.is_empty() {
+                let mut procs = column![text("Background apps using RAM / CPU (close unused ones to free memory):").size(12.5).font(theme::bold())].spacing(5);
+                for p in &r.heavy_processes {
+                    let meta = if p.cpu_pct > 0.0 {
+                        format!("{} MB RAM · {:.1}% CPU", p.mem_mb, p.cpu_pct)
+                    } else {
+                        format!("{} MB RAM", p.mem_mb)
+                    };
+                    procs = procs.push(
+                        row![
+                            text(&p.name).size(12.5).width(Fill),
+                            muted(meta),
+                            btn("Close", Some(Msg::CloseProc(p.pid, p.name.clone()))),
+                        ]
+                        .spacing(10)
+                        .align_y(iced::Center),
+                    );
+                }
+                c = c.push(container(procs).padding(10).width(Fill).style(theme::box2));
             }
             sys = sys.push(c);
+        }
+        if let Some(summary) = &self.opt_summary {
+            sys = sys.push(container(text(summary).size(12.5)).padding([8, 12]).width(Fill).style(theme::diag_info));
         }
 
         // ── small cards
@@ -670,9 +982,28 @@ impl State {
             "Appearance",
             column![
                 column![text("Grid density").size(12).font(theme::bold()).color(theme::MUTED), row![pill("Comfortable", self.grid == "comfortable", "comfortable"), pill("Compact", self.grid == "compact", "compact")].spacing(6)].spacing(6),
-                column![text("Lite mode").size(12).font(theme::bold()).color(theme::MUTED), row![toggler(self.lite).size(20).on_toggle(Msg::Lite), muted("Turns off glass blur & animations for low-end GPUs".into())].spacing(10).align_y(iced::Center)].spacing(6),
+                column![text("Lite mode").size(12).font(theme::bold()).color(theme::MUTED), row![toggler(self.lite).size(20).on_toggle(Msg::Lite), text("Turns off glass blur & animations for low-end GPUs").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(6),
             ]
             .spacing(14)
+            .into(),
+        );
+        let total_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let cpu_pills: Vec<Element<'a, Msg>> = [25u8, 50, 75, 100]
+            .into_iter()
+            .map(|pct| {
+                let n = solocraft_core::launch::allocated_cores(total_cores, pct);
+                let label = if pct == 100 { format!("100% · All {total_cores} cores") } else { format!("{pct}% · {n}/{total_cores} cores") };
+                button(text(label).size(11.5).font(theme::bold())).padding([5, 12]).style(theme::gchip(self.cpu_pct == pct)).on_press(Msg::CpuPct(pct)).into()
+            })
+            .collect();
+        let cpu_proc = card(
+            "Game Processing (All Versions & Loaders)",
+            column![
+                muted("Allocates host CPU cores & JVM thread pools to Minecraft at launch. Works across every version, loader (Vanilla, Fabric, Forge, NeoForge, Quilt), and modpack without modifying game jars.".into()),
+                column![text("CPU cores allocated to Minecraft").size(12).font(theme::bold()).color(theme::MUTED), iced::widget::Row::with_children(cpu_pills).spacing(6).wrap().vertical_spacing(6.0)].spacing(6),
+                row![toggler(self.high_prio).size(20).on_toggle(Msg::HighPrio), text("Prioritize Minecraft CPU & I/O scheduling over background apps").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
+            ]
+            .spacing(10)
             .into(),
         );
         let mut gchips = row![].spacing(6);
@@ -682,7 +1013,7 @@ impl State {
         let groups = card(
             "Groups",
             column![
-                scrollable(gchips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))),
+                scrollable(container(gchips).padding(iced::Padding { bottom: 10.0, ..Default::default() })).width(Fill).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))),
                 row![text_input("New group", &self.new_group).style(theme::search_input).padding([8, 11]).size(13).on_input(Msg::NewGroup).on_submit(Msg::AddGroup).width(Fill), btn("Add group", Some(Msg::AddGroup))].spacing(8).align_y(iced::Center),
             ]
             .spacing(10)
@@ -701,7 +1032,7 @@ impl State {
         }
         let updates = card(
             "Updates & Publisher",
-            column![row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())], text(upd_msg).size(13), urow, row![toggler(self.auto_upd).size(20).on_toggle(Msg::AutoUpd), muted("Update automatically in the background".into())].spacing(10).align_y(iced::Center)].spacing(8).into(),
+            column![row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())], text(upd_msg).size(13), urow, row![toggler(self.auto_upd).size(20).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(8).into(),
         );
         let data = card("Data", button(row![ico("folder", theme::BONE), text("Open SM Craft data folder").size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenData).into());
 
@@ -709,12 +1040,14 @@ impl State {
         let adv = card(
             "Advanced",
             column![
-                row![
-                    column![text("Default min RAM (MB)").size(12).color(theme::MUTED), field("512", &self.min_ram, Msg::MinRam, 140.0)].spacing(4),
-                    column![text("Default max RAM (MB)").size(12).color(theme::MUTED), field("4096", &self.max_ram, Msg::MaxRam, 140.0)].spacing(4),
-                    column![text("CurseForge API key (optional)").size(12).color(theme::MUTED), field("", &self.cf_key, Msg::CfKey, 320.0)].spacing(4),
-                ]
-                .spacing(12),
+                iced::widget::Row::with_children(vec![
+                    column![text("Default min RAM (MB)").size(12).color(theme::MUTED), field("512", &self.min_ram, Msg::MinRam, 140.0)].spacing(4).into(),
+                    column![text("Default max RAM (MB)").size(12).color(theme::MUTED), field("4096", &self.max_ram, Msg::MaxRam, 140.0)].spacing(4).into(),
+                    column![text("CurseForge API key (optional)").size(12).color(theme::MUTED), field("", &self.cf_key, Msg::CfKey, 320.0)].spacing(4).into(),
+                ])
+                .spacing(12)
+                .wrap()
+                .vertical_spacing(10.0),
                 checkbox(self.close_on_launch).label("Close the launcher when the game starts").on_toggle(Msg::CloseOnLaunch),
                 if msauth::builtin_client_id().trim().is_empty() { column![text("Microsoft app (client) ID").size(12).color(theme::MUTED), field("", &self.ms_id, Msg::MsId, 420.0)].spacing(4) } else { column![] },
                 primary("Save settings", None, Some(Msg::SaveSettings)),
@@ -728,12 +1061,41 @@ impl State {
             let (m, stl): (&str, fn(&iced::Theme) -> container::Style) = match n { Ok(m) => (m, theme::diag_info), Err(m) => (m, theme::diag_bad) };
             page = page.push(container(text(m).size(13)).padding([9, 12]).width(Fill).style(stl));
         }
-        page = page.push(card("Accounts", acc.into())).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into()));
+        page = page.push(card("Accounts", acc.into())).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
 
         let sized = |e: Element<'a, Msg>| -> Element<'a, Msg> { container(e).width(iced::Length::Fixed(372.0)).into() };
         let small: Vec<Element<'a, Msg>> = vec![sized(appearance), sized(groups), sized(updates), sized(data)];
         page = page.push(iced::widget::Row::with_children(small).spacing(14).wrap().vertical_spacing(14.0));
         page = page.push(adv);
-        scrollable(container(page).padding(iced::Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 })).height(Fill).into()
+        scrollable(container(page).width(Fill).padding(iced::Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 })).width(Fill).height(Fill).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optimization_plan_scales_with_hardware() {
+        let low = Hardware { ram_mb: 3500, threads: 4, gpu: "Intel UHD".into(), discrete_gpu: false };
+        let p_low = plan_for_pc(&low, 1500);
+        assert_eq!(p_low.tier, Tier::Potato);
+        assert_eq!((p_low.min_ram_mb, p_low.max_ram_mb), (512, 1536));
+        assert!(p_low.lite_mode);
+        assert!(p_low.close_on_launch);
+
+        let high = Hardware { ram_mb: 32768, threads: 16, gpu: "NVIDIA GeForce RTX 4070".into(), discrete_gpu: true };
+        let p_high = plan_for_pc(&high, 24000);
+        assert_eq!(p_high.tier, Tier::Performance);
+        assert_eq!((p_high.min_ram_mb, p_high.max_ram_mb), (1024, 6144));
+        assert!(!p_high.lite_mode);
+        assert!(!p_high.close_on_launch);
+    }
+
+    #[test]
+    fn actionable_diagnoses_are_flagged() {
+        assert!(is_actionable_diagnosis("Available memory is below 2 GB. Close memory-heavy apps before launching Minecraft."));
+        assert!(is_actionable_diagnosis("Could not identify a graphics adapter. Update the graphics driver and check that OpenGL is available."));
+        assert!(!is_actionable_diagnosis("No major hardware or storage issue was detected. Mod compatibility and graphics drivers can still affect launch performance."));
     }
 }

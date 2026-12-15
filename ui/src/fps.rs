@@ -1,5 +1,5 @@
 //! FPS & Performance Lab, ported 1:1 from FpsPage.tsx + Booster.tsx + RamControl.tsx (see the video / screenshot).
-use crate::ops::{self, items, Item};
+use crate::ops::{self, items, Item, TIERS};
 use crate::{icons, theme, Run};
 use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text, text_input, Space};
 use iced::{Color, Element, Fill, Task};
@@ -8,12 +8,6 @@ use solocraft_core::Engine;
 use std::sync::Arc;
 
 const PRESETS_GB: [f64; 8] = [2.0, 2.5, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0];
-const TIERS: [(&str, &str, &str); 4] = [
-    ("potato", "Potato", "Weak or old PC: short distances, minimal particles, lowest memory use."),
-    ("balanced", "Balanced", "Mid-range PC: smooth with good looks."),
-    ("performance", "Performance+", "Strong PC: high FPS with crisp quality and longer view distance."),
-    ("maxfps", "Max FPS", "Competitive unlocked FPS: VSync off, AO & shadows off, minimal particles & tight Sodium threads."),
-];
 const MODS: [&str; 9] = ["Sodium", "Sodium Extra", "Lithium", "FerriteCore", "ModernFix", "ImmediatelyFast", "Entity Culling", "More Culling", "Dynamic FPS"];
 
 #[derive(Debug, Clone)]
@@ -272,13 +266,13 @@ impl State {
         .align_y(iced::Center)]
         .spacing(7);
         if presets {
-            let mut p = row![Space::new().width(128)].spacing(6);
+            let mut chips: Vec<Element<'a, Msg>> = Vec::with_capacity(PRESETS_GB.len());
             for g in PRESETS_GB {
                 let v = (g * 1024.0).round() as u32;
                 let on = (mb as i64 - v as i64).abs() <= 8;
-                p = p.push(button(text(format!("{g} GB")).size(11.5).font(theme::bold())).padding([4, 11]).style(theme::gchip(on)).on_press(on_mb(v)));
+                chips.push(button(text(format!("{g} GB")).size(11.5).font(theme::bold())).padding([4, 11]).style(theme::gchip(on)).on_press(on_mb(v)).into());
             }
-            c = c.push(p);
+            c = c.push(row![Space::new().width(128), iced::widget::Row::with_children(chips).spacing(6).wrap().vertical_spacing(6.0)]);
         }
         c.into()
     }
@@ -318,13 +312,10 @@ impl State {
                 let mem = if r.hardware.ram_mb > 0 { format!("{} GB Total", (r.hardware.ram_mb as f64 / 1024.0).round()) } else { "Unknown".into() };
                 let free = if r.available_ram_mb > 0 { format!("{} GB free right now", (r.available_ram_mb as f64 / 1024.0).round()) } else { r.os.clone() };
                 let disk = r.free_disk_mb.map(|m| format!("{} GB disk free", (m as f64 / 1024.0).round())).unwrap_or_else(|| "Disk info unavailable".into());
-                let mut c = column![row![
-                    tile("GPU / Renderer", gpu, r.graphics_drivers.clone()),
-                    tile("Processor", proc, cores),
-                    tile("Memory", mem, free),
-                    tile("Operating System & Disk", r.os.clone(), disk),
+                let mut c = column![
+                    row![tile("GPU / Renderer", gpu, r.graphics_drivers.clone()), tile("Processor", proc, cores)].spacing(10),
+                    row![tile("Memory", mem, free), tile("Operating System & Disk", r.os.clone(), disk)].spacing(10),
                 ]
-                .spacing(10)]
                 .spacing(10);
                 for d in &r.diagnoses {
                     c = c.push(container(text(d).size(12)).padding([8, 11]).width(Fill).style(theme::diag_info));
@@ -339,7 +330,7 @@ impl State {
         let inst = self.inst(engine);
         let target_head = row![
             column![self.h3("bolt", "Target Profile"), text("Select an instance to apply Max FPS options, Sodium threading, and G1GC tuning.").size(13).color(theme::MUTED)].spacing(4).width(Fill),
-            pick_list(self.items.clone(), cur, Msg::Pick).width(300).padding(8).text_size(13),
+            pick_list(self.items.clone(), cur, Msg::Pick).width(260).padding(8).text_size(13).style(theme::pick),
             self.btn("Manage Mods", "puzzle", Some(Msg::ManageMods)),
         ]
         .spacing(10)
@@ -382,15 +373,19 @@ impl State {
         let gpu = if hw.gpu.is_empty() { "graphics card not detected".to_string() } else { hw.gpu.clone() };
         let ram = if hw.ram_mb > 0 { format!("{} GB RAM", (hw.ram_mb as f64 / 1024.0).round()) } else { "RAM not detected".into() };
         let cur = self.tier.clone().unwrap_or_default();
-        let mut tiers = row![].spacing(10);
-        for (id, name, tx) in TIERS {
+        let tier_btn = |(id, name, tx): (&'a str, &'a str, &'a str)| -> Element<'a, Msg> {
             let mut c = column![text(name).size(14).font(theme::bold())].spacing(3);
             if plan.recommended == id {
                 c = c.push(text("RECOMMENDED FOR THIS PC").size(10.5).font(theme::bold()).color(theme::CYAN));
             }
             c = c.push(text(tx).size(12).color(theme::MUTED));
-            tiers = tiers.push(button(container(c).width(Fill).height(Fill)).width(Fill).height(112).padding([12, 13]).style(theme::tier(cur == id)).on_press(Msg::Tier(id.to_string())));
-        }
+            button(container(c).width(Fill)).width(Fill).padding([12, 13]).style(theme::tier(cur == id)).on_press(Msg::Tier(id.to_string())).into()
+        };
+        let tiers = column![
+            row![tier_btn(TIERS[0]), tier_btn(TIERS[1])].spacing(10),
+            row![tier_btn(TIERS[2]), tier_btn(TIERS[3])].spacing(10),
+        ]
+        .spacing(10);
         let opt = |k: &str| plan.options.iter().find(|o| o.0 == k).map(|o| o.1.clone()).unwrap_or_default();
         let fps = if opt("maxFps") == "260" { "unlimited".to_string() } else { opt("maxFps") };
         let summary = format!(

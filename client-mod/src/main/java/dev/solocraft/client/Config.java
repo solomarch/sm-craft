@@ -171,7 +171,7 @@ public final class Config {
                     }
                     if (c.configVersion < 12) {
                         for (String old : new String[]{
-                                "fps", "fpsboost", "unfocusedfps", "framediagnostics", "memcleaner",
+                                "fpsboost", "unfocusedfps", "framediagnostics", "memcleaner",
                                 "lagspike", "optimizationmods", "particlelimiter", "maxfpsprofile"
                         }) {
                             c.enabled.remove(old);

@@ -40,6 +40,16 @@ fn substitute(s: &str, vars: &HashMap<&str, String>) -> String {
     out
 }
 
+pub fn allocated_cores(total_cores: usize, pct: u8) -> usize {
+    let total = total_cores.max(1);
+    let p = pct.clamp(10, 100) as usize;
+    ((total * p + 99) / 100).clamp(1, total)
+}
+
+fn has_flag_prefix(args: &[String], prefix: &str) -> bool {
+    args.iter().any(|a| a.starts_with(prefix))
+}
+
 pub fn build(
     paths: &Paths,
     inst: &Instance,
@@ -49,6 +59,20 @@ pub fn build(
     access_token: Option<&str>,
     natives_dir: &Path,
     game_dir: &Path,
+) -> Launch {
+    build_with_cpu(paths, inst, v, plan, acc, access_token, natives_dir, game_dir, 100)
+}
+
+pub fn build_with_cpu(
+    paths: &Paths,
+    inst: &Instance,
+    v: &McVersion,
+    plan: &InstallPlan,
+    acc: &Account,
+    access_token: Option<&str>,
+    natives_dir: &Path,
+    game_dir: &Path,
+    cpu_cores_pct: u8,
 ) -> Launch {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let classpath = plan
@@ -106,6 +130,24 @@ pub fn build(
     }
     if let Some(l) = &plan.logging_arg {
         args.push(l.clone());
+    }
+
+    // Universal multi-core JVM thread allocation (works across all MC versions, loaders, and modpacks)
+    let total_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let cores = allocated_cores(total_cores, cpu_cores_pct);
+    let conc = (cores / 2).max(1);
+    if !has_flag_prefix(&args, "-XX:ParallelGCThreads=") {
+        args.push(format!("-XX:ParallelGCThreads={cores}"));
+    }
+    if !has_flag_prefix(&args, "-XX:ConcGCThreads=") {
+        args.push(format!("-XX:ConcGCThreads={conc}"));
+    }
+    if !has_flag_prefix(&args, "-Djava.util.concurrent.ForkJoinPool.common.parallelism=") {
+        args.push(format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={cores}"));
+    }
+    let java_11_plus = v.java_version.as_ref().map(|j| j.major_version >= 11).unwrap_or(false);
+    if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {
+        args.push(format!("-XX:ActiveProcessorCount={cores}"));
     }
 
     let jvm_raw: Vec<String> = match v.arguments.as_ref() {
@@ -208,5 +250,31 @@ mod tests {
         assert_eq!(l.args[main_pos + 1], "--username");
         assert_eq!(l.args[main_pos + 2], "Steve_Pi");
         assert_eq!(l.args[main_pos + 4], "abc");
+    }
+
+    #[test]
+    fn cpu_allocation_scales_and_sets_jvm_threads() {
+        assert_eq!(allocated_cores(8, 25), 2);
+        assert_eq!(allocated_cores(8, 50), 4);
+        assert_eq!(allocated_cores(8, 75), 6);
+        assert_eq!(allocated_cores(8, 100), 8);
+        assert_eq!(allocated_cores(4, 10), 1);
+
+        let j = r#"{"id":"1.21.4","type":"release","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":21}}"#;
+        let v: McVersion = serde_json::from_str(j).unwrap();
+        let plan = InstallPlan {
+            classpath: vec![PathBuf::from("/a.jar")],
+            natives: vec![],
+            asset_index_id: "19".into(),
+            game_assets: PathBuf::from("/assets"),
+            logging_arg: None,
+        };
+        let acc = Account { id: "x".into(), username: "Steve".into(), uuid: "abc".into(), kind: "offline".into() };
+        let inst = Instance { min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let paths = Paths::new(PathBuf::from("/root"));
+        let l = build_with_cpu(&paths, &inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 50);
+        assert!(l.args.iter().any(|a| a.starts_with("-XX:ActiveProcessorCount=")));
+        assert!(l.args.iter().any(|a| a.starts_with("-XX:ParallelGCThreads=")));
+        assert!(l.args.iter().any(|a| a.starts_with("-Djava.util.concurrent.ForkJoinPool.common.parallelism=")));
     }
 }

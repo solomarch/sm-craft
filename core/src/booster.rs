@@ -21,6 +21,15 @@ pub struct Hardware {
     pub discrete_gpu: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsage {
+    pub pid: u32,
+    pub name: String,
+    pub mem_mb: u64,
+    pub cpu_pct: f32,
+}
+
 /// Read-only summary of the host used to explain Minecraft readiness.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +44,8 @@ pub struct SystemReport {
     pub free_disk_mb: Option<u64>,
     pub java: Vec<crate::models::JavaInstall>,
     pub diagnoses: Vec<String>,
+    pub power_profile: Option<String>,
+    pub heavy_processes: Vec<ProcessUsage>,
 }
 
 pub fn system_scan(data_root: &Path) -> SystemReport {
@@ -65,7 +76,9 @@ pub fn system_scan(data_root: &Path) -> SystemReport {
     if cfg!(windows) { diagnose_windows_graphics(&graphics_drivers, !hardware.gpu.is_empty(), &mut diagnoses); }
     if let Some(free) = free_disk_mb { if free < 4096 { diagnoses.push("Less than 4 GB is free on the launcher drive. Free disk space before installing or updating game files.".into()); } }
     if diagnoses.is_empty() { diagnoses.push("No major hardware or storage issue was detected. Mod compatibility and graphics drivers can still affect launch performance.".into()); }
-    SystemReport { os, architecture: std::env::consts::ARCH.into(), processor, physical_cores, graphics_drivers, hardware, available_ram_mb, free_disk_mb, java, diagnoses }
+    let power_profile = current_power_profile();
+    let heavy_processes = heavy_processes();
+    SystemReport { os, architecture: std::env::consts::ARCH.into(), processor, physical_cores, graphics_drivers, hardware, available_ram_mb, free_disk_mb, java, diagnoses, power_profile, heavy_processes }
 }
 
 fn diagnose_windows_graphics(details: &str, gpu_detected: bool, diagnoses: &mut Vec<String>) {
@@ -165,6 +178,226 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn is_essential_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    [
+        "smcraft", "systemd", "dbus", "hyprland", "sway", "kwin", "gnome-shell",
+        "plasmashell", "xorg", "xwayland", "wayland", "pipewire", "wireplumber",
+        "pulseaudio", "xdg-desktop", "quickshell", "waybar", "bash", "zsh",
+        "fish", "sh", "sshd", "login", "explorer", "dwm", "csrss", "wininit",
+        "services", "lsass", "svchost", "smss",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+}
+
+#[cfg(target_os = "linux")]
+fn current_uid() -> Option<u32> {
+    std::fs::read_to_string("/proc/self/status").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|u| u.parse::<u32>().ok())
+    })
+}
+
+fn parse_ps_processes(raw: &str, my_uid: u32, my_pid: u32) -> Vec<ProcessUsage> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut rest = line.trim_start();
+        let mut take_tok = || -> Option<&str> {
+            let end = rest.find(char::is_whitespace)?;
+            let tok = &rest[..end];
+            rest = rest[end..].trim_start();
+            Some(tok)
+        };
+        let (Some(pid_s), Some(uid_s), Some(rss_s), Some(cpu_s)) = (take_tok(), take_tok(), take_tok(), take_tok()) else {
+            continue;
+        };
+        let (Ok(pid), Ok(uid), Ok(rss_kb), Ok(cpu_pct)) = (pid_s.parse::<u32>(), uid_s.parse::<u32>(), rss_s.parse::<u64>(), cpu_s.parse::<f32>()) else {
+            continue;
+        };
+        let name = rest.trim();
+        if pid == my_pid || uid != my_uid || name.is_empty() || is_essential_process(name) {
+            continue;
+        }
+        let mem_mb = rss_kb / 1024;
+        if mem_mb >= 80 || cpu_pct >= 15.0 {
+            out.push(ProcessUsage { pid, name: name.to_string(), mem_mb, cpu_pct });
+        }
+    }
+    out.sort_by(|a, b| b.mem_mb.cmp(&a.mem_mb));
+    out.truncate(8);
+    out
+}
+
+/// Lists up to 8 user-owned background processes consuming significant RAM (>= 80 MB) or CPU (>= 15%).
+pub fn heavy_processes() -> Vec<ProcessUsage> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(uid) = current_uid() else { return Vec::new() };
+        let Some(raw) = run("ps", &["-eo", "pid=,uid=,rss=,pcpu=,comm=", "--sort=-rss"]) else { return Vec::new() };
+        return parse_ps_processes(&raw, uid, std::process::id());
+    }
+    #[cfg(windows)]
+    {
+        let my_pid = std::process::id();
+        let cmd = "Get-Process | Where-Object { $_.WorkingSet64 -ge 83886080 } | Sort-Object WorkingSet64 -Descending | Select-Object -First 16 Id,ProcessName,@{N='MB';E={[math]::Floor($_.WorkingSet64/1MB)}} | ForEach-Object { \"$($_.Id)|$($_.MB)|$($_.ProcessName)\" }";
+        let Some(raw) = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", cmd]) else { return Vec::new() };
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let mut parts = line.trim().splitn(3, '|');
+            let (Some(pid_s), Some(mb_s), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            let (Ok(pid), Ok(mem_mb)) = (pid_s.parse::<u32>(), mb_s.parse::<u64>()) else { continue };
+            if pid == my_pid || is_essential_process(name) { continue; }
+            out.push(ProcessUsage { pid, name: name.to_string(), mem_mb, cpu_pct: 0.0 });
+        }
+        out.truncate(8);
+        return out;
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        Vec::new()
+    }
+}
+
+/// Requests a graceful close (SIGTERM / taskkill) for a user-owned non-essential process.
+pub fn close_process(pid: u32) -> Result<()> {
+    if pid <= 1 || pid == std::process::id() {
+        return Err(anyhow!("Refusing to close protected process {pid}"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let uid = current_uid().ok_or_else(|| anyhow!("Could not determine current user"))?;
+        let owner = run("ps", &["-p", &pid.to_string(), "-o", "uid="])
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .ok_or_else(|| anyhow!("Process {pid} is no longer running"))?;
+        if owner != uid {
+            return Err(anyhow!("Process {pid} is not owned by the current user"));
+        }
+        let comm = run("ps", &["-p", &pid.to_string(), "-o", "comm="]).unwrap_or_default();
+        if is_essential_process(&comm) {
+            return Err(anyhow!("Refusing to close essential session process {}", comm.trim()));
+        }
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .context("running kill")?;
+        if !status.success() {
+            return Err(anyhow!("Could not stop process {pid}"));
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T"]);
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let status = c.status().context("running taskkill")?;
+        if !status.success() {
+            return Err(anyhow!("Could not stop process {pid}"));
+        }
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        Err(anyhow!("Closing background processes is not supported on this OS"))
+    }
+}
+
+pub fn current_power_profile() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(p) = run("powerprofilesctl", &["get"]) {
+            let t = p.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Ok(gov) = std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") {
+            let t = gov.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        return run("powercfg", &["/getactivescheme"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+/// Switches the host power profile to performance mode when supported without elevated privileges.
+pub fn enable_performance_power() -> Result<Option<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(cur) = run("powerprofilesctl", &["get"]) else {
+            return Ok(None);
+        };
+        if cur.trim().eq_ignore_ascii_case("performance") {
+            return Ok(Some("System power profile is already set to performance".into()));
+        }
+        let status = std::process::Command::new("powerprofilesctl")
+            .args(["set", "performance"])
+            .status()?;
+        if status.success() {
+            return Ok(Some("Switched system power profile to performance".into()));
+        }
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("powercfg");
+        c.args(["/setactive", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"]);
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let status = c.status()?;
+        if status.success() {
+            return Ok(Some("Switched Windows power plan to High Performance".into()));
+        }
+        return Ok(None);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        Ok(None)
+    }
+}
+
+/// Removes stale `.tmp`/`.part` staging files inside launcher temp/cache directories.
+pub fn clean_launcher_temp(paths: &Paths) -> Result<u64> {
+    let mut freed = 0u64;
+    for dir_name in ["tmp", "cache", "downloads"] {
+        let dir = paths.root.join(dir_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let Ok(entry) = entry else { continue };
+            let p = entry.path();
+            if p.is_file() {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "tmp" | "part") {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(&p).is_ok() {
+                        freed += size;
+                    }
+                }
+            }
+        }
+    }
+    Ok(freed)
 }
 
 pub fn detect() -> Hardware {
@@ -642,5 +875,30 @@ mod tests {
         assert!(report.os.to_lowercase().contains("windows"));
         assert!(!report.processor.is_empty());
         assert!(report.hardware.ram_mb > 0);
+    }
+
+    #[test]
+    fn heavy_process_parser_filters_essential_and_small() {
+        let raw = "  100  1000 1048576 12.5 chromium\n  101  1000  512000  5.0 Hyprland\n  102  1000   20480  1.0 smallapp\n  103  1000  300000  1.2 smcraft-ui\n  104     0  500000  1.0 rootproc\n";
+        let list = parse_ps_processes(raw, 1000, 999);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].pid, 100);
+        assert_eq!(list[0].name, "chromium");
+        assert_eq!(list[0].mem_mb, 1024);
+    }
+
+    #[test]
+    fn clean_launcher_temp_only_removes_tmp_and_part() {
+        let base = std::env::temp_dir().join(format!("smcraft-clean-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = Paths::new(base.clone());
+        std::fs::create_dir_all(base.join("cache")).unwrap();
+        std::fs::write(base.join("cache/dl.part"), vec![1u8; 128]).unwrap();
+        std::fs::write(base.join("cache/keep.json"), vec![2u8; 64]).unwrap();
+        let freed = clean_launcher_temp(&paths).unwrap();
+        assert_eq!(freed, 128);
+        assert!(!base.join("cache/dl.part").exists());
+        assert!(base.join("cache/keep.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -56,6 +56,36 @@ public final class Modules {
     public static void init() {
         if (!ALL.isEmpty()) return;
 
+        ALL.add(new Module("fps", "FPS", "Live in-game FPS counter with dynamic color coding.", "HUD", true, true, 4, 4) {
+            private int lastFps = -1;
+            private String cachedNum = "0";
+
+            @Override
+            public int[] draw(DrawContext c, int x, int y, boolean editing) {
+                MinecraftClient mc = mc();
+                Config cfg = Config.get();
+                var tr = Hud.tr();
+                int fps = mc.getCurrentFps();
+                if (fps != lastFps) {
+                    lastFps = fps;
+                    cachedNum = Integer.toString(fps);
+                }
+                int fpsCol = cfg.dynamicColors
+                        ? Hud.tierColor(fps >= 60 ? 1.0 : fps >= 30 ? 0.5 : 0.1)
+                        : 0xFFF1F5F9;
+                String unit = " FPS";
+                int textW = 8 + tr.getWidth(cachedNum) + tr.getWidth(unit);
+                int h = tr.fontHeight + 7;
+                int totalW = Hud.cardInset() + textW + Hud.cardPadX();
+                int inset = Hud.cardFrame(c, x, y, totalW, h);
+                int cy = y + 4;
+                Hud.dot(c, x + inset, cy + 2, fpsCol);
+                Gfx.text(c, tr, cachedNum, x + inset + 8, cy, fpsCol, cfg.shadow);
+                Gfx.text(c, tr, unit, x + inset + 8 + tr.getWidth(cachedNum), cy, 0xFF94A3B8, cfg.shadow);
+                return size(totalW, h);
+            }
+        });
+
         ALL.add(new Module("coords", "Coordinates", "Color-coded XYZ, facing cardinal badge, and Nether/Overworld portal conversion.", "HUD", false, true, 4, 26) {
             private int lastBx = Integer.MIN_VALUE, lastBy = Integer.MIN_VALUE, lastBz = Integer.MIN_VALUE;
             private Direction lastDir;
@@ -1229,7 +1259,7 @@ public final class Modules {
             }
         });
 
-        ALL.add(new Module("reachdisplay", "Crosshair Reach", "Changes crosshair indicators when an entity is in reach (<=3b), approaching (3-6b), or hit.", "HUD", true, false, 0, 0) {
+        ALL.add(new Module("reachdisplay", "Crosshair Reach", "Shows live target distance below the crosshair and a crisp outlined hitmarker on hit.", "HUD", true, false, 0, 0) {
             @Override
             public void onToggle(boolean on) {
                 Features.reachDisplayOn = on;
@@ -2017,7 +2047,7 @@ public final class Modules {
     public static void applyProfile(String id, MinecraftClient mc) {
         Config cfg = Config.get();
         if ("pvp".equals(id)) {
-            setGroup(true, "cps", "keys", "armor", "effects", "targethealth", "combo", "tnttimer",
+            setGroup(true, "fps", "cps", "keys", "armor", "effects", "targethealth", "combo", "tnttimer",
                     "zoom", "freelook", "sprint", "lowfire", "lowshield", "scoreboardtweaks", "hurtcam", "nobob", "timechanger", "compass");
             setGroup(false, "coords", "biome", "light", "day", "clock", "memory", "invhud", "packdisplay", "saturation", "bossbartweaks", "entitycount");
             cfg.timeMode = 1;
@@ -2025,7 +2055,7 @@ public final class Modules {
             cfg.hideScoreboard = false;
             Chat.info("Applied PvP Minimal profile.");
         } else if ("smp".equals(id)) {
-            setGroup(true, "coords", "ping", "armor", "effects", "direction", "biome", "compass", "session",
+            setGroup(true, "fps", "coords", "ping", "armor", "effects", "direction", "biome", "compass", "session",
                     "shulkerpreview", "zoom", "freelook", "fullbright", "sprint", "waypoint", "lowfire", "lowshield");
             setGroup(false, "timechanger", "weatherchanger", "tnttimer", "combo", "bossbartweaks", "nobob");
             cfg.timeMode = 0;

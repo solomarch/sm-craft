@@ -67,10 +67,22 @@ fn jars_in(dir: &Path, mc: &str) -> Vec<(Vec<u64>, std::time::SystemTime, PathBu
     out
 }
 
+fn is_workspace_jar(p: &Path) -> bool {
+    let mut prev = "";
+    for c in p.components() {
+        let s = c.as_os_str().to_string_lossy();
+        if prev == "client-mod" && (s == "dist" || s == "build") {
+            return true;
+        }
+        prev = if s == "client-mod" { "client-mod" } else { "" };
+    }
+    false
+}
+
 /// Looks for the jar of this Minecraft version in SOLOCRAFT_CLIENT_JAR, <data>/client/ (where the
 /// install script puts downloads) and `client-mod/dist` or `build/libs` next to / above the app or the
-/// working directory. When several are found the HIGHEST VERSION wins (then the newest file), so a
-/// freshly built jar is never hidden by an older downloaded one.
+/// working directory. When several are found the HIGHEST VERSION wins (then local workspace builds,
+/// then newest file), so a freshly built jar is never hidden by an older downloaded one.
 pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
     find_jar_info(paths, mc).map(|(_, p)| p)
 }
@@ -107,7 +119,10 @@ fn find_jar_info(paths: &Paths, mc: &str) -> Option<(Vec<u64>, PathBuf)> {
             cur = d.parent();
         }
     }
-    cands.into_iter().max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1))).map(|c| (c.0, c.2))
+    cands
+        .into_iter()
+        .max_by(|a, b| a.0.cmp(&b.0).then(is_workspace_jar(&a.2).cmp(&is_workspace_jar(&b.2))).then(a.1.cmp(&b.1)))
+        .map(|c| (c.0, c.2))
 }
 
 fn remote_sync_cache() -> &'static Mutex<HashMap<String, Instant>> {
@@ -171,6 +186,9 @@ pub async fn sync_latest(paths: &Paths, mc: &str, force: bool) -> Result<bool> {
     };
 
     if let Some((local_ver, local_path)) = find_jar_info(paths, mc) {
+        if is_workspace_jar(&local_path) && local_ver >= remote_ver {
+            return Ok(false);
+        }
         let same_size = asset.size == 0
             || std::fs::metadata(&local_path).map(|m| m.len() == asset.size).unwrap_or(false);
         if local_ver > remote_ver || (local_ver == remote_ver && same_size) {
@@ -456,5 +474,12 @@ mod tests {
         i.loader = "forge".into();
         i.mc_version = "1.21.4".into();
         assert!(!status(&paths, &i).supported);
+    }
+
+    #[test]
+    fn recognizes_workspace_client_jars() {
+        assert!(is_workspace_jar(Path::new("/repo/client-mod/dist/solocraft-client-1.21.x-1.7.0.jar")));
+        assert!(is_workspace_jar(Path::new("/repo/client-mod/build/libs/solocraft-client-1.21.x-1.7.0.jar")));
+        assert!(!is_workspace_jar(Path::new("/home/user/.local/share/SoloCraft/client/solocraft-client-1.21.x-1.7.0.jar")));
     }
 }

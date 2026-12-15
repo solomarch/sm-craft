@@ -119,3 +119,14 @@ pub fn items(engine: &Engine) -> Vec<Item> {
     l.sort_by_key(|i| i.name.to_lowercase());
     l.into_iter().map(|i| Item { label: format!("{} ({} {})", i.name, i.loader, i.mc_version), id: i.id }).collect()
 }
+
+pub const TIERS: [(&str, &str, &str); 4] = [
+    ("potato", "Potato", "Weak or old PC: short distances, minimal particles, lowest memory use."),
+    ("balanced", "Balanced", "Mid-range PC: smooth with good looks."),
+    ("performance", "Performance+", "Strong PC: high FPS with crisp quality and longer view distance."),
+    ("maxfps", "Max FPS", "Competitive unlocked FPS: VSync off, AO & shadows off, minimal particles & tight Sodium threads."),
+];
+
+pub fn tier_name(id: &str) -> &str {
+    TIERS.iter().find(|t| t.0 == id).map(|t| t.1).unwrap_or(id)
+}

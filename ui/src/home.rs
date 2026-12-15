@@ -247,7 +247,7 @@ impl State {
 
     pub fn view<'a>(&'a self, engine: Option<&'a Engine>, run: &'a Run) -> Element<'a, Msg> {
         let sel = self.selected.as_ref().and_then(|id| self.instances.iter().find(|i| &i.id == id));
-        let active = |id: &str| {
+        let active = move |id: &str| {
             engine.is_some_and(|e| e.is_running(id)) || matches!(run.states.get(id).map(|s| s.state.as_str()), Some("preparing" | "downloading" | "launching" | "running"))
         };
         let total_week: u64 = self.week.iter().map(|d| d.secs).sum();
@@ -273,14 +273,15 @@ impl State {
                     .into()
             }
         };
-        let mut badges = row![badge].spacing(7).align_y(iced::Center);
+        let mut badge_els: Vec<Element<Msg>> = vec![badge];
         if let Some(i) = sel {
-            badges = badges.push(stage_chip(loader_label(i)));
-            badges = badges.push(stage_chip(format!("{} RAM", fmt_ram_gb(i.max_ram_mb))));
+            badge_els.push(stage_chip(loader_label(i)));
+            badge_els.push(stage_chip(format!("{} RAM", fmt_ram_gb(i.max_ram_mb))));
         }
-        badges = badges.push(stage_chip("Right Shift HUD".into()));
+        badge_els.push(stage_chip("Right Shift HUD".into()));
+        let badges = iced::widget::Row::with_children(badge_els).spacing(7).wrap().vertical_spacing(6.0);
 
-        let title = text(sel.map(|i| i.name.as_str()).unwrap_or("SM Craft Client")).size(42).font(theme::bold());
+        let title = text(sel.map(|i| i.name.as_str()).unwrap_or("SM Craft Client")).size(38).font(theme::bold());
         let sub = text(match sel {
             Some(i) => format!("Minecraft {} · Last played {} · Pure client HUD & external root FPS tuning.", i.mc_version, ago(i.last_played)),
             None => "Pick any version, fetch Java automatically, allocate custom RAM, and launch in one click.".into(),
@@ -289,38 +290,41 @@ impl State {
         .color(theme::MUTED);
 
         let cta = |ic: &'static str, label: &'static str, stop: bool, m: Msg| -> Element<Msg> {
-            button(row![icons::icon(ic, 16.0, Color::WHITE), text(label).size(14).font(theme::bold())].spacing(9).align_y(iced::Center))
-                .padding([13, 26])
+            button(row![icons::icon(ic, 16.0, Color::WHITE), text(label).size(14).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(9).align_y(iced::Center))
+                .padding([13, 22])
                 .style(theme::launch_cta(stop))
                 .on_press(m)
                 .into()
         };
-        let mut cluster = row![].spacing(8).align_y(iced::Center);
+        let mut cluster_els: Vec<Element<Msg>> = Vec::new();
         match sel {
-            Some(i) if running => cluster = cluster.push(cta("stop", "STOP GAME", true, Msg::Stop(i.id.clone()))),
-            Some(i) => cluster = cluster.push(cta("play", "LAUNCH GAME", false, Msg::Play(i.id.clone()))),
-            None => cluster = cluster.push(cta("plus", "CREATE PROFILE", false, Msg::Go(Nav::NewInstance))),
+            Some(i) if running => cluster_els.push(cta("stop", "STOP GAME", true, Msg::Stop(i.id.clone()))),
+            Some(i) => cluster_els.push(cta("play", "LAUNCH GAME", false, Msg::Play(i.id.clone()))),
+            None => cluster_els.push(cta("plus", "CREATE PROFILE", false, Msg::Go(Nav::NewInstance))),
         }
         if let Some(i) = sel {
-            let items: Vec<Item> = self.instances.iter().map(|x| Item { id: x.id.clone(), label: format!("{} · {}", x.name, x.mc_version) }).collect();
+            let items: Vec<Item> = self.instances.iter().map(|x| Item { id: x.id.clone(), label: format!("{} · {}", truncate_label(&x.name, 20), x.mc_version) }).collect();
             let cur = items.iter().find(|x| x.id == i.id).cloned();
-            cluster = cluster.push(pick_list(items, cur, Msg::Pick).padding([14, 14]).width(210).style(theme::pick));
+            cluster_els.push(pick_list(items, cur, Msg::Pick).padding([13, 14]).width(240).style(theme::pick).into());
         }
+        let cluster = iced::widget::Row::with_children(cluster_els).spacing(8).wrap().vertical_spacing(8.0);
 
         let dp = |ic: &'static str, label: &'static str, m: Option<Msg>| -> Element<Msg> {
-            let b = button(row![icons::icon(ic, 13.0, theme::MUTED), text(label).size(12).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([7, 12]).style(theme::dock_pill);
+            let b = button(row![icons::icon(ic, 13.0, theme::MUTED), text(label).size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([7, 12]).style(theme::dock_pill);
             match m {
                 Some(m) => b.on_press(m).into(),
                 None => b.into(),
             }
         };
-        let actions = row![
+        let actions = iced::widget::Row::with_children(vec![
             dp("bolt", "FPS & RAM Lab", Some(Msg::Go(Nav::Fps))),
             dp("puzzle", "Mods", sel.map(|_| Msg::Go(Nav::Mods))),
             dp("refresh", "Import Launchers", Some(Msg::Go(Nav::Import))),
             dp("folder", "Folder", sel.map(|i| Msg::OpenFolder(i.id.clone()))),
-        ]
-        .spacing(7);
+        ])
+        .spacing(7)
+        .wrap()
+        .vertical_spacing(7.0);
 
         let cmd = column![badges, title, sub, container(cluster).padding(iced::Padding { top: 4.0, ..Default::default() }), actions].spacing(12);
 
@@ -346,9 +350,9 @@ impl State {
             card = card.push(text(n).size(10).color(theme::DANGER));
         }
         let card = container(card).padding([13, 14]).width(Fill).style(theme::avatar_card);
-        let right = container(card).width(260).padding(iced::Padding { top: 26.0, ..Default::default() });
+        let right = container(card).width(240).padding(iced::Padding { top: 24.0, ..Default::default() });
 
-        let content = row![container(cmd).width(Fill).center_y(Fill), right].spacing(20).height(Fill);
+        let content = row![container(cmd).width(Fill).center_y(Fill), right].spacing(18).height(Fill);
         let scene_btn = container(
             button(text(backdrop.1).size(11).font(theme::bold())).padding([5, 10]).style(theme::pill_btn).on_press(Msg::Scene),
         )
@@ -365,67 +369,87 @@ impl State {
             .push(container(Space::new()).width(Fill).height(Fill).style(theme::scrim_v))
             .push(container(content).padding([26, 28]).width(Fill).height(Fill))
             .push(scene_btn);
-        let hero = container(hero).width(Fill).height(372).clip(true).style(theme::hero_frame);
+        let hero = container(hero).width(Fill).height(392).clip(true).style(theme::hero_frame);
 
         // ---------------- Profiles
-        let mut profile_cells: Vec<Element<Msg>> = Vec::new();
-        // rebuild: card + overlayed play button per instance
-        for (idx, i) in self.instances.iter().take(4).enumerate() {
-            let on = self.selected.as_deref() == Some(i.id.as_str());
-            let act = active(&i.id);
-            let art = { let f = &FEATURED[idx % FEATURED.len()]; (f.0.clone(), f.2) };
-            let top = row![
-                container(text(loader_label(i)).size(10.5).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::tag_chip),
-                Space::new().width(Fill),
-                if act { Element::from(container(text("RUNNING").size(10).font(theme::bold()).color(Color::from_rgb(0.02, 0.18, 0.086))).padding([2, 7]).style(theme::live_badge)) } else { Space::new().into() },
-            ]
-            .align_y(iced::Center);
-            let foot = row![
-                column![text(&i.name).size(14).font(theme::bold()), text(format!("{} · {} · {}", i.mc_version, fmt_ram_gb(i.max_ram_mb), ago(i.last_played))).size(11).color(theme::MUTED)].spacing(2).width(Fill),
-                Space::new().width(34).height(34),
-            ]
-            .align_y(iced::alignment::Vertical::Bottom)
-            .spacing(8);
-            let body = Stack::new()
-                .push(cover(art.0, art.1))
-                .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim(0.65)))
-                .push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
-                    background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15)).add_stop(1.0, Color::from_rgba(0.055, 0.075, 0.125, 0.94))).into()),
-                    ..Default::default()
-                }))
-                .push(container(column![top, Space::new().height(Fill), foot].height(Fill)).padding([11, 13]).width(Fill).height(Fill));
-            let bg = container(body).width(Fill).height(132).clip(true).style(|_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgb(0.055, 0.075, 0.125))),
-                border: iced::Border { radius: 14.0.into(), ..Default::default() },
-                ..Default::default()
-            });
-            let click = button(Space::new().width(Fill).height(132)).width(Fill).height(132).padding(0).style(theme::card_border(on)).on_press(Msg::SelectCard(i.id.clone()));
-            let pic: Element<'static, Msg> = icons::icon(if act { "stop" } else { "play" }, 15.0, Color::WHITE).into();
-            let play = container(
-                button(container(pic).center_x(Fill).center_y(Fill))
-                    .width(34)
-                    .height(34)
-                    .style(theme::prof_play)
-                    .on_press(if act { Msg::Stop(i.id.clone()) } else { Msg::Play(i.id.clone()) }),
-            )
-            .width(Fill)
-            .height(132)
-            .padding(iced::Padding { right: 13.0, bottom: 11.0, top: 0.0, left: 0.0 })
-            .align_x(iced::alignment::Horizontal::Right)
-            .align_y(iced::alignment::Vertical::Bottom);
-            profile_cells.push(Stack::new().push(bg).push(click).push(play).width(Fill).height(132).into());
-        }
-        let mut prow = row![].spacing(14);
-        for c in profile_cells {
-            prow = prow.push(container(c).width(Fill));
-        }
-        prow = prow.push(
-            button(container(column![icons::icon("plus", 18.0, theme::MUTED), text("New Profile").size(13).font(theme::bold())].spacing(7).align_x(iced::Center)).center_x(Fill).center_y(Fill))
-                .width(Fill)
-                .height(132)
-                .style(theme::add_card)
-                .on_press(Msg::Go(Nav::NewInstance)),
-        );
+        let prof_count = self.instances.len().min(4);
+        let prof_indices: Vec<Option<usize>> = (0..prof_count).map(Some).chain(std::iter::once(None)).collect();
+        let prow: Element<'a, Msg> = responsive(move |size| {
+            let cols = (((size.width + 14.0) / 215.0).floor() as usize).clamp(1, 5);
+            let mut g = column![].spacing(14);
+            for chunk in prof_indices.chunks(cols) {
+                let mut r = row![].spacing(14);
+                for slot in chunk {
+                    let cell: Element<'a, Msg> = match *slot {
+                        Some(idx) => {
+                            let i = &self.instances[idx];
+                            let on = self.selected.as_deref() == Some(i.id.as_str());
+                            let act = active(&i.id);
+                            let art = { let f = &FEATURED[idx % FEATURED.len()]; (f.0.clone(), f.2) };
+                            let top = row![
+                                container(text(loader_label(i)).size(10.5).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::tag_chip),
+                                Space::new().width(Fill),
+                                if act { Element::from(container(text("RUNNING").size(10).font(theme::bold()).color(Color::from_rgb(0.02, 0.18, 0.086))).padding([2, 7]).style(theme::live_badge)) } else { Space::new().into() },
+                            ]
+                            .align_y(iced::Center);
+                            let foot = row![
+                                column![
+                                    text(truncate_label(&i.name, 26)).size(13.5).font(theme::bold()),
+                                    text(format!("{} · {} · {}", i.mc_version, fmt_ram_gb(i.max_ram_mb), ago(i.last_played))).size(11).color(theme::MUTED),
+                                ]
+                                .spacing(2)
+                                .width(Fill),
+                                Space::new().width(40).height(34),
+                            ]
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .spacing(8);
+                            let body = Stack::new()
+                                .push(cover(art.0, art.1))
+                                .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim(0.65)))
+                                .push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
+                                    background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15)).add_stop(1.0, Color::from_rgba(0.055, 0.075, 0.125, 0.94))).into()),
+                                    ..Default::default()
+                                }))
+                                .push(container(column![top, Space::new().height(Fill), foot].height(Fill)).padding([11, 13]).width(Fill).height(Fill));
+                            let bg = container(body).width(Fill).height(132).clip(true).style(|_| container::Style {
+                                background: Some(iced::Background::Color(Color::from_rgb(0.055, 0.075, 0.125))),
+                                border: iced::Border { radius: 14.0.into(), ..Default::default() },
+                                ..Default::default()
+                            });
+                            let click = button(Space::new().width(Fill).height(132)).width(Fill).height(132).padding(0).style(theme::card_border(on)).on_press(Msg::SelectCard(i.id.clone()));
+                            let pic: Element<'static, Msg> = icons::icon(if act { "stop" } else { "play" }, 15.0, Color::WHITE).into();
+                            let play = container(
+                                button(container(pic).center_x(Fill).center_y(Fill))
+                                    .width(34)
+                                    .height(34)
+                                    .style(theme::prof_play)
+                                    .on_press(if act { Msg::Stop(i.id.clone()) } else { Msg::Play(i.id.clone()) }),
+                            )
+                            .width(Fill)
+                            .height(132)
+                            .padding(iced::Padding { right: 13.0, bottom: 11.0, top: 0.0, left: 0.0 })
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom);
+                            Stack::new().push(bg).push(click).push(play).width(Fill).height(132).into()
+                        }
+                        None => button(container(column![icons::icon("plus", 18.0, theme::MUTED), text("New Profile").size(13).font(theme::bold())].spacing(7).align_x(iced::Center)).center_x(Fill).center_y(Fill))
+                            .width(Fill)
+                            .height(132)
+                            .style(theme::add_card)
+                            .on_press(Msg::Go(Nav::NewInstance))
+                            .into(),
+                    };
+                    r = r.push(container(cell).width(Fill));
+                }
+                for _ in chunk.len()..cols {
+                    r = r.push(Space::new().width(Fill));
+                }
+                g = g.push(r);
+            }
+            g.into()
+        })
+        .height(Length::Shrink)
+        .into();
         let profiles = column![
             row![section("PROFILES"), Space::new().width(Fill), button(text("Manage All").size(11.5).font(theme::bold())).padding([5, 11]).style(theme::sec_btn).on_press(Msg::Go(Nav::Instances))].align_y(iced::Center),
             prow,
@@ -433,59 +457,76 @@ impl State {
         .spacing(10);
 
         // ---------------- PLAYTIME + NEWS
-        let max = self.week.iter().map(|d| d.secs).max().unwrap_or(0).max(1);
-        let n = self.week.len();
-        let mut bars = row![].spacing(8).align_y(iced::alignment::Vertical::Bottom).height(112);
-        let mut labels = row![].spacing(8);
-        for (k, d) in self.week.iter().enumerate() {
-            let pct = (d.secs as f32 / max as f32 * 100.0).max(4.0);
-            let h = (pct / 100.0 * 104.0).max(6.0);
-            let c = if k + 1 == n { theme::CYAN } else { Color::from_rgba(0.22 * 0.4 + 0.07 * 0.6, 0.74 * 0.4 + 0.08 * 0.6, 0.97 * 0.4 + 0.12 * 0.6, 1.0) };
-            bars = bars.push(
-                column![Space::new().height(Fill), container(Space::new()).width(Fill).height(h).style(move |_| container::Style {
-                    background: Some(c.into()),
-                    border: iced::Border { radius: iced::border::Radius { top_left: 4.0, top_right: 4.0, bottom_right: 0.0, bottom_left: 0.0 }, ..Default::default() },
-                    ..Default::default()
-                })]
-                .width(Fill)
-                .height(112),
-            );
-            labels = labels.push(container(text(weekday(&d.date)).size(10.5).color(theme::MUTED)).width(Fill).center_x(Fill));
-        }
-        let playtime = column![
-            row![text("PLAYTIME").size(11).font(theme::bold()).color(theme::DIM), Space::new().width(Fill), text(format!("7 days · {}", dur(total_week))).size(11).font(theme::bold()).color(theme::MUTED)],
-            container(bars).padding(iced::Padding { top: 8.0, ..Default::default() }),
-            labels,
-        ]
-        .spacing(10);
-        let playtime = container(playtime).padding(15).width(Fill).style(theme::panel);
-
-        let mut news_col = column![text("MINECRAFT NEWS").size(11).font(theme::bold()).color(theme::DIM)].spacing(10);
-        match &self.news {
-            None => news_col = news_col.push(text("Loading…").size(12).color(theme::MUTED)),
-            Some(v) if v.is_empty() => news_col = news_col.push(text("Can't load the news right now.").size(12).color(theme::MUTED)),
-            Some(v) => {
-                let mut list = column![];
-                for (k, nw) in v.iter().enumerate() {
-                    let ver = if !nw.version.is_empty() && !nw.title.contains(&nw.version) { nw.version.clone() } else { String::new() };
-                    let meta = [ver, dmy(&nw.date)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                    let r = row![
-                        container(text(if nw.kind.is_empty() { "Patch notes".to_string() } else { nw.kind.clone() }).size(10.5).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::tag_chip),
-                        text(&nw.title).size(14).font(theme::bold()).width(Fill),
-                        text(meta).size(11.5).color(theme::MUTED),
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center);
-                    list = list.push(container(r).padding([8, 0]).width(Fill));
-                    if k + 1 < v.len() {
-                        list = list.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
-                    }
-                }
-                news_col = news_col.push(list);
+        let make_playtime = move || -> Element<'a, Msg> {
+            let max = self.week.iter().map(|d| d.secs).max().unwrap_or(0).max(1);
+            let n = self.week.len();
+            let mut bars = row![].spacing(8).align_y(iced::alignment::Vertical::Bottom).height(112);
+            let mut labels = row![].spacing(8);
+            for (k, d) in self.week.iter().enumerate() {
+                let pct = (d.secs as f32 / max as f32 * 100.0).max(4.0);
+                let h = (pct / 100.0 * 104.0).max(6.0);
+                let c = if k + 1 == n { theme::CYAN } else { Color::from_rgba(0.22 * 0.4 + 0.07 * 0.6, 0.74 * 0.4 + 0.08 * 0.6, 0.97 * 0.4 + 0.12 * 0.6, 1.0) };
+                bars = bars.push(
+                    column![Space::new().height(Fill), container(Space::new()).width(Fill).height(h).style(move |_| container::Style {
+                        background: Some(c.into()),
+                        border: iced::Border { radius: iced::border::Radius { top_left: 4.0, top_right: 4.0, bottom_right: 0.0, bottom_left: 0.0 }, ..Default::default() },
+                        ..Default::default()
+                    })]
+                    .width(Fill)
+                    .height(112),
+                );
+                labels = labels.push(container(text(weekday(&d.date)).size(10.5).color(theme::MUTED)).width(Fill).center_x(Fill));
             }
-        }
-        let news = container(news_col).padding(15).width(Fill).style(theme::panel);
-        let two = row![container(playtime).width(Fill), container(news).width(Fill)].spacing(14).align_y(iced::alignment::Vertical::Top);
+            let playtime = column![
+                row![text("PLAYTIME").size(11).font(theme::bold()).color(theme::DIM), Space::new().width(Fill), text(format!("7 days · {}", dur(total_week))).size(11).font(theme::bold()).color(theme::MUTED)],
+                container(bars).padding(iced::Padding { top: 8.0, ..Default::default() }),
+                labels,
+            ]
+            .spacing(10);
+            container(playtime).padding(15).width(Fill).style(theme::panel).into()
+        };
+
+        let make_news = move || -> Element<'a, Msg> {
+            let mut news_col = column![text("MINECRAFT NEWS").size(11).font(theme::bold()).color(theme::DIM)].spacing(10);
+            match &self.news {
+                None => news_col = news_col.push(text("Loading…").size(12).color(theme::MUTED)),
+                Some(v) if v.is_empty() => news_col = news_col.push(text("Can't load the news right now.").size(12).color(theme::MUTED)),
+                Some(v) => {
+                    let mut list = column![];
+                    for (k, nw) in v.iter().enumerate() {
+                        let ver = if !nw.version.is_empty() && !nw.title.contains(&nw.version) { nw.version.clone() } else { String::new() };
+                        let meta = [ver, dmy(&nw.date)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let r = column![
+                            row![
+                                container(text(if nw.kind.is_empty() { "Patch notes".to_string() } else { nw.kind.clone() }).size(10.5).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::tag_chip),
+                                Space::new().width(Fill),
+                                text(meta).size(11.5).color(theme::MUTED),
+                            ]
+                            .spacing(8)
+                            .align_y(iced::Center),
+                            text(&nw.title).size(14).font(theme::bold()),
+                        ]
+                        .spacing(5);
+                        list = list.push(container(r).padding([8, 0]).width(Fill));
+                        if k + 1 < v.len() {
+                            list = list.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+                        }
+                    }
+                    news_col = news_col.push(list);
+                }
+            }
+            container(news_col).padding(15).width(Fill).style(theme::panel).into()
+        };
+
+        let two: Element<'a, Msg> = responsive(move |size| {
+            if size.width >= 760.0 {
+                row![container(make_playtime()).width(Fill), container(make_news()).width(Fill)].spacing(14).align_y(iced::alignment::Vertical::Top).into()
+            } else {
+                column![make_playtime(), make_news()].spacing(14).into()
+            }
+        })
+        .height(Length::Shrink)
+        .into();
 
         // ---------------- Popular Modpacks
         let pop_head = row![section("POPULAR MODPACKS"), Space::new().width(Fill), text("One-click Modrinth install").size(11.5).color(theme::DIM)].align_y(iced::Center);
@@ -535,28 +576,32 @@ impl State {
             let frame = container(body).width(Fill).height(Length::Fixed(138.0)).clip(true).style(|_| container::Style { border: iced::Border { color: theme::EDGE, width: 1.0, radius: 14.0.into() }, ..Default::default() });
             button(frame).padding(0).width(Fill).style(|_, _| button::Style::default()).on_press(m).into()
         };
-        let mut cells: Vec<Element<Msg>> = Vec::new();
-        if self.shots.is_empty() {
-            for (i, (h, t, d)) in FEATURED.iter().enumerate() {
-                cells.push(shot_card(h.clone(), *d, (*t).to_string(), Some("Preview"), Msg::PreviewFeatured(i)));
-            }
-        } else {
-            for (i, (s, h, d)) in self.shots.iter().enumerate() {
-                cells.push(shot_card(h.clone(), *d, s.name.clone(), None, Msg::PreviewShot(i)));
-            }
-        }
-        let mut grid = column![].spacing(14);
-        let mut it = cells.into_iter().peekable();
-        while it.peek().is_some() {
-            let mut r = row![].spacing(14);
-            for _ in 0..4 {
-                match it.next() {
-                    Some(c) => r = r.push(container(c).width(Fill)),
-                    None => r = r.push(Space::new().width(Fill)),
+        let shot_count = if self.shots.is_empty() { FEATURED.len() } else { self.shots.len() };
+        let shot_indices: Vec<usize> = (0..shot_count).collect();
+        let grid: Element<'a, Msg> = responsive(move |size| {
+            let cols = (((size.width + 14.0) / 220.0).floor() as usize).clamp(1, 4);
+            let mut g = column![].spacing(14);
+            for chunk in shot_indices.chunks(cols) {
+                let mut r = row![].spacing(14);
+                for &idx in chunk {
+                    let cell = if self.shots.is_empty() {
+                        let (h, t, d) = &FEATURED[idx];
+                        shot_card(h.clone(), *d, (*t).to_string(), Some("Preview"), Msg::PreviewFeatured(idx))
+                    } else {
+                        let (s, h, d) = &self.shots[idx];
+                        shot_card(h.clone(), *d, s.name.clone(), None, Msg::PreviewShot(idx))
+                    };
+                    r = r.push(container(cell).width(Fill));
                 }
+                for _ in chunk.len()..cols {
+                    r = r.push(Space::new().width(Fill));
+                }
+                g = g.push(r);
             }
-            grid = grid.push(r);
-        }
+            g.into()
+        })
+        .height(Length::Shrink)
+        .into();
         let shots_block = column![shots_head, grid].spacing(10);
 
         let page = scrollable(
@@ -613,7 +658,18 @@ fn section<'a>(t: &'a str) -> Element<'a, Msg> {
 }
 
 fn stage_chip<'a>(t: String) -> Element<'a, Msg> {
-    container(text(t).size(11).font(theme::bold()).color(theme::MUTED)).padding([0, 10]).height(24).center_y(24).style(theme::chip).into()
+    container(text(t).size(11).font(theme::bold()).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).padding([0, 10]).height(24).center_y(24).style(theme::chip).into()
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn stat_tile<'a>(v: String, l: &'a str) -> Element<'a, Msg> {

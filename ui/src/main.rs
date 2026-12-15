@@ -43,6 +43,7 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .theme(|_: &App| -> Theme { theme::penumbra() })
         .window_size((1180.0, 740.0))
+        .exit_on_close_request(false)
         .run()
 }
 
@@ -150,6 +151,9 @@ struct App {
     upd: Upd,
     page_at: Instant,
     modal_at: Instant,
+    boot_at: Instant,
+    closing_at: Option<Instant>,
+    launch_anim: Option<(String, Instant)>,
     t0: Instant,
     lite: bool,
 }
@@ -177,9 +181,8 @@ enum Msg {
     Key(Key),
     Palette(String),
     PaletteRun(Cmd),
-    #[allow(dead_code)]
-    ClosePalette,
     OpenPalette,
+    CloseReq,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -191,7 +194,30 @@ pub enum Key {
 impl App {
     fn boot() -> (Self, Task<Msg>) {
         let loc = storage::resolve();
-        let mut app = App { engine: None, fatal: None, warning: loc.warning.clone(), tab: if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home }, home: None, inst: None, mods: None, tools: None, fps: None, set: None, run: Run::default(), toasts: vec![], palette: None, last_state: HashMap::new(), upd: Upd::None, page_at: Instant::now(), modal_at: Instant::now(), t0: Instant::now(), lite: false };
+        let mut app = App {
+            engine: None,
+            fatal: None,
+            warning: loc.warning.clone(),
+            tab: if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home },
+            home: None,
+            inst: None,
+            mods: None,
+            tools: None,
+            fps: None,
+            set: None,
+            run: Run::default(),
+            toasts: vec![],
+            palette: None,
+            last_state: HashMap::new(),
+            upd: Upd::None,
+            page_at: Instant::now(),
+            modal_at: Instant::now(),
+            boot_at: Instant::now(),
+            closing_at: None,
+            launch_anim: None,
+            t0: Instant::now(),
+            lite: false,
+        };
         match Engine::new(loc.root) {
             Ok(engine) => {
                 app.inst = Some(instances::State::new(&engine));
@@ -240,6 +266,7 @@ impl App {
     fn subscription(&self) -> iced::Subscription<Msg> {
         iced::Subscription::batch([
             iced::Subscription::run(engine_events).map(Msg::Engine),
+            iced::window::close_requests().map(|_| Msg::CloseReq),
             iced::event::listen_with(|ev, _, _| match ev {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Msg::FileDropped(p)),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
@@ -254,6 +281,23 @@ impl App {
         ])
     }
 
+    fn boot_t(&self) -> f32 {
+        if self.lite { 1.0 } else { (self.boot_at.elapsed().as_secs_f32() / 0.42).min(1.0) }
+    }
+
+    fn close_t(&self) -> f32 {
+        match self.closing_at {
+            None => 0.0,
+            Some(at) => if self.lite { 1.0 } else { (at.elapsed().as_secs_f32() / 0.24).min(1.0) },
+        }
+    }
+
+    fn launching_active(&self) -> bool {
+        let busy_run = self.run.states.values().any(|s| matches!(s.state.as_str(), "preparing" | "downloading" | "launching"));
+        let recent_started = self.launch_anim.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 1.8);
+        busy_run || recent_started
+    }
+
     fn page_t(&self) -> f32 {
         if self.lite { 1.0 } else { (self.page_at.elapsed().as_secs_f32() / 0.24).min(1.0) }
     }
@@ -264,7 +308,8 @@ impl App {
 
     /// Frames are only driven while something is moving, so an idle launcher costs nothing.
     fn animating(&self) -> bool {
-        !self.lite && (self.page_t() < 1.0 || (self.mods.is_some() && self.modal_t() < 1.0) || matches!(self.upd, Upd::Installing(_)))
+        self.closing_at.is_some()
+            || (!self.lite && (self.boot_t() < 1.0 || self.page_t() < 1.0 || self.launching_active() || (self.mods.is_some() && self.modal_t() < 1.0) || matches!(self.upd, Upd::Installing(_))))
     }
 
     fn start_update(&mut self, ver: String) -> Task<Msg> {
@@ -327,6 +372,8 @@ impl App {
 
     fn launch(&mut self, id: String) -> Task<Msg> {
         let Some(engine) = self.engine.clone() else { return Task::none() };
+        let name = engine.store.get_instance(&id).map(|i| i.name).unwrap_or_else(|_| "Minecraft".into());
+        self.launch_anim = Some((name, Instant::now()));
         self.run.logs.remove(&id);
         self.run.progress = None;
         let (tx, rx) = mpsc::unbounded();
@@ -392,7 +439,11 @@ impl App {
                     return t0;
                 }
                 if t == Tab::Settings {
-                    return self.ensure_settings();
+                    let t0 = self.ensure_settings();
+                    if let (Some(s), Some(e)) = (&mut self.set, &self.engine) {
+                        s.refresh_targets(e);
+                    }
+                    return t0;
                 }
                 if t == Tab::Home {
                     return self.ensure_home();
@@ -430,8 +481,20 @@ impl App {
                 if matches!(m, settings::Msg::OpenUpdate) {
                     return self.update_inner(Msg::UpdateNow);
                 }
+                if matches!(m, settings::Msg::OpenFpsLab) {
+                    return self.update_inner(Msg::Tab(Tab::Fps));
+                }
+                if matches!(m, settings::Msg::Quit) {
+                    return self.begin_close();
+                }
                 if let settings::Msg::Lite(v) = &m {
                     self.lite = *v;
+                }
+                if let settings::Msg::OptimizeDone(_, Ok(out)) = &m {
+                    self.lite = out.lite_mode;
+                    if let (Some(e), Some(i)) = (&self.engine, &mut self.inst) {
+                        i.list = e.store.list_instances();
+                    }
                 }
                 if let (Some(e), Some(s)) = (&self.engine, &mut self.set) {
                     return s.update(e, m).map(Msg::Set);
@@ -585,10 +648,17 @@ impl App {
                     let prev = self.last_state.insert(st.instance_id.clone(), st.state.clone());
                     if prev.as_deref() != Some(st.state.as_str()) {
                         match st.state.as_str() {
-                            "running" => self.toast(true, format!("{name} is running")),
-                            "crashed" => self.toast(false, format!("{name} closed unexpectedly. Open its logs from FPS Lab.")),
-                            "error" => self.toast(false, format!("{name} could not start: {}", st.detail)),
+                            "running" => {
+                                self.launch_anim = Some((name.clone(), Instant::now()));
+                                self.toast(true, format!("{name} is running"));
+                            }
+                            "stopped" | "crashed" | "error" => self.launch_anim = None,
                             _ => {}
+                        }
+                        if matches!(st.state.as_str(), "crashed") {
+                            self.toast(false, format!("{name} closed unexpectedly. Open its logs from FPS Lab."));
+                        } else if matches!(st.state.as_str(), "error") {
+                            self.toast(false, format!("{name} could not start: {}", st.detail));
                         }
                     }
                     self.run.states.insert(st.instance_id.clone(), st);
@@ -609,7 +679,12 @@ impl App {
                 }
                 self.toasts.retain(|t| t.ttl > 0);
             }
-            Msg::Frame => {}
+            Msg::Frame => {
+                if self.closing_at.is_some() && self.close_t() >= 1.0 {
+                    return iced::exit();
+                }
+            }
+            Msg::CloseReq => return self.begin_close(),
             Msg::UpdChecked(r) => {
                 if let Ok(u) = r {
                     if u.available {
@@ -663,7 +738,6 @@ impl App {
                 }
             }
             Msg::OpenPalette => self.palette = Some(String::new()),
-            Msg::ClosePalette => self.palette = None,
             Msg::Key(Key::CtrlK) => self.palette = if self.palette.is_some() { None } else { Some(String::new()) },
             Msg::Key(Key::Escape) => {
                 self.palette = None;
@@ -793,6 +867,9 @@ impl App {
         if let Some(b) = self.update_banner() {
             body = body.push(b);
         }
+        if let Some(lb) = self.launch_banner() {
+            body = body.push(lb);
+        }
         // page transition: slide up 12px and fade in from the window colour
         let pt = ease(self.page_t());
         let page: Element<Msg> = if pt < 1.0 {
@@ -840,9 +917,22 @@ impl App {
         let statusbar = container(sb).padding([8, 16]).width(Fill).style(theme::bar);
 
         let main = column![topbar, container(body).width(Fill).height(Fill).padding([4, 0]), statusbar].spacing(10).width(Fill);
-        let layout: Element<Msg> = container(row![rail, main].spacing(12)).padding(12).width(Fill).height(Fill).into();
+        let bt = ease(self.boot_t());
+        let base_layout: Element<Msg> = container(row![rail, main].spacing(12)).padding(12).width(Fill).height(Fill).into();
+        let layout: Element<Msg> = if bt < 1.0 {
+            let boot_veil = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, (1.0 - bt) * 0.95))),
+                ..Default::default()
+            });
+            iced::widget::Stack::new()
+                .push(container(base_layout).width(Fill).height(Fill).padding(iced::Padding { top: (1.0 - bt) * 16.0, ..Default::default() }))
+                .push(boot_veil)
+                .into()
+        } else {
+            base_layout
+        };
 
-        // ---- overlays: Mods window, toasts and the command palette
+        // ---- overlays: Mods window, toasts, command palette, and closing curtain
         let mut layers = iced::widget::Stack::new().push(layout);
         if let Some(mw) = &self.mods {
             let mt = ease(self.modal_t());
@@ -881,11 +971,103 @@ impl App {
                 iced::widget::opaque(container(column![Space::new().height(90), card].align_x(iced::Center)).width(Fill).height(Fill).center_x(Fill).style(theme::scrim)),
             );
         }
+        if self.closing_at.is_some() {
+            let ct = ease(self.close_t());
+            let close_scrim = move |_: &Theme| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, ct * 0.96))),
+                ..Default::default()
+            };
+            layers = layers.push(iced::widget::opaque(
+                container(
+                    container(
+                        row![icons::icon("cube", 18.0, theme::CYAN), text("Closing SM Craft…").size(14).font(theme::bold()).color(theme::BONE)]
+                            .spacing(10)
+                            .align_y(iced::Center),
+                    )
+                    .padding([12, 18])
+                    .style(theme::panel),
+                )
+                .width(Fill)
+                .height(Fill)
+                .center_x(Fill)
+                .center_y(Fill)
+                .style(close_scrim),
+            ));
+        }
         layers.into()
     }
 }
 
 impl App {
+    fn begin_close(&mut self) -> Task<Msg> {
+        if self.lite {
+            return iced::exit();
+        }
+        if self.closing_at.is_none() {
+            self.closing_at = Some(Instant::now());
+        }
+        Task::none()
+    }
+
+    fn launch_banner(&self) -> Option<Element<'_, Msg>> {
+        if !self.launching_active() {
+            return None;
+        }
+        let active = self.run.states.iter().find(|(_, s)| matches!(s.state.as_str(), "preparing" | "downloading" | "launching" | "running"));
+        let (inst_id, state_str, detail) = match active {
+            Some((id, s)) => (Some(id.clone()), s.state.as_str(), s.detail.as_str()),
+            None => (None, "preparing", "Starting launch pipeline…"),
+        };
+        let inst_name = inst_id
+            .as_deref()
+            .and_then(|id| self.engine.as_ref().and_then(|e| e.store.get_instance(id).ok()).map(|i| i.name))
+            .or_else(|| self.launch_anim.as_ref().map(|(n, _)| n.clone()))
+            .unwrap_or_else(|| "Minecraft".into());
+        let t = self.t0.elapsed().as_secs_f32();
+        let pulse = 0.5 + 0.5 * (t * 5.0).sin();
+        let dot_color = if state_str == "running" {
+            theme::OK
+        } else {
+            Color::from_rgba(theme::CYAN.r, theme::CYAN.g, theme::CYAN.b, 0.45 + 0.55 * pulse)
+        };
+        let bar_val = if state_str == "running" {
+            1.0
+        } else if let Some(p) = self.run.progress.as_ref().filter(|p| p.total > 0) {
+            (p.current as f32 / p.total as f32).clamp(0.05, 1.0)
+        } else {
+            // Smooth oscillating launch bar when stage total is indeterminate
+            0.2 + 0.65 * (0.5 - 0.5 * (t * 2.8).cos())
+        };
+        let stage_label = if detail.is_empty() {
+            match state_str {
+                "preparing" => "Preparing launch…",
+                "downloading" => "Downloading game assets…",
+                "launching" => "Starting Java process…",
+                "running" => "Game window is live!",
+                _ => "Launching…",
+            }
+        } else {
+            detail
+        };
+        let mut r = row![
+            container(Space::new()).width(10).height(10).style(theme::dot(dot_color)),
+            icons::icon("bolt", 15.0, theme::CYAN),
+            column![
+                text(format!("Launching {inst_name}")).size(13).font(theme::bold()).color(theme::BONE),
+                text(stage_label).size(11.5).color(theme::MUTED),
+            ]
+            .spacing(2)
+            .width(Fill),
+            container(iced::widget::progress_bar(0.0..=1.0, bar_val).girth(6)).width(180),
+        ]
+        .spacing(10)
+        .align_y(iced::Center);
+        if let Some(id) = inst_id {
+            r = r.push(button(text("Console").size(11.5).font(theme::bold())).padding([5, 11]).style(theme::mini_btn).on_press(Msg::ViewConsole(id)));
+        }
+        Some(container(r).padding([10, 14]).width(Fill).style(theme::diag_info).into())
+    }
+
     /// Banner for the launcher self-update (available / downloading / restart / failed).
     fn update_banner(&self) -> Option<Element<'_, Msg>> {
         let mini = |label: &'static str, m: Msg, primary: bool| -> Element<'_, Msg> {
