@@ -1,6 +1,6 @@
 [package]
 name = "smcraft-ui"
-version = "1.7.2"
+version = "1.7.3"
 authors = ["SoLoMarch"]
 edition = "2021"
 description = "SM Craft pure-Rust UI (Iced) on top of solocraft-core"

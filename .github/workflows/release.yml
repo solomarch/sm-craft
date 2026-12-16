@@ -74,8 +74,23 @@ jobs:
           $ver = "${{ github.ref_name }}".TrimStart('v')
           $asset = "SM.Craft_${ver}_x64-setup.exe"
           $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-          if (-not (Test-Path $makensis)) { $makensis = "makensis" }
-          & $makensis "/DAPP_VERSION=$ver" "/DBINARY_PATH=..\..\target\release\smcraft-ui.exe" "/DICON_PATH=..\..\src-tauri\icons\icon.ico" "/DOUT_FILE=..\..\$asset" ui\windows\installer.nsi
+          if (-not (Test-Path $makensis)) {
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $makensis = $cmd.Source
+            } else {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+              if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+                $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+              } elseif (Test-Path "C:\ProgramData\chocolatey\bin\makensis.exe") {
+                $makensis = "C:\ProgramData\chocolatey\bin\makensis.exe"
+              } else {
+                $makensis = (Get-Command makensis -ErrorAction Stop).Source
+              }
+            }
+          }
+          & $makensis "/DAPP_VERSION=$ver" "/DBINARY_PATH=$PWD\target\release\smcraft-ui.exe" "/DICON_PATH=$PWD\src-tauri\icons\icon.ico" "/DOUT_FILE=$PWD\$asset" ui\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
           gh release upload "${{ github.ref_name }}" "$asset" --clobber --repo "${{ github.repository }}"
 

@@ -18,6 +18,11 @@ sourceSets {
     main { java { srcDir "src/compat/${vp.getProperty('compat')}/java" } }
 }
 
+repositories {
+    maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    mavenCentral()
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${mcv}"
     mappings "net.fabricmc:yarn:${vp.getProperty('yarn')}:v2"
