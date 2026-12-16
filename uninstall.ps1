@@ -3,7 +3,7 @@
 # Your instances, worlds and accounts are KEPT. To delete them as well run first:  $env:SOLOCRAFT_PURGE=1
 $ErrorActionPreference = "Continue"
 
-Get-Process -Name "solocraft-launcher" -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name "smcraft-ui","solocraft-launcher" -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 700
 
 $keys = @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*",

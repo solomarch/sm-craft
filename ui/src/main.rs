@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! SM Craft, pure-Rust UI. Talks to `solocraft-core` directly (no webview, no Tauri).
 mod dialogs;
 mod fps;
@@ -38,6 +39,11 @@ fn ease(t: f32) -> f32 {
 }
 
 fn main() -> iced::Result {
+    if std::env::args().any(|a| a == "--uninstall-client") {
+        let loc = storage::resolve();
+        solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(loc.root));
+        return Ok(());
+    }
     iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
         .subscription(App::subscription)

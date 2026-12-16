@@ -1,5 +1,5 @@
-# Publishes a release when a version tag is pushed:   git tag v1.0.1 && git push origin v1.0.1
-# Builds the Windows installer, the Linux AppImage and the in-game mod jars for every supported version.
+# Publishes a release when a version tag is pushed:   git tag v1.7.2 && git push origin v1.7.2
+# Builds the native Rust (Iced) launcher for Linux & Windows, plus the in-game client-mod jars.
 name: Release
 on:
   push:
@@ -9,15 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create or ensure GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "SM Craft $TAG" \
+              --notes "Install or update with the one-line command in the README."
+          fi
+
   launcher:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            args: '--bundles nsis'
-          - os: ubuntu-22.04
-            args: '--bundles appimage'
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,35 +38,53 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev libfuse2
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
-      - run: npm ci
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build smcraft-ui (native Iced launcher)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NO_STRIP: 'true'
-          # Set the repository variable MS_CLIENT_ID (Settings > Secrets and variables > Actions > Variables)
-          # once Mojang has approved your Azure app; the launcher then signs in with just a code.
           SOLOCRAFT_MS_CLIENT_ID: ${{ vars.MS_CLIENT_ID }}
           SOLOCRAFT_CURSEFORGE_KEY: ${{ secrets.SOLOCRAFT_CURSEFORGE_KEY }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'SM Craft ${{ github.ref_name }}'
-          releaseBody: 'Install or update with the one-line command in the README.'
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+        run: cargo build --release --locked -p smcraft-ui
+      - name: Package & upload Linux AppImage
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ASSET="SM.Craft_${VER}_amd64.AppImage"
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/128x128/apps
+          cp target/release/smcraft-ui AppDir/usr/bin/smcraft-ui
+          chmod +x AppDir/usr/bin/smcraft-ui
+          cp src-tauri/icons/128x128.png AppDir/smcraft.png
+          cp src-tauri/icons/128x128.png AppDir/usr/share/icons/hicolor/128x128/apps/smcraft.png
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=SM Craft' 'Comment=Minecraft launcher' 'Exec=smcraft-ui' 'Icon=smcraft' 'Categories=Game;' > AppDir/smcraft.desktop
+          printf '%s\n' '#!/usr/bin/env bash' 'HERE="$(cd "$(dirname "$0")" && pwd)"' 'exec "$HERE/usr/bin/smcraft-ui" "$@"' > AppDir/AppRun
+          chmod +x AppDir/AppRun
+          curl -fsSL -o appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool.AppImage AppDir "$ASSET"
+          gh release upload "${{ github.ref_name }}" "$ASSET" --clobber --repo "${{ github.repository }}"
+      - name: Package & upload Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $asset = "SM.Craft_${ver}_x64-setup.exe"
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = "makensis" }
+          & $makensis "/DAPP_VERSION=$ver" "/DBINARY_PATH=..\..\target\release\smcraft-ui.exe" "/DICON_PATH=..\..\src-tauri\icons\icon.ico" "/DOUT_FILE=..\..\$asset" ui\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          gh release upload "${{ github.ref_name }}" "$asset" --clobber --repo "${{ github.repository }}"
 
   client-mod:
-    needs: launcher
+    needs: prepare
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - { mc: '1.21.4', tag: '1.21.x', range: '~1.21' }   # one jar for every 1.21.x
@@ -70,6 +101,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: 'gradle'
       - name: Build the mod for Minecraft ${{ matrix.mc }}
         working-directory: client-mod
         run: |
@@ -77,7 +109,14 @@ jobs:
           bash tools/make-props.sh "${{ matrix.mc }}"
           RANGE=""
           if [ -n "${{ matrix.range }}" ]; then RANGE="-Prange=${{ matrix.range }}"; fi
-          ./gradlew build -Pmc="${{ matrix.mc }}" -Ptag="${{ matrix.tag }}" $RANGE --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew build -Pmc="${{ matrix.mc }}" -Ptag="${{ matrix.tag }}" $RANGE --no-daemon; then
+              exit 0
+            fi
+            echo "Gradle build attempt $attempt failed; retrying in 15s..."
+            sleep 15
+          done
+          exit 1
       - name: Attach to the release
         working-directory: client-mod
         env:

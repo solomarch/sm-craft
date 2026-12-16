@@ -12,7 +12,7 @@ CLIENT_DIR="$DATA_HOME/SoloCraft/client"   # where the launcher looks for the in
 APPIMAGE="$INSTALL_DIR/SM-Craft-Launcher.AppImage"
 
 if [ "${1:-}" = "--uninstall" ] || [ "${SOLOCRAFT_UNINSTALL:-}" = "1" ]; then
-  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher" >/dev/null 2>&1; then
+  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher|smcraft-ui" >/dev/null 2>&1; then
     echo "SM Craft is running. Close it (and any game started from it), then run uninstall again."
     exit 1
   fi
@@ -45,7 +45,7 @@ have=""
 if [ "$have" = "$tag" ] && [ -x "$APPIMAGE" ] && [ -z "${SOLOCRAFT_FORCE:-}" ]; then
   echo "SM Craft is already up to date ($tag)."
 else
-  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher" >/dev/null 2>&1; then
+  if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher|smcraft-ui" >/dev/null 2>&1; then
     echo "SM Craft is running. Close it (and any game started from it), then run this command again."
     exit 1
   fi
@@ -63,7 +63,7 @@ else
 Type=Application
 Name=SM Craft
 Comment=Minecraft launcher
-Exec=env APPIMAGE_EXTRACT_AND_RUN=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 "$APPIMAGE"
+Exec=env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE"
 Icon=applications-games
 Terminal=false
 Categories=Game;

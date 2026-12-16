@@ -10,7 +10,7 @@ if (-not $Repo) { $Repo = "solomarch/sm-craft" }
 $Headers = @{ "User-Agent" = "solocraft-installer" }
 
 if ($args -contains "--uninstall" -or $args -contains "-Uninstall" -or $env:SOLOCRAFT_UNINSTALL -eq "1") {
-    if (Get-Process -Name "solocraft-launcher" -ErrorAction SilentlyContinue) {
+    if (Get-Process -Name "smcraft-ui","solocraft-launcher" -ErrorAction SilentlyContinue) {
         throw "SM Craft is running. Close it (and any game started from it), then run uninstall again."
     }
     $clientDir = Join-Path $env:APPDATA "SoloCraft\client"
@@ -44,7 +44,7 @@ if (Test-Path $stamp) { $have = (Get-Content $stamp -Raw).Trim() }
 if ($have -eq $tag -and -not $env:SOLOCRAFT_FORCE) {
     Write-Host "SM Craft is already up to date ($tag)." -ForegroundColor Green
 } else {
-    if (Get-Process -Name "solocraft-launcher" -ErrorAction SilentlyContinue) {
+    if (Get-Process -Name "smcraft-ui","solocraft-launcher" -ErrorAction SilentlyContinue) {
         throw "SM Craft is running. Close it (and any game started from it), then run this command again."
     }
     $asset = $rel.assets | Where-Object { $_.name -like "*-setup.exe" } | Select-Object -First 1
