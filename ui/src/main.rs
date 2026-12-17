@@ -189,6 +189,7 @@ enum Msg {
     PaletteRun(Cmd),
     OpenPalette,
     CloseReq,
+    ForceExit,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -282,7 +283,7 @@ impl App {
                 },
                 _ => None,
             }),
-            iced::time::every(std::time::Duration::from_millis(500)).map(|_| Msg::Tick),
+            if !self.toasts.is_empty() { iced::time::every(std::time::Duration::from_millis(500)).map(|_| Msg::Tick) } else { iced::Subscription::none() },
             if self.animating() { iced::time::every(std::time::Duration::from_millis(16)).map(|_| Msg::Frame) } else { iced::Subscription::none() },
         ])
     }
@@ -395,10 +396,18 @@ impl App {
     }
 
     fn toast(&mut self, ok: bool, text: String) {
-        self.toasts.push(Toast { ok, text, ttl: if ok { 8 } else { 14 } });
+        // Msg::Tick runs every 500 ms, so 16 ticks = 8 s and 28 ticks = 14 s.
+        self.toasts.push(Toast { ok, text, ttl: if ok { 16 } else { 28 } });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+    }
+
+    fn event_sink(&mut self) -> (Arc<dyn EventSink>, Task<Msg>) {
+        self.run.progress = None;
+        let (tx, rx) = mpsc::unbounded();
+        let sink: Arc<dyn EventSink> = Arc::new(Sink(tx));
+        (sink, Task::run(rx, Msg::Engine))
     }
 
     /// Pages report results as notes; the shell shows them as toasts.
@@ -455,8 +464,8 @@ impl App {
                     return self.ensure_home();
                 }
                 if t == Tab::Fps {
-                    let sel = self.inst.as_ref().and_then(|i| i.selected.clone());
                     let Some(e) = self.engine.clone() else { return Task::none() };
+                    let sel = self.inst.as_ref().and_then(|i| i.selected.clone()).or_else(|| ops::default_instance_id(&e));
                     return match &mut self.fps {
                         Some(f) => f.refresh(&e, sel.as_deref()).map(Msg::Fps),
                         None => {
@@ -548,6 +557,21 @@ impl App {
                 let _ = self.update(Msg::Inst(instances::Msg::New));
                 return t;
             }
+            Msg::Fps(fps::Msg::Apply) => {
+                if let Some(e) = self.engine.clone().filter(|_| self.fps.is_some()) {
+                    let (sink, ev_task) = self.event_sink();
+                    if let Some(f) = &mut self.fps {
+                        let go = f.apply_with(&e, sink).map(Msg::Fps);
+                        return Task::batch([go, ev_task]);
+                    }
+                }
+            }
+            Msg::Fps(fps::Msg::Applied(r)) => {
+                self.run.progress = None;
+                if let (Some(e), Some(f)) = (&self.engine, &mut self.fps) {
+                    return f.update(e, fps::Msg::Applied(r)).map(Msg::Fps);
+                }
+            }
             Msg::Fps(m) => {
                 if let (Some(e), Some(f)) = (&self.engine, &mut self.fps) {
                     return f.update(e, m).map(Msg::Fps);
@@ -559,6 +583,21 @@ impl App {
                 }
             }
             Msg::Mods(mods::Msg::Close) => self.mods = None,
+            Msg::Mods(mods::Msg::InstallFps) => {
+                if let Some(e) = self.engine.clone().filter(|_| self.mods.is_some()) {
+                    let (sink, ev_task) = self.event_sink();
+                    if let Some(s) = &mut self.mods {
+                        let go = s.install_fps_with(&e, sink).map(Msg::Mods);
+                        return Task::batch([go, ev_task]);
+                    }
+                }
+            }
+            Msg::Mods(mods::Msg::FpsDone(r)) => {
+                self.run.progress = None;
+                if let (Some(e), Some(s)) = (&self.engine, &mut self.mods) {
+                    return s.update(e, mods::Msg::FpsDone(r)).map(Msg::Mods);
+                }
+            }
             Msg::Mods(m) => {
                 if let (Some(e), Some(s)) = (&self.engine, &mut self.mods) {
                     return s.update(e, m).map(Msg::Mods);
@@ -573,11 +612,22 @@ impl App {
                 return match nav {
                     home::Nav::Instances => self.update(Msg::Tab(Tab::Instances)),
                     home::Nav::Mods => {
+                        let sel = self.home.as_ref().and_then(|h| h.selected_id().map(str::to_string));
+                        if let (Some(id), Some(i)) = (&sel, &mut self.inst) {
+                            i.selected = Some(id.clone());
+                        }
                         let t = self.update(Msg::Tab(Tab::Instances));
-                        let k = self.open_mods(None);
+                        let k = self.open_mods(sel);
                         return Task::batch([t, k]);
                     }
-                    home::Nav::Fps => self.update(Msg::Tab(Tab::Fps)),
+                    home::Nav::Fps => {
+                        if let (Some(h), Some(i)) = (&self.home, &mut self.inst) {
+                            if let Some(id) = h.selected_id() {
+                                i.selected = Some(id.to_string());
+                            }
+                        }
+                        self.update(Msg::Tab(Tab::Fps))
+                    }
                     home::Nav::Import => {
                         let t = self.update(Msg::Tab(Tab::Instances));
                         let k = self.update(Msg::Inst(instances::Msg::OpenScan));
@@ -690,6 +740,7 @@ impl App {
                     return iced::exit();
                 }
             }
+            Msg::ForceExit => return iced::exit(),
             Msg::CloseReq => return self.begin_close(),
             Msg::UpdChecked(r) => {
                 if let Ok(u) = r {
@@ -1006,13 +1057,17 @@ impl App {
 
 impl App {
     fn begin_close(&mut self) -> Task<Msg> {
-        if self.lite {
+        if self.lite || self.closing_at.is_some() {
             return iced::exit();
         }
-        if self.closing_at.is_none() {
-            self.closing_at = Some(Instant::now());
-        }
-        Task::none()
+        self.closing_at = Some(Instant::now());
+        // Safety fallback if Wayland pauses Frame callbacks while occluded by a fullscreen game.
+        Task::perform(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+            },
+            |_| Msg::ForceExit,
+        )
     }
 
     fn launch_banner(&self) -> Option<Element<'_, Msg>> {

@@ -120,6 +120,18 @@ pub fn items(engine: &Engine) -> Vec<Item> {
     l.into_iter().map(|i| Item { label: format!("{} ({} {})", i.name, i.loader, i.mc_version), id: i.id }).collect()
 }
 
+/// Picks the most recently played instance (or first alphabetically) as default target.
+pub fn default_instance_id(engine: &Engine) -> Option<String> {
+    let mut l = engine.store.list_instances();
+    l.sort_by(|a, b| {
+        b.last_played
+            .unwrap_or(0)
+            .cmp(&a.last_played.unwrap_or(0))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    l.into_iter().next().map(|i| i.id)
+}
+
 pub const TIERS: [(&str, &str, &str); 4] = [
     ("potato", "Potato", "Weak or old PC: short distances, minimal particles, lowest memory use."),
     ("balanced", "Balanced", "Mid-range PC: smooth with good looks."),
@@ -129,4 +141,18 @@ pub const TIERS: [(&str, &str, &str); 4] = [
 
 pub fn tier_name(id: &str) -> &str {
     TIERS.iter().find(|t| t.0 == id).map(|t| t.1).unwrap_or(id)
+}
+
+pub fn format_boost_summary(rep: &solocraft_core::booster::BoostReport) -> String {
+    let name = tier_name(&rep.plan.tier);
+    let n = rep.mods.as_ref().map(|m| m.installed.len()).unwrap_or(0);
+    let mut s = format!("FPS Booster applied ({name}).");
+    if n > 0 {
+        s.push_str(&format!(" {n} mod{} installed.", if n == 1 { "" } else { "s" }));
+    }
+    if !rep.notes.is_empty() {
+        s.push(' ');
+        s.push_str(&rep.notes.join(" "));
+    }
+    s
 }

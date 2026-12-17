@@ -213,18 +213,7 @@ impl State {
             }
             Msg::Applied(r) => {
                 self.busy = None;
-                self.note = Some(r.map(|rep| {
-                    let n = rep.mods.as_ref().map(|m| m.installed.len()).unwrap_or(0);
-                    let mut s = format!("FPS Booster applied ({}).", rep.plan.tier);
-                    if n > 0 {
-                        s.push_str(&format!(" {n} mod(s) installed."));
-                    }
-                    if !rep.notes.is_empty() {
-                        s.push(' ');
-                        s.push_str(&rep.notes.join(" "));
-                    }
-                    s
-                }));
+                self.note = Some(r.map(|rep| ops::format_boost_summary(&rep)));
                 return self.load_plan(engine);
             }
             Msg::Undo => {

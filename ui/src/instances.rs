@@ -163,7 +163,7 @@ impl State {
     pub fn new(engine: &Engine) -> Self {
         let list = sorted(engine.store.list_instances());
         State {
-            selected: list.first().map(|i| i.id.clone()),
+            selected: ops::default_instance_id(engine).or_else(|| list.first().map(|i| i.id.clone())),
             list,
             mode: Mode::View,
             versions: vec![],

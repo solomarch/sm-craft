@@ -330,6 +330,7 @@ fn kill_tree(pid: Option<u32>) {
     }
     #[cfg(not(windows))]
     {
+        let _ = std::process::Command::new("pkill").args(["-9", "-P", &pid.to_string()]).status();
         let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
     }
 }
@@ -362,7 +363,7 @@ fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool, si
                 .stderr(Stdio::null())
                 .status();
             let reniced = std::process::Command::new("renice")
-                .args(["-n", "-5", "-p", &pid.to_string()])
+                .args(["-n", "-2", "-p", &pid.to_string()])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()

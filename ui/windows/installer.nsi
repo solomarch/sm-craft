@@ -3,7 +3,7 @@ Unicode true
 !include "LogicLib.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.7.3"
+  !define APP_VERSION "1.7.4"
 !endif
 !ifndef BINARY_PATH
   !define BINARY_PATH "..\..\target\release\smcraft-ui.exe"

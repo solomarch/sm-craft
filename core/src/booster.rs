@@ -671,6 +671,53 @@ pub fn plan_for(paths: &Paths, inst: &Instance, tier: Option<&str>) -> Plan {
     make_plan_inner(&hw, t, is_boosted(paths, &inst.id), Some((inst.min_ram_mb, inst.max_ram_mb)))
 }
 
+fn has_mod_installed(
+    mods: Option<&FpsReport>,
+    game: &Path,
+    project_ids: &[&str],
+    title_names: &[&str],
+    jar_prefixes: &[&str],
+) -> bool {
+    let in_report = mods.is_some_and(|r| {
+        r.installed.iter().any(|m| {
+            let title = m.title.trim().to_ascii_lowercase();
+            project_ids.contains(&m.project_id.as_str()) || title_names.contains(&title.as_str())
+        })
+    });
+    if in_report {
+        return true;
+    }
+    std::fs::read_dir(game.join("mods"))
+        .map(|d| {
+            d.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
+                    return false;
+                }
+                let stem = name.trim_end_matches(".disabled").trim_end_matches(".jar");
+                jar_prefixes.iter().any(|p| {
+                    stem == *p
+                        || stem.starts_with(&format!("{p}-"))
+                        || stem.starts_with(&format!("{p}_"))
+                        || stem.starts_with(&format!("{p}+"))
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn patch_json_config(backup: &mut Backup, game: &Path, rel: &str, patch: &serde_json::Value) -> Result<()> {
+    remember_file(backup, game, rel)?;
+    let mut cur: serde_json::Value = std::fs::read_to_string(game.join(rel))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    merge_json(&mut cur, patch);
+    std::fs::create_dir_all(game.join("config"))?;
+    std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
+    Ok(())
+}
+
 pub async fn apply(
     paths: &Paths,
     store: &Store,
@@ -685,7 +732,7 @@ pub async fn apply(
     std::fs::create_dir_all(&game)?;
     let mut notes = vec![];
 
-    // 1. the mods (Fabric / Quilt only)
+    // 1. the mods (Fabric / Quilt / Forge / NeoForge)
     let mut backup = load_backup(paths, &inst.id).unwrap_or_else(|| Backup {
         min_ram_mb: inst.min_ram_mb,
         max_ram_mb: inst.max_ram_mb,
@@ -695,63 +742,67 @@ pub async fn apply(
     });
     let mods = if modrinth::loader_filter(&inst.loader).is_empty() {
         notes.push(format!(
-            "The FPS mods need a Fabric or Quilt instance (this one is {}). Memory and game settings were still tuned.",
+            "The FPS mods need a Fabric, Quilt, Forge, or NeoForge instance (this one is {}). Memory and game settings were still tuned.",
             inst.loader
         ));
         None
     } else {
         let r = modrinth::install_fps_stack(paths, inst, sink).await?;
         for m in &r.installed {
-            backup.installed_mods.push(m.filename.clone());
+            if !backup.installed_mods.contains(&m.filename) {
+                backup.installed_mods.push(m.filename.clone());
+            }
         }
-        if !r.skipped.is_empty() {
-            notes.push(format!("No build for Minecraft {} yet: {}.", inst.mc_version, r.skipped.join(", ")));
+        if r.installed.is_empty() && r.skipped.is_empty() {
+            notes.push("All supported FPS mods are already installed; tuned game options, Sodium config, and JVM flags.".into());
+        } else if !r.skipped.is_empty() {
+            notes.push(format!("No build for {} {} yet: {}.", inst.loader, inst.mc_version, r.skipped.join(", ")));
         }
         Some(r)
     };
 
-    // 2. game settings
+    // 2. game settings (including graphicsPreset for MC 1.21.11+)
     remember_file(&mut backup, &game, "options.txt")?;
     let old = std::fs::read_to_string(game.join("options.txt")).unwrap_or_default();
-    std::fs::write(game.join("options.txt"), patch_options(&old, &plan.options)).context("writing options.txt")?;
+    let mut opts = plan.options.clone();
+    if old.contains("graphicsPreset:") {
+        let preset = if matches!(t, Tier::Potato | Tier::MaxFps) { "\"fast\"" } else { "\"fancy\"" };
+        opts.push(("graphicsPreset".into(), preset.into()));
+    }
+    std::fs::write(game.join("options.txt"), patch_options(&old, &opts)).context("writing options.txt")?;
 
-    // 3. Sodium & Sodium Extra (only when installed)
-    let sodium_installed = mods
-        .as_ref()
-        .map(|r| r.installed.iter().any(|m| m.project_id == "AANobbMI" || m.title.to_lowercase() == "sodium"))
-        .unwrap_or(false)
-        || std::fs::read_dir(game.join("mods"))
-            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("sodium-fabric")))
-            .unwrap_or(false);
+    // 3. Sodium / Embeddium & Sodium Extra (when installed or present in mods/)
+    let sodium_installed = has_mod_installed(
+        mods.as_ref(),
+        &game,
+        &["AANobbMI"],
+        &["sodium"],
+        &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"],
+    ) || game.join("config/sodium-options.json").is_file();
     if sodium_installed {
-        let rel = "config/sodium-options.json";
-        remember_file(&mut backup, &game, rel)?;
-        let mut cur: serde_json::Value = std::fs::read_to_string(game.join(rel))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-        merge_json(&mut cur, &sodium_patch(t, &hw));
-        std::fs::create_dir_all(game.join("config"))?;
-        std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
+        patch_json_config(&mut backup, &game, "config/sodium-options.json", &sodium_patch(t, &hw))?;
     }
 
-    let sodium_extra_installed = mods
-        .as_ref()
-        .map(|r| r.installed.iter().any(|m| m.project_id == "PtjYWJkn" || m.title.to_lowercase() == "sodium extra"))
-        .unwrap_or(false)
-        || std::fs::read_dir(game.join("mods"))
-            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("sodium-extra")))
-            .unwrap_or(false);
+    let embeddium_installed = has_mod_installed(
+        mods.as_ref(),
+        &game,
+        &["sk9r6Axr"],
+        &["embeddium"],
+        &["embeddium"],
+    ) || game.join("config/embeddium-options.json").is_file();
+    if embeddium_installed {
+        patch_json_config(&mut backup, &game, "config/embeddium-options.json", &sodium_patch(t, &hw))?;
+    }
+
+    let sodium_extra_installed = has_mod_installed(
+        mods.as_ref(),
+        &game,
+        &["PtjYWJkn"],
+        &["sodium extra", "embeddium extra"],
+        &["sodium-extra", "sodiumextra", "embeddium-extra"],
+    ) || game.join("config/sodium-extra-options.json").is_file();
     if sodium_extra_installed {
-        let rel = "config/sodium-extra-options.json";
-        remember_file(&mut backup, &game, rel)?;
-        let mut cur: serde_json::Value = std::fs::read_to_string(game.join(rel))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-        merge_json(&mut cur, &sodium_extra_patch(t));
-        std::fs::create_dir_all(game.join("config"))?;
-        std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
+        patch_json_config(&mut backup, &game, "config/sodium-extra-options.json", &sodium_extra_patch(t))?;
     }
 
     // 4. memory, JVM flags, and GPU offload
@@ -899,6 +950,21 @@ mod tests {
         assert_eq!(freed, 128);
         assert!(!base.join("cache/dl.part").exists());
         assert!(base.join("cache/keep.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sodium_and_neoforge_jar_detection_avoids_sodium_extra_false_positive() {
+        let base = std::env::temp_dir().join(format!("smcraft-sodium-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let game = base.join("game");
+        let mods = game.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("sodium-extra-neoforge-0.9.5+mc1.21.1.jar"), b"x").unwrap();
+        assert!(!has_mod_installed(None, &game, &["AANobbMI"], &["sodium"], &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"]));
+        assert!(has_mod_installed(None, &game, &["PtjYWJkn"], &["sodium extra"], &["sodium-extra", "sodiumextra"]));
+        std::fs::write(mods.join("sodium-neoforge-0.8.13+mc1.21.1.jar"), b"x").unwrap();
+        assert!(has_mod_installed(None, &game, &["AANobbMI"], &["sodium"], &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"]));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

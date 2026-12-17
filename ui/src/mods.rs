@@ -4,9 +4,10 @@ use crate::{icons, theme};
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, image, pick_list, row, scrollable, text, text_input, toggler, Space};
 use iced::{Color, Element, Fill, Task};
+use solocraft_core::booster::{self, BoostReport};
 use solocraft_core::clientmod;
 use solocraft_core::models::Instance;
-use solocraft_core::modrinth::{self, FpsReport, ModEntry, ModUpdate, PlannedMod, SearchHit, SearchQuery, SearchResult};
+use solocraft_core::modrinth::{self, ModEntry, ModUpdate, PlannedMod, SearchHit, SearchQuery, SearchResult};
 use solocraft_core::Engine;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ pub enum Msg {
     Updated(Res<()>),
     OpenFolder,
     InstallFps,
-    FpsDone(Res<FpsReport>),
+    FpsDone(Res<BoostReport>),
     Query(String),
     Sort(String),
     Provider(bool),
@@ -87,6 +88,19 @@ fn short(n: u64) -> String {
 }
 
 impl State {
+    pub fn install_fps_with(&mut self, engine: &Arc<Engine>, sink: Arc<dyn solocraft_core::events::EventSink>) -> Task<Msg> {
+        if self.guard_running(engine) || self.busy.is_some() {
+            return Task::none();
+        }
+        let Some(inst) = self.inst(engine) else { return Task::none() };
+        self.busy = Some("Applying FPS Booster…".into());
+        let eng = engine.clone();
+        Task::perform(
+            async move { booster::apply(eng.paths(), &eng.store, &inst, None, &*sink).await.map_err(ops::err) },
+            Msg::FpsDone,
+        )
+    }
+
     pub fn take_note(&mut self) -> Option<Result<String, String>> {
         self.note.take()
     }
@@ -257,24 +271,18 @@ impl State {
                 }
             }
             Msg::InstallFps => {
-                if self.guard_running(engine) {
+                if self.guard_running(engine) || self.busy.is_some() {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
-                self.busy = Some("Installing the FPS pack…".into());
-                let paths = engine.paths().clone();
+                self.busy = Some("Applying FPS Booster…".into());
+                let eng = engine.clone();
                 let sink = crate::sink();
-                return Task::perform(async move { modrinth::install_fps_stack(&paths, &inst, &*sink).await.map_err(ops::err) }, Msg::FpsDone);
+                return Task::perform(async move { booster::apply(eng.paths(), &eng.store, &inst, None, &*sink).await.map_err(ops::err) }, Msg::FpsDone);
             }
             Msg::FpsDone(r) => {
                 self.busy = None;
-                self.note = Some(r.map(|rep| {
-                    let mut s = format!("FPS pack: {} installed", rep.installed.len());
-                    if !rep.skipped.is_empty() {
-                        s.push_str(&format!(" · skipped (no build for this version): {}", rep.skipped.join(", ")));
-                    }
-                    s
-                }));
+                self.note = Some(r.map(|rep| ops::format_boost_summary(&rep)));
                 return self.load_mods(engine);
             }
             Msg::Query(q) => self.search.query = q,
@@ -439,7 +447,7 @@ impl State {
         let tools = row![
             container(row![{ let i: Element<'static, Msg> = icons::icon("search", 13.0, theme::MUTED).into(); i }, text_input("Filter installed mods", &self.filter).on_input(Msg::Filter).padding([8, 4]).size(13).style(|t, s| { let mut st = theme::search_input(t, s); st.border.width = 0.0; st.background = iced::Background::Color(Color::TRANSPARENT); st })].spacing(8).align_y(iced::Center)).padding([0, 12]).width(Fill).style(theme::gb_box),
             button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Check for updates").size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::plain_btn).on_press(Msg::CheckUpdates),
-            button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, Color::WHITE).into(); i }, text("FPS Booster").size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press(Msg::InstallFps),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, Color::WHITE).into(); i }, text(if self.busy.is_some() { "Working…" } else { "FPS Booster" }).size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press_maybe((self.busy.is_none()).then_some(Msg::InstallFps)),
         ]
         .spacing(8)
         .align_y(iced::Center);

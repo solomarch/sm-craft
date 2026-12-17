@@ -544,6 +544,82 @@ async fn resolve(
     Ok(Resolved { planned })
 }
 
+fn fps_mod_prefixes(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "sodium" | "embeddium" => &[
+            "sodium-fabric",
+            "sodium-neoforge",
+            "sodium-forge",
+            "sodium-mc",
+            "embeddium",
+            "rubidium",
+            "xenon",
+            "magnesium",
+            "optifine",
+        ],
+        "sodium-extra" => &["sodium-extra", "sodiumextra", "embeddium-extra", "rubidium-extra"],
+        "lithium" => &["lithium", "canary", "radium"],
+        "ferrite-core" => &["ferritecore", "ferrite-core"],
+        "modernfix" => &["modernfix"],
+        "immediatelyfast" => &["immediatelyfast"],
+        "entityculling" => &["entityculling", "entity_culling"],
+        "moreculling" => &["moreculling", "more-culling"],
+        "dynamic-fps" => &["dynamic-fps", "dynamicfps"],
+        _ => &[],
+    }
+}
+
+fn fps_mod_titles(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "sodium" | "embeddium" => &["sodium", "embeddium", "rubidium", "xenon", "magnesium"],
+        "sodium-extra" => &["sodium extra", "embeddium extra", "rubidium extra"],
+        "lithium" => &["lithium", "canary", "radium"],
+        "ferrite-core" => &["ferritecore", "ferrite core"],
+        "modernfix" => &["modernfix", "modernfix-mvus"],
+        "immediatelyfast" => &["immediatelyfast"],
+        "entityculling" => &["entity culling", "entityculling"],
+        "moreculling" => &["more culling", "moreculling"],
+        "dynamic-fps" => &["dynamic fps"],
+        _ => &[],
+    }
+}
+
+fn jar_matches_prefix(filename: &str, prefix: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    let stem = lower.trim_end_matches(".disabled").trim_end_matches(".jar");
+    stem == prefix
+        || stem.starts_with(&format!("{prefix}-"))
+        || stem.starts_with(&format!("{prefix}_"))
+        || stem.starts_with(&format!("{prefix}+"))
+}
+
+pub(crate) fn has_fps_mod_installed(paths: &Paths, inst_id: &str, slug: &str) -> bool {
+    let dir = mods_dir(paths, inst_id);
+    let prefixes = fps_mod_prefixes(slug);
+    let titles = fps_mod_titles(slug);
+    let m = load_manifest(paths, inst_id);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
+                continue;
+            }
+            if prefixes.iter().any(|p| jar_matches_prefix(&name, p)) {
+                return true;
+            }
+            if let Ok(h) = file_sha1(&e.path()) {
+                if let Some(rec) = m.mods.get(&h) {
+                    let t = rec.title.trim().to_ascii_lowercase();
+                    if titles.contains(&t.as_str()) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn installed_project_ids(paths: &Paths, inst_id: &str) -> HashSet<String> {
     let dir = mods_dir(paths, inst_id);
     let m = load_manifest(paths, inst_id);
@@ -632,23 +708,43 @@ pub struct FpsReport {
     pub skipped: Vec<String>,
 }
 
-/// Installs the FPS stack, skipping members with no build for this version.
+/// Installs the FPS stack, skipping members already installed or without a build for this version.
 pub async fn install_fps_stack(
     paths: &Paths,
     inst: &Instance,
     sink: &dyn EventSink,
 ) -> Result<FpsReport> {
     if loader_filter(&inst.loader).is_empty() {
-        return Err(anyhow!("The FPS pack needs Fabric or Quilt"));
+        return Err(anyhow!("The FPS pack needs Fabric, Quilt, Forge, or NeoForge"));
     }
     let mut have = installed_project_ids(paths, &inst.id);
+    let dir = mods_dir(paths, &inst.id);
     let mut all: Vec<(PlannedMod, VFile)> = vec![];
     let mut skipped = vec![];
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let forge_family = matches!(inst.loader.as_str(), "forge" | "neoforge");
     for slug in FPS_STACK {
-        match resolve(slug, &inst.mc_version, &inst.loader, &have).await {
+        if has_fps_mod_installed(paths, &inst.id, slug) {
+            continue;
+        }
+        let res = match resolve(slug, &inst.mc_version, &inst.loader, &have).await {
+            Ok(r) => Ok(r),
+            Err(_) if slug == "sodium" && forge_family => {
+                resolve("embeddium", &inst.mc_version, &inst.loader, &have).await
+            }
+            Err(e) => Err(e),
+        };
+        match res {
             Ok(r) => {
                 for (p, f) in r.planned {
                     have.insert(p.project_id.clone());
+                    let lower_file = f.filename.to_ascii_lowercase();
+                    if dir.join(&f.filename).exists()
+                        || dir.join(format!("{}.disabled", f.filename)).exists()
+                        || !seen_files.insert(lower_file)
+                    {
+                        continue;
+                    }
                     all.push((p, f));
                 }
             }
@@ -1060,5 +1156,23 @@ mod tests {
     fn loaders_map() {
         assert_eq!(loader_filter("quilt"), vec!["quilt", "fabric"]);
         assert!(loader_filter("vanilla").is_empty());
+    }
+
+    #[test]
+    fn fps_mod_detection_catches_untracked_and_equivalent_jars() {
+        let base = std::env::temp_dir().join(format!("smcraft-fps-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = Paths::new(base.clone());
+        let mods = mods_dir(&paths, "pack");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("sodium-extra-0.5.9+mc1.20.1.jar"), b"x").unwrap();
+        std::fs::write(mods.join("ferritecore-6.0.1-fabric.jar.disabled"), b"x").unwrap();
+        assert!(has_fps_mod_installed(&paths, "pack", "sodium-extra"));
+        assert!(has_fps_mod_installed(&paths, "pack", "ferrite-core"));
+        // sodium-extra must not falsely mark sodium itself as installed
+        assert!(!has_fps_mod_installed(&paths, "pack", "sodium"));
+        std::fs::write(mods.join("embeddium-0.3.31+mc1.20.1.jar"), b"x").unwrap();
+        assert!(has_fps_mod_installed(&paths, "pack", "sodium"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -76,6 +76,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn selected_id(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     pub fn new(engine: &Engine) -> (Self, Task<Msg>) {
         let mut s = State {
             account: None,

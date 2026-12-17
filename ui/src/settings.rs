@@ -243,7 +243,11 @@ impl State {
     pub fn new(engine: &Engine) -> (Self, Task<Msg>) {
         let s = engine.store.load_settings();
         let opt_targets = ops::items(engine);
-        let opt_target = opt_targets.first().cloned();
+        let def_id = ops::default_instance_id(engine);
+        let opt_target = def_id
+            .as_deref()
+            .and_then(|id| opt_targets.iter().find(|it| it.id == id).cloned())
+            .or_else(|| opt_targets.first().cloned());
         let st = State {
             accounts: engine.store.load_accounts(),
             java: vec![],
@@ -648,7 +652,8 @@ impl State {
     pub fn refresh_targets(&mut self, engine: &Engine) {
         self.opt_targets = ops::items(engine);
         let kept = self.opt_target.as_ref().and_then(|cur| self.opt_targets.iter().find(|it| it.id == cur.id)).cloned();
-        self.opt_target = kept.or_else(|| self.opt_targets.first().cloned());
+        let def = ops::default_instance_id(engine).and_then(|id| self.opt_targets.iter().find(|it| it.id == id).cloned());
+        self.opt_target = kept.or(def).or_else(|| self.opt_targets.first().cloned());
     }
 
     fn save_with(&mut self, engine: &Engine, f: impl FnOnce(&mut Settings)) {

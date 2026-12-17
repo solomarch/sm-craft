@@ -132,18 +132,20 @@ pub fn build_with_cpu(
         args.push(l.clone());
     }
 
-    // Universal multi-core JVM thread allocation (works across all MC versions, loaders, and modpacks)
+    // Universal multi-core JVM thread allocation (works across all MC versions, loaders, and modpacks).
+    // Cap GC/ForkJoin pool threads at 8 on high-thread CPUs so background pauses never starve the desktop compositor.
     let total_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let cores = allocated_cores(total_cores, cpu_cores_pct);
-    let conc = (cores / 2).max(1);
+    let pool_cores = cores.min(8);
+    let conc = (pool_cores / 2).max(1);
     if !has_flag_prefix(&args, "-XX:ParallelGCThreads=") {
-        args.push(format!("-XX:ParallelGCThreads={cores}"));
+        args.push(format!("-XX:ParallelGCThreads={pool_cores}"));
     }
     if !has_flag_prefix(&args, "-XX:ConcGCThreads=") {
         args.push(format!("-XX:ConcGCThreads={conc}"));
     }
     if !has_flag_prefix(&args, "-Djava.util.concurrent.ForkJoinPool.common.parallelism=") {
-        args.push(format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={cores}"));
+        args.push(format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={pool_cores}"));
     }
     let java_11_plus = v.java_version.as_ref().map(|j| j.major_version >= 11).unwrap_or(false);
     if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {

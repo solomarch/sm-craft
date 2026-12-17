@@ -1,9 +1,10 @@
 //! FPS & Performance Lab, ported 1:1 from FpsPage.tsx + Booster.tsx + RamControl.tsx (see the video / screenshot).
 use crate::ops::{self, items, Item, TIERS};
 use crate::{icons, theme, Run};
-use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text, text_input, Space};
+use iced::widget::{button, column, container, pick_list, progress_bar, row, scrollable, slider, text, text_input, Space};
 use iced::{Color, Element, Fill, Task};
 use solocraft_core::booster::{self, BoostReport, Plan, SystemReport};
+use solocraft_core::events::EventSink;
 use solocraft_core::Engine;
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub struct State {
     tier: Option<String>,
     plan: Option<Plan>,
     busy: bool,
+    status: Option<Result<String, String>>,
     note: Option<Result<String, String>>,
 }
 
@@ -55,8 +57,13 @@ impl State {
 
     pub fn new(engine: &Arc<Engine>, preselect: Option<&str>) -> (Self, Task<Msg>) {
         let items = items(engine);
-        let sel = preselect.filter(|p| items.iter().any(|i| i.id == *p)).map(|s| s.to_string()).or_else(|| items.first().map(|i| i.id.clone()));
-        let mut s = State { items, sel, report: None, scanning: false, min_gb: String::new(), max_gb: String::new(), tier: None, plan: None, busy: false, note: None };
+        let fallback = ops::default_instance_id(engine);
+        let sel = preselect
+            .filter(|p| items.iter().any(|i| i.id == *p))
+            .map(|s| s.to_string())
+            .or_else(|| fallback.filter(|p| items.iter().any(|i| i.id == *p)))
+            .or_else(|| items.first().map(|i| i.id.clone()));
+        let mut s = State { items, sel, report: None, scanning: false, min_gb: String::new(), max_gb: String::new(), tier: None, plan: None, busy: false, status: None, note: None };
         s.sync_drafts(engine);
         let t = Task::batch([s.scan(engine), s.load_plan(engine)]);
         (s, t)
@@ -64,13 +71,35 @@ impl State {
 
     pub fn refresh(&mut self, engine: &Arc<Engine>, preselect: Option<&str>) -> Task<Msg> {
         self.items = items(engine);
+        let fallback = ops::default_instance_id(engine);
         if let Some(p) = preselect.filter(|p| self.items.iter().any(|i| i.id == *p)) {
+            if self.sel.as_deref() != Some(p) {
+                self.status = None;
+            }
             self.sel = Some(p.to_string());
         } else if !self.sel.as_ref().is_some_and(|s| self.items.iter().any(|i| i.id == *s)) {
-            self.sel = self.items.first().map(|i| i.id.clone());
+            self.sel = fallback
+                .filter(|p| self.items.iter().any(|i| i.id == *p))
+                .or_else(|| self.items.first().map(|i| i.id.clone()));
+            self.status = None;
         }
         self.sync_drafts(engine);
         self.load_plan(engine)
+    }
+
+    pub fn apply_with(&mut self, engine: &Arc<Engine>, sink: Arc<dyn EventSink>) -> Task<Msg> {
+        let Some(inst) = self.inst(engine) else { return Task::none() };
+        if engine.is_running(&inst.id) || self.busy {
+            return Task::none();
+        }
+        self.busy = true;
+        self.status = None;
+        let eng = engine.clone();
+        let tier = self.tier.clone();
+        Task::perform(
+            async move { booster::apply(eng.paths(), &eng.store, &inst, tier.as_deref(), &*sink).await.map_err(ops::err) },
+            Msg::Applied,
+        )
     }
 
     fn inst(&self, engine: &Engine) -> Option<solocraft_core::models::Instance> {
@@ -120,6 +149,7 @@ impl State {
             }
             Msg::Pick(it) => {
                 self.sel = Some(it.id);
+                self.status = None;
                 self.sync_drafts(engine);
                 return self.load_plan(engine);
             }
@@ -167,44 +197,26 @@ impl State {
                     self.plan = Some(p);
                 }
             }
-            Msg::Apply => {
-                let Some(inst) = self.inst(engine) else { return Task::none() };
-                if engine.is_running(&inst.id) || self.busy {
-                    return Task::none();
-                }
-                self.busy = true;
-                let eng = engine.clone();
-                let tier = self.tier.clone();
-                let sink = crate::sink();
-                return Task::perform(async move { booster::apply(eng.paths(), &eng.store, &inst, tier.as_deref(), &*sink).await.map_err(ops::err) }, Msg::Applied);
-            }
+            Msg::Apply => return self.apply_with(engine, crate::sink()),
             Msg::Applied(r) => {
                 self.busy = false;
-                self.note = Some(r.map(|rep| {
-                    let name = TIERS.iter().find(|t| t.0 == rep.plan.tier).map(|t| t.1).unwrap_or("");
-                    let n = rep.mods.as_ref().map(|m| m.installed.len()).unwrap_or(0);
-                    let mut s = format!("FPS Booster applied ({name}).");
-                    if n > 0 {
-                        s.push_str(&format!(" {n} mod{} installed.", if n == 1 { "" } else { "s" }));
-                    }
-                    if !rep.notes.is_empty() {
-                        s.push(' ');
-                        s.push_str(&rep.notes.join(" "));
-                    }
-                    s
-                }));
+                let res = r.map(|rep| ops::format_boost_summary(&rep));
+                self.status = Some(res.clone());
+                self.note = Some(res);
                 self.sync_drafts(engine);
                 return self.load_plan(engine);
             }
             Msg::Undo => {
                 if let Some(inst) = self.inst(engine) {
-                    if engine.is_running(&inst.id) {
+                    if engine.is_running(&inst.id) || self.busy {
                         return Task::none();
                     }
-                    self.note = Some(match booster::undo(engine.paths(), &engine.store, &inst) {
+                    let res = match booster::undo(engine.paths(), &engine.store, &inst) {
                         Ok(()) => Ok("FPS Booster undone: your old settings are back and its mods were removed.".into()),
                         Err(e) => Err(ops::err(e)),
-                    });
+                    };
+                    self.status = Some(res.clone());
+                    self.note = Some(res);
                     self.sync_drafts(engine);
                 }
                 return self.load_plan(engine);
@@ -357,7 +369,7 @@ impl State {
                 .padding(16)
                 .width(Fill)
                 .style(theme::panel);
-                column![ram, self.booster(running)].spacing(10).into()
+                column![ram, self.booster(running, run)].spacing(10).into()
             }
         };
         let target = self.card(column![target_head, body].spacing(12).into());
@@ -365,7 +377,7 @@ impl State {
         scrollable(container(column![head, tele, target].spacing(14).width(Fill)).padding(iced::Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 }).width(Fill)).height(Fill).into()
     }
 
-    fn booster<'a>(&'a self, running: bool) -> Element<'a, Msg> {
+    fn booster<'a>(&'a self, running: bool, run: &'a Run) -> Element<'a, Msg> {
         let Some(plan) = &self.plan else {
             return container(text("Looking at your PC…").size(13).color(theme::MUTED)).padding(16).width(Fill).style(theme::panel).into();
         };
@@ -389,7 +401,7 @@ impl State {
         let opt = |k: &str| plan.options.iter().find(|o| o.0 == k).map(|o| o.1.clone()).unwrap_or_default();
         let fps = if opt("maxFps") == "260" { "unlimited".to_string() } else { opt("maxFps") };
         let summary = format!(
-            "Allocated RAM: {} GB (kept as you set) · view distance {}, simulation {} · particles {} · clouds off · VSync off · max FPS {}\nMods: {} (Fabric / Quilt instances). Sodium is also tuned for your CPU.",
+            "Allocated RAM: {} GB (kept as you set) · view distance {}, simulation {} · particles {} · clouds off · VSync off · max FPS {}\nMods: {} (Fabric / Quilt / Forge / NeoForge where supported). Sodium / Embeddium is also tuned for your CPU.",
             ((plan.max_ram_mb as f64 / 1024.0) * 100.0).round() / 100.0,
             plan.render_distance,
             plan.simulation_distance,
@@ -407,17 +419,31 @@ impl State {
         if running {
             act = act.push(text("Stop the game first.").size(12).color(theme::MUTED));
         }
-        container(
-            column![
-                self.h3("bolt", "FPS Booster"),
-                text("One click: installs the FPS mods and writes the right settings for this PC. You never touch a config file, and Undo puts everything back.").size(13).color(theme::MUTED),
-                text(format!("Detected: {gpu} · {ram} · {} CPU threads", hw.threads)).size(13).color(theme::MUTED),
-                tiers,
-                text(summary).size(13).color(theme::MUTED),
-                act,
-            ]
-            .spacing(9),
-        )
+        let mut col = column![
+            self.h3("bolt", "FPS Booster"),
+            text("One click: installs the FPS mods and writes the right settings for this PC. You never touch a config file, and Undo puts everything back.").size(13).color(theme::MUTED),
+            text(format!("Detected: {gpu} · {ram} · {} CPU threads", hw.threads)).size(13).color(theme::MUTED),
+            tiers,
+            text(summary).size(13).color(theme::MUTED),
+            act,
+        ]
+        .spacing(9);
+        if self.busy {
+            let mut prog = column![text("Applying FPS settings & checking Modrinth FPS mods…").size(12.5).color(theme::CYAN)].spacing(5);
+            if let Some(p) = &run.progress {
+                let frac = if p.total > 0 { (p.current as f32 / p.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                prog = prog.push(text(format!("{} ({}/{})", p.stage, p.current, p.total)).size(11.5).color(theme::MUTED));
+                prog = prog.push(progress_bar(0.0..=1.0, frac).girth(5));
+            }
+            col = col.push(container(prog).padding([10, 12]).width(Fill).style(theme::diag_info));
+        } else if let Some(res) = &self.status {
+            let (msg, st): (&str, fn(&iced::Theme) -> container::Style) = match res {
+                Ok(m) => (m, theme::diag_info),
+                Err(m) => (m, theme::banner),
+            };
+            col = col.push(container(text(msg).size(12.5)).padding([10, 12]).width(Fill).style(st));
+        }
+        container(col)
         .padding(16)
         .width(Fill)
         .style(theme::panel)
