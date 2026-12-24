@@ -384,6 +384,36 @@ export interface Shot {
   modified: number;
 }
 
+export interface MigratingMod {
+  filename: string;
+  title: string;
+  projectId: string;
+  fromVersion: string;
+  toVersionId: string;
+  toVersionNumber: string;
+  toFilename: string;
+  url: string;
+  sha1: string | null;
+  sha512: string | null;
+  size: number;
+  enabled: boolean;
+  explicit: boolean;
+  iconUrl: string | null;
+}
+
+export interface IncompatibleMod {
+  filename: string;
+  title: string;
+  reason: string;
+}
+
+export interface VersionMigrationPlan {
+  targetMcVersion: string;
+  targetLoader: string;
+  compatible: MigratingMod[];
+  incompatible: IncompatibleMod[];
+}
+
 export const api = {
   listServers: () => invoke<ServerEntry[]>("list_servers"),
   serverSoftwareVersions: (software: ServerSoftware) => invoke<string[]>("server_software_versions", { software }),
@@ -447,6 +477,16 @@ export const api = {
   ) => invoke<Instance>("create_instance_with_loader", { name, mcVersion, group, loader, loaderVersion }),
   changeLoader: (id: string, loader: string, loaderVersion: string) =>
     invoke<Instance>("change_loader", { id, loader, loaderVersion }),
+  planVersionChange: (id: string, mcVersion: string, loader: string) =>
+    invoke<VersionMigrationPlan>("plan_version_change", { id, mcVersion, loader }),
+  applyVersionChange: (
+    id: string,
+    mcVersion: string,
+    loader: string,
+    loaderVersion: string,
+    plan: VersionMigrationPlan | null,
+    asCopy?: boolean,
+  ) => invoke<Instance>("apply_version_change", { id, mcVersion, loader, loaderVersion, plan, asCopy: asCopy ?? false }),
   modrinthSearch: (a: SearchArgs) =>
     invoke<SearchResult>("modrinth_search", {
       query: a.query,

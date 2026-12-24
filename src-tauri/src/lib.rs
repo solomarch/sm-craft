@@ -361,6 +361,67 @@ async fn change_loader(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+async fn plan_version_change(
+    state: State<'_, AppState>,
+    id: String,
+    mc_version: String,
+    loader: String,
+) -> Res<modrinth::VersionMigrationPlan> {
+    if state.engine.is_running(&id) {
+        return Err("Stop the game before changing its version or loader".into());
+    }
+    let _inst = state.engine.store.get_instance(&id).map_err(err)?;
+    modrinth::plan_version_migration(&state.engine.store, &id, &mc_version, &loader)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn apply_version_change(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    mc_version: String,
+    loader: String,
+    loader_version: String,
+    plan: Option<modrinth::VersionMigrationPlan>,
+    as_copy: Option<bool>,
+) -> Res<Instance> {
+    if state.engine.is_running(&id) {
+        return Err("Stop the game before changing its version or loader".into());
+    }
+    let src_inst = state.engine.store.get_instance(&id).map_err(err)?;
+    let (target_id, mut inst) = if as_copy.unwrap_or(false) {
+        let copy_name = format!("{} ({})", src_inst.name, mc_version);
+        let copied = state.engine.store.duplicate_instance(&id, &copy_name).map_err(err)?;
+        let cid = copied.id.clone();
+        (cid, copied)
+    } else {
+        (id.clone(), src_inst)
+    };
+    let mut lv = loader_version;
+    if loader != "vanilla" {
+        let list = loaders::list_loader_versions(&loader, &mc_version).await.map_err(err)?;
+        if lv.trim().is_empty() || !list.iter().any(|v| v.version == lv) {
+            lv = loaders::latest_loader_version(&loader, &mc_version).await.map_err(err)?;
+        }
+    } else {
+        lv = String::new();
+    }
+    if let Some(p) = plan {
+        let sink = TauriSink(app);
+        modrinth::apply_version_migration(state.engine.paths(), &target_id, &p, &sink)
+            .await
+            .map_err(err)?;
+    }
+    inst.mc_version = mc_version;
+    inst.loader = loader;
+    inst.loader_version = lv;
+    state.engine.store.save_instance(&inst).map_err(err)?;
+    Ok(inst)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn modrinth_search(
     query: String,
     project_type: String,
@@ -985,6 +1046,8 @@ pub fn run() {
             list_loader_versions,
             create_instance_with_loader,
             change_loader,
+            plan_version_change,
+            apply_version_change,
             modrinth_search,
             modrinth_project,
             modrinth_versions,

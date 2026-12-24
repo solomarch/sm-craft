@@ -427,6 +427,17 @@ async fn list_cf_files(
     }
     let resp: CfEnvelope<Vec<CfFile>> = cf_get(key, &format!("/mods/{id}/files"), &params).await?;
     let mut files = resp.data;
+    // Some CurseForge library/dependency mods omit `modLoaderType` metadata on files;
+    // if the loader-filtered query returns nothing, retry without `modLoaderType` and filter client-side.
+    if files.is_empty() && loaders.len() == 1 {
+        let retry_params: Vec<(&str, String)> = params
+            .into_iter()
+            .filter(|(k, _)| *k != "modLoaderType")
+            .collect();
+        if let Ok(retry_resp) = cf_get::<CfEnvelope<Vec<CfFile>>>(key, &format!("/mods/{id}/files"), &retry_params).await {
+            files = retry_resp.data;
+        }
+    }
     if !loaders.is_empty() {
         let wanted: Vec<String> = loaders.iter().map(|l| l.to_lowercase()).collect();
         let filtered: Vec<CfFile> = files

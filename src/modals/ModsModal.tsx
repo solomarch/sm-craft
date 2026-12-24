@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ClientModStatus, errText, ModEntry, ModUpdate, PlannedMod, SearchHit } from "../lib/api";
 import { progressPct } from "../lib/format";
 import { isActive, useApp } from "../store/app";
@@ -6,9 +6,70 @@ import { Icon } from "../components/Icon";
 import { Booster } from "../components/Booster";
 import { compact, MrIcon } from "../components/MrIcon";
 
+type ModFilterMode = "all" | "enabled" | "disabled" | "deps";
+
 function fmtSize(n: number): string {
   if (n >= 1_048_576) return (n / 1_048_576).toFixed(1) + " MB";
   return Math.max(1, Math.round(n / 1024)) + " KB";
+}
+
+function normModKey(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function filenameModKey(filename: string): string {
+  const base = filename
+    .replace(/\.jar(\.disabled)?$/i, "")
+    .replace(/[-_+](fabric|neoforge|forge|quilt|mc\d[\d.]*|v?\d+\.\d+.*)$/i, "");
+  return normModKey(base);
+}
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+function fuzzyMatchText(query: string, target: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const t = target.toLowerCase();
+  if (t.includes(q)) return true;
+  const qTokens = q.split(/\s+/).filter(Boolean);
+  const tWords = t.split(/[\s\-_+.]+/).filter(Boolean);
+  return qTokens.every((qt) =>
+    t.includes(qt) || (qt.length >= 4 && tWords.some((w) => editDistance(qt, w) <= (qt.length >= 7 ? 2 : 1))),
+  );
+}
+
+function scoreSearchHit(query: string, h: SearchHit): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const title = h.title.toLowerCase();
+  const slug = h.slug.toLowerCase();
+  const desc = h.description.toLowerCase();
+  if (title === q || slug === q) return 1000;
+  let score = 0;
+  if (title.startsWith(q)) score += 300;
+  else if (title.includes(q)) score += 180;
+  const qTokens = q.split(/\s+/).filter(Boolean);
+  const tWords = (title + " " + slug).split(/[\s\-_+]+/).filter(Boolean);
+  for (const qt of qTokens) {
+    if (title.includes(qt) || slug.includes(qt)) score += 80;
+    else if (desc.includes(qt)) score += 25;
+    else if (qt.length >= 4 && tWords.some((w) => editDistance(qt, w) <= (qt.length >= 7 ? 2 : 1))) score += 50;
+  }
+  return score;
 }
 
 export function ModsModal() {
@@ -26,6 +87,7 @@ export function ModsModal() {
   const [busy, setBusy] = useState<string | null>(null);
   const [updates, setUpdates] = useState<ModUpdate[] | null>(null);
   const [filter, setFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ModFilterMode>("all");
   const [cm, setCm] = useState<ClientModStatus | null>(null);
   const [cmBusy, setCmBusy] = useState(false);
   const [showBoost, setShowBoost] = useState(false);
@@ -89,28 +151,58 @@ export function ModsModal() {
   }, [refresh]);
 
   const search = useCallback(
-    async (offset: number) => {
+    async (offset: number, overrideQuery?: string) => {
       if (!inst) return;
+      const activeQuery = overrideQuery ?? query;
       const my = ++reqId.current;
       setSearching(true);
       setSearchError(null);
       try {
-        const payload = {
-          query,
-          projectType: "mod" as const,
-          mcVersion: inst.mcVersion,
-          loader: inst.loader,
-          categories: [],
-          sort: query.trim() === "" && sort === "relevance" ? "downloads" : sort,
-          offset,
-          limit: 20,
-        };
-        const r =
-          source === "curseforge"
+        const runQuery = async (qStr: string) => {
+          const payload = {
+            query: qStr,
+            projectType: "mod" as const,
+            mcVersion: inst.mcVersion,
+            loader: inst.loader,
+            categories: [],
+            sort: qStr.trim() === "" && sort === "relevance" ? "downloads" : sort,
+            offset,
+            limit: 20,
+          };
+          return source === "curseforge"
             ? await api.curseforgeSearch(payload)
             : await api.modrinthSearch(payload);
+        };
+
+        let r = await runQuery(activeQuery);
+        const trimmed = activeQuery.trim();
+        // If a multi-word or slightly misspelled query returns nothing on page 0, broaden with fuzzy fallback tokens.
+        if (offset === 0 && r.hits.length === 0 && trimmed.length >= 3) {
+          const tokens = trimmed.split(/\s+/).filter((t) => t.length >= 3);
+          const fallbacks: string[] = [];
+          if (tokens.length > 1) fallbacks.push(tokens[0], tokens[tokens.length - 1]);
+          if (trimmed.length >= 4) {
+            const half = trimmed.slice(0, Math.max(3, Math.floor(trimmed.length * 0.6)));
+            if (!fallbacks.includes(half)) fallbacks.push(half);
+            const prefix3 = trimmed.slice(0, 3);
+            if (!fallbacks.includes(prefix3)) fallbacks.push(prefix3);
+          }
+          for (const fb of fallbacks) {
+            const alt = await runQuery(fb);
+            if (my !== reqId.current) return;
+            const matched = alt.hits.filter((h) => scoreSearchHit(trimmed, h) > 0);
+            if (matched.length > 0) {
+              r = { ...alt, hits: matched, totalHits: matched.length };
+              break;
+            }
+          }
+        }
         if (my !== reqId.current) return;
-        setHits((h) => (offset === 0 ? r.hits : h.concat(r.hits)));
+        const ranked =
+          offset === 0 && trimmed
+            ? [...r.hits].sort((a, b) => scoreSearchHit(trimmed, b) - scoreSearchHit(trimmed, a))
+            : r.hits;
+        setHits((h) => (offset === 0 ? ranked : h.concat(ranked)));
         setTotal(r.totalHits);
       } catch (e) {
         if (my === reqId.current) setSearchError(errText(e));
@@ -123,14 +215,52 @@ export function ModsModal() {
 
   useEffect(() => {
     if (tab !== "browse") return;
-    const t = setTimeout(() => void search(0), 250);
+    const t = setTimeout(() => void search(0), 220);
     return () => clearTimeout(t);
   }, [tab, search]);
+
+  const stats = useMemo(() => {
+    let enabled = 0;
+    let deps = 0;
+    let bytes = 0;
+    for (const m of mods) {
+      if (m.enabled) enabled++;
+      if (!m.explicit) deps++;
+      bytes += m.size;
+    }
+    return { enabled, disabled: mods.length - enabled, deps, bytes };
+  }, [mods]);
+
+  const shown = useMemo(() => {
+    const q = filter.trim();
+    return mods.filter((m) => {
+      if (statusFilter === "enabled" && !m.enabled) return false;
+      if (statusFilter === "disabled" && m.enabled) return false;
+      if (statusFilter === "deps" && m.explicit) return false;
+      if (q && !fuzzyMatchText(q, `${m.title} ${m.filename}`)) return false;
+      return true;
+    });
+  }, [mods, filter, statusFilter]);
+
+  const { installedIds, installedKeys } = useMemo(() => {
+    const ids = new Set<string>();
+    const keys = new Set<string>();
+    for (const m of mods) {
+      if (m.projectId) {
+        ids.add(m.projectId);
+        if (m.projectId.startsWith("cf:")) ids.add(m.projectId.slice(3));
+      }
+      const tk = normModKey(m.title);
+      if (tk.length >= 3) keys.add(tk);
+      const fk = filenameModKey(m.filename);
+      if (fk.length >= 3) keys.add(fk);
+    }
+    return { installedIds: ids, installedKeys: keys };
+  }, [mods]);
 
   if (!inst) return null;
 
   const modded = inst.loader !== "vanilla";
-  const installedIds = new Set(mods.map((m) => m.projectId).filter(Boolean) as string[]);
 
   const guard = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -147,6 +277,17 @@ export function ModsModal() {
   const toggle = (m: ModEntry) =>
     guard("toggle", async () => {
       await api.setModEnabled(inst.id, m.filename, !m.enabled);
+    });
+
+  const setAllEnabled = (enable: boolean) =>
+    guard(enable ? "enable-all" : "disable-all", async () => {
+      const targets = mods.filter((m) => m.enabled !== enable);
+      for (const m of targets) {
+        await api.setModEnabled(inst.id, m.filename, enable);
+      }
+      if (targets.length > 0) {
+        toast(`${enable ? "Enabled" : "Disabled"} ${targets.length} mod${targets.length === 1 ? "" : "s"}`);
+      }
     });
 
   const remove = (m: ModEntry) =>
@@ -208,14 +349,19 @@ export function ModsModal() {
     });
   };
 
-  const shown = mods.filter((m) => filter.trim() === "" || m.title.toLowerCase().includes(filter.trim().toLowerCase()));
   const working = busy !== null;
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && closeModal()}>
-      <div className="modal wide tall">
+      <div className="modal wide tall mods-modal">
         <div className="mhead">
-          Mods · {inst.name}
+          <div className="mods-head-title">
+            <span>Mods · {inst.name}</span>
+            <span className="mods-head-meta">
+              {inst.mcVersion} · {inst.loader}
+              {modded && mods.length > 0 ? ` · ${stats.enabled}/${mods.length} active · ${fmtSize(stats.bytes)}` : ""}
+            </span>
+          </div>
           <button className="btn ghost" onClick={closeModal} aria-label="Close">
             <Icon name="x" />
           </button>
@@ -225,7 +371,7 @@ export function ModsModal() {
           <div className="mbody">
             <div className="empty">
               <h3>This instance is Vanilla</h3>
-              Mods need a mod loader. Choose Fabric or Quilt in Edit instance, then come back here.
+              Mods need a mod loader. Choose Fabric, Quilt, Forge, or NeoForge in Edit instance, then come back here.
               <div style={{ marginTop: 10 }}>
                 <button className="btn primary" onClick={() => openModal("edit")}>
                   Open Edit instance
@@ -259,9 +405,26 @@ export function ModsModal() {
                 Browse Mods
               </button>
               <div className="spacer" />
-              <span className="muted" style={{ padding: "0 10px" }}>
-                {inst.mcVersion} · {inst.loader}
-              </span>
+              {tab === "installed" && mods.length > 0 && (
+                <div className="mods-bulk">
+                  <button
+                    className="btn ghost"
+                    onClick={() => setAllEnabled(true)}
+                    disabled={working || running || stats.disabled === 0}
+                    title="Enable all installed mods"
+                  >
+                    Enable all
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={() => setAllEnabled(false)}
+                    disabled={working || running || stats.enabled === 0}
+                    title="Disable all installed mods"
+                  >
+                    Disable all
+                  </button>
+                </div>
+              )}
             </div>
             {running && (
               <div className="banner warn">The game is running. Changes to mods apply the next time you launch.</div>
@@ -280,22 +443,69 @@ export function ModsModal() {
             {tab === "installed" && (
               <div className="mbody">
                 <div className="row wrap" style={{ marginBottom: 8 }}>
-                  <div className="searchbox" style={{ flex: 1, minWidth: 140 }}>
+                  <div className="searchbox" style={{ flex: 1, minWidth: 160 }}>
                     <Icon name="search" />
                     <input
                       type="text"
-                      placeholder="Filter installed mods"
+                      placeholder="Filter installed mods or filenames…"
                       value={filter}
                       onChange={(e) => setFilter(e.target.value)}
                     />
                   </div>
                   <button className="btn" onClick={checkUpdates} disabled={working || running}>
-                    <Icon name="refresh" /> Check for updates
+                    <Icon name="refresh" /> {busy === "check" ? "Checking…" : "Check updates"}
                   </button>
-                  <button className="btn primary" onClick={() => setShowBoost((v) => !v)} title="Installs the FPS mods and tunes settings for this PC">
+                  <button
+                    className={"btn " + (showBoost ? "primary" : "")}
+                    onClick={() => setShowBoost((v) => !v)}
+                    title="Installs the FPS mods and tunes settings for this PC"
+                  >
                     <Icon name="bolt" /> FPS Booster
                   </button>
                 </div>
+
+                {mods.length > 0 && (
+                  <div className="mods-filter-bar" role="tablist" aria-label="Filter mods by status">
+                    <button
+                      role="tab"
+                      aria-selected={statusFilter === "all"}
+                      className={"gchip" + (statusFilter === "all" ? " on" : "")}
+                      onClick={() => setStatusFilter("all")}
+                    >
+                      <span>All</span>
+                      <span className="gcount">{mods.length}</span>
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={statusFilter === "enabled"}
+                      className={"gchip" + (statusFilter === "enabled" ? " on" : "")}
+                      onClick={() => setStatusFilter("enabled")}
+                    >
+                      <span>Enabled</span>
+                      <span className="gcount">{stats.enabled}</span>
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={statusFilter === "disabled"}
+                      className={"gchip" + (statusFilter === "disabled" ? " on" : "")}
+                      onClick={() => setStatusFilter("disabled")}
+                    >
+                      <span>Disabled</span>
+                      <span className="gcount">{stats.disabled}</span>
+                    </button>
+                    {stats.deps > 0 && (
+                      <button
+                        role="tab"
+                        aria-selected={statusFilter === "deps"}
+                        className={"gchip" + (statusFilter === "deps" ? " on" : "")}
+                        onClick={() => setStatusFilter("deps")}
+                      >
+                        <span>Dependencies</span>
+                        <span className="gcount">{stats.deps}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {showBoost && inst && <Booster instId={inst.id} running={running} onDone={() => void refresh()} />}
 
@@ -328,27 +538,43 @@ export function ModsModal() {
                       {mods.length === 0 ? (
                         <>
                           <h3>No mods yet</h3>
-                          Add the FPS boost pack above, or open Browse Modrinth to install mods in one click. Required
+                          Add the FPS boost pack above, or open Browse Mods to install mods in one click. Required
                           dependencies such as Fabric API come along automatically.
                         </>
                       ) : (
-                        "No installed mod matches the filter."
+                        <>
+                          No installed mod matches the current filter.
+                          <div style={{ marginTop: 10 }}>
+                            <button
+                              className="btn"
+                              onClick={() => {
+                                setFilter("");
+                                setStatusFilter("all");
+                              }}
+                            >
+                              Clear filters
+                            </button>
+                          </div>
+                        </>
                       )}
                     </div>
                   )}
                   {shown.map((m) => (
-                    <div key={m.filename} className={"modrow" + (m.enabled ? "" : " off")}>
-                      <MrIcon url={m.iconUrl} title={m.title} size={30} />
-                      <div style={{ minWidth: 0, flex: 1 }}>
+                    <div key={m.filename} className={"modrow" + (m.enabled ? " on" : " off")}>
+                      <MrIcon url={m.iconUrl} title={m.title} size={32} />
+                      <div className="mod-info">
                         <div className="mptitle">
-                          {m.title}
+                          <span>{m.title}</span>
+                          {m.versionNumber && <span className="tag ver">{m.versionNumber}</span>}
                           {!m.explicit && <span className="tag dep">dependency</span>}
                         </div>
                         <div className="mpsum">
-                          {m.versionNumber ? `${m.versionNumber} · ` : ""}
                           {m.filename} · {fmtSize(m.size)}
                         </div>
                       </div>
+                      <span className={"mod-state-pill " + (m.enabled ? "on" : "off")}>
+                        {m.enabled ? "ON" : "OFF"}
+                      </span>
                       <button
                         className={"toggle" + (m.enabled ? " on" : "")}
                         onClick={() => toggle(m)}
@@ -356,7 +582,13 @@ export function ModsModal() {
                         aria-pressed={m.enabled}
                         title={m.enabled ? "Enabled. Click to disable" : "Disabled. Click to enable"}
                       />
-                      <button className="btn ghost" onClick={() => remove(m)} disabled={working || running} title="Remove">
+                      <button
+                        className="btn ghost icon-only"
+                        onClick={() => remove(m)}
+                        disabled={working || running}
+                        title="Remove"
+                        aria-label={`Remove ${m.title}`}
+                      >
                         <Icon name="trash" />
                       </button>
                     </div>
@@ -367,10 +599,10 @@ export function ModsModal() {
 
             {tab === "browse" && (
               <div className="mbody">
-                <div className="row" style={{ marginBottom: 8 }}>
-                  <div className="row" style={{ gap: 4 }}>
+                <div className="row wrap" style={{ marginBottom: 10 }}>
+                  <div className="view-switch" role="group" aria-label="Mod source">
                     <button
-                      className={"pill" + (source === "modrinth" ? " on" : "")}
+                      className={"view-btn" + (source === "modrinth" ? " on" : "")}
                       onClick={() => {
                         setSource("modrinth");
                         setSearchError(null);
@@ -380,7 +612,7 @@ export function ModsModal() {
                       Modrinth
                     </button>
                     <button
-                      className={"pill" + (source === "curseforge" ? " on" : "")}
+                      className={"view-btn" + (source === "curseforge" ? " on" : "")}
                       onClick={() => {
                         setSource("curseforge");
                         setSearchError(null);
@@ -390,17 +622,29 @@ export function ModsModal() {
                       CurseForge
                     </button>
                   </div>
-                  <div className="searchbox" style={{ flex: 1 }}>
+                  <div className="searchbox" style={{ flex: 1, minWidth: 180 }}>
                     <Icon name="search" />
                     <input
                       type="text"
                       placeholder={`Search ${source === "curseforge" ? "CurseForge" : "Modrinth"} mods for ${inst.mcVersion} (${inst.loader})`}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void search(0);
+                      }}
                       autoFocus
                     />
                   </div>
-                  <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void search(0)}
+                    disabled={searching}
+                    aria-label="Search mods"
+                  >
+                    <Icon name="search" /> {searching ? "Searching…" : "Search"}
+                  </button>
+                  <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort search results">
                     <option value="relevance">Relevance</option>
                     <option value="downloads">Downloads</option>
                     <option value="follows">Followers</option>
@@ -417,13 +661,21 @@ export function ModsModal() {
                   )}
                   {!searchError &&
                     hits.map((h) => {
-                      const have = installedIds.has(h.projectId) || installedIds.has("cf:" + h.projectId);
+                      const have =
+                        installedIds.has(h.projectId) ||
+                        installedIds.has("cf:" + h.projectId) ||
+                        installedKeys.has(normModKey(h.title)) ||
+                        installedKeys.has(normModKey(h.slug));
                       return (
                         <div key={h.projectId} className="modrow">
-                          <MrIcon url={h.iconUrl} title={h.title} size={34} />
-                          <div style={{ minWidth: 0, flex: 1 }}>
+                          <MrIcon url={h.iconUrl} title={h.title} size={36} />
+                          <div className="mod-info">
                             <div className="mptitle">
-                              {h.title} <span className="muted">by {h.author}</span>
+                              <span>{h.title}</span>
+                              <span className="muted" style={{ fontWeight: 500, fontSize: 12 }}>
+                                by {h.author}
+                              </span>
+                              {have && <span className="tag dep">installed</span>}
                             </div>
                             <div className="mpsum">{h.description}</div>
                           </div>
@@ -443,7 +695,7 @@ export function ModsModal() {
                   {!searchError && !searching && hits.length === 0 && <div className="empty">No mods found.</div>}
                   {searching && <div className="empty">Searching…</div>}
                   {!searchError && !searching && hits.length < total && (
-                    <div style={{ padding: 8, textAlign: "center" }}>
+                    <div style={{ padding: 10, textAlign: "center" }}>
                       <button className="btn" onClick={() => search(hits.length)}>
                         Load more ({hits.length} of {total})
                       </button>
@@ -483,7 +735,10 @@ export function ModsModal() {
         )}
 
         <div className="mfoot">
-          <button className="btn" onClick={() => api.openInstanceSubfolder(inst.id, "mods").catch((e) => toast(errText(e), "error"))}>
+          <button
+            className="btn"
+            onClick={() => api.openInstanceSubfolder(inst.id, "mods").catch((e) => toast(errText(e), "error"))}
+          >
             <Icon name="folder" /> Open mods folder
           </button>
           <div className="spacer" />

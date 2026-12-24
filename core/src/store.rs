@@ -38,6 +38,25 @@ fn slug(name: &str) -> String {
     }
 }
 
+fn copy_dir_skip(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(name_str.as_ref(), "logs" | "crash-reports" | "mods-backup") {
+            continue;
+        }
+        let target = dst.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_dir_skip(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub paths: Paths,
@@ -119,6 +138,33 @@ impl Store {
         };
         self.save_instance(&inst)?;
         Ok(inst)
+    }
+
+    pub fn duplicate_instance(&self, source_id: &str, new_name: &str) -> Result<Instance> {
+        let src = self.get_instance(source_id)?;
+        let name = new_name.trim();
+        if name.is_empty() {
+            return Err(anyhow!("Enter a name for the copied instance"));
+        }
+        let base = slug(name);
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.paths.instance_dir(&id).exists() {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        let src_dir = self.paths.instance_dir(source_id);
+        let dst_dir = self.paths.instance_dir(&id);
+        copy_dir_skip(&src_dir, &dst_dir)?;
+
+        let mut next = src;
+        next.id = id;
+        next.name = name.to_string();
+        next.created_at = chrono::Utc::now().timestamp();
+        next.last_played = None;
+        next.play_time_secs = 0;
+        self.save_instance(&next)?;
+        Ok(next)
     }
 
     pub fn delete_instance(&self, id: &str) -> Result<()> {

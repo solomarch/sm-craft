@@ -480,7 +480,23 @@ async fn resolve(
             continue;
         }
         let version = if let Some(vid) = pinned {
-            get_version(&vid).await?
+            match get_version(&vid).await {
+                Ok(v) => v,
+                Err(_) => {
+                    let vs = list_versions(&pid, &filter, Some(mc)).await?;
+                    match pick_best(&vs) {
+                        Some(v) => v.clone(),
+                        None => {
+                            if is_dep {
+                                return Err(anyhow!(
+                                    "A required dependency ({pid}) has no build for Minecraft {mc} with {loader}"
+                                ));
+                            }
+                            return Err(anyhow!("This mod has no version for Minecraft {mc} with {loader}"));
+                        }
+                    }
+                }
+            }
         } else {
             let vs = list_versions(&pid, &filter, Some(mc)).await?;
             match pick_best(&vs) {
@@ -1121,6 +1137,234 @@ pub async fn install_modpack(
         store.save_instance(&inst)?;
     }
     Ok(inst)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigratingMod {
+    pub filename: String,
+    pub title: String,
+    pub project_id: String,
+    pub from_version: String,
+    pub to_version_id: String,
+    pub to_version_number: String,
+    pub to_filename: String,
+    pub url: String,
+    pub sha1: Option<String>,
+    pub sha512: Option<String>,
+    pub size: u64,
+    pub enabled: bool,
+    pub explicit: bool,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncompatibleMod {
+    pub filename: String,
+    pub title: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionMigrationPlan {
+    pub target_mc_version: String,
+    pub target_loader: String,
+    pub compatible: Vec<MigratingMod>,
+    pub incompatible: Vec<IncompatibleMod>,
+}
+
+/// Checks every installed mod against `(target_mc, target_loader)` and splits them into
+/// mods that can be automatically upgraded/downgraded and mods that have no compatible build.
+pub async fn plan_version_migration(
+    store: &crate::store::Store,
+    inst_id: &str,
+    target_mc: &str,
+    target_loader: &str,
+) -> Result<VersionMigrationPlan> {
+    let installed = list_mods(&store.paths, inst_id).await?;
+    let filter = loader_filter(target_loader);
+    let mut compatible = Vec::new();
+    let mut incompatible = Vec::new();
+
+    if filter.is_empty() {
+        for m in installed {
+            incompatible.push(IncompatibleMod {
+                filename: m.filename,
+                title: m.title,
+                reason: "Vanilla has no mod loader".into(),
+            });
+        }
+        return Ok(VersionMigrationPlan {
+            target_mc_version: target_mc.to_string(),
+            target_loader: target_loader.to_string(),
+            compatible,
+            incompatible,
+        });
+    }
+
+    for m in installed {
+        let Some(pid) = m.project_id.clone() else {
+            incompatible.push(IncompatibleMod {
+                filename: m.filename,
+                title: m.title,
+                reason: "Unrecognized local jar — cannot auto-migrate".into(),
+            });
+            continue;
+        };
+
+        let versions_res = if pid.starts_with("cf:") {
+            crate::curseforge::list_versions(store, &pid, &filter, Some(target_mc)).await
+        } else {
+            list_versions(&pid, &filter, Some(target_mc)).await
+        };
+
+        let best = match versions_res {
+            Ok(vs) => pick_best(&vs).cloned(),
+            Err(_) => None,
+        };
+
+        let Some(v) = best else {
+            incompatible.push(IncompatibleMod {
+                filename: m.filename,
+                title: m.title,
+                reason: format!("No build for Minecraft {target_mc} ({target_loader})"),
+            });
+            continue;
+        };
+
+        let Some(f) = v.primary_file().cloned() else {
+            incompatible.push(IncompatibleMod {
+                filename: m.filename,
+                title: m.title,
+                reason: format!("Version {} has no downloadable file", v.version_number),
+            });
+            continue;
+        };
+
+        if safe_filename(&f.filename).is_err() {
+            incompatible.push(IncompatibleMod {
+                filename: m.filename,
+                title: m.title,
+                reason: "Unsafe filename in remote release".into(),
+            });
+            continue;
+        }
+
+        compatible.push(MigratingMod {
+            filename: m.filename,
+            title: m.title,
+            project_id: pid,
+            from_version: m.version_number.unwrap_or_else(|| "unknown".into()),
+            to_version_id: v.id,
+            to_version_number: v.version_number,
+            to_filename: f.filename,
+            url: f.url,
+            sha1: f.hashes.sha1,
+            sha512: f.hashes.sha512,
+            size: f.size,
+            enabled: m.enabled,
+            explicit: m.explicit,
+            icon_url: m.icon_url,
+        });
+    }
+
+    Ok(VersionMigrationPlan {
+        target_mc_version: target_mc.to_string(),
+        target_loader: target_loader.to_string(),
+        compatible,
+        incompatible,
+    })
+}
+
+/// Applies a confirmed `VersionMigrationPlan`: downloads compatible builds, moves old/incompatible
+/// jars to `mods-backup/`, and updates `mods.json`.
+pub async fn apply_version_migration(
+    paths: &Paths,
+    inst_id: &str,
+    plan: &VersionMigrationPlan,
+    sink: &dyn EventSink,
+) -> Result<()> {
+    let dir = mods_dir(paths, inst_id);
+    let backup = paths.instance_dir(inst_id).join("mods-backup");
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::create_dir_all(&backup).await?;
+
+    let mut manifest = load_manifest(paths, inst_id);
+    let total = (plan.compatible.len() + plan.incompatible.len()) as u64;
+    let mut done: u64 = 0;
+
+    // 1. Move incompatible mods out of active mods/ into mods-backup/
+    for inc in &plan.incompatible {
+        if let Ok(old_name) = safe_filename(&inc.filename) {
+            let src = dir.join(&old_name);
+            if src.is_file() {
+                if let Ok(h) = file_sha1(&src) {
+                    manifest.mods.remove(&h);
+                }
+                let _ = std::fs::rename(&src, backup.join(&old_name));
+            }
+        }
+        done += 1;
+        emit_progress(sink, inst_id, "Migrating mods", done, total);
+    }
+
+    // 2. Download compatible target versions and back up old jars
+    for cm in &plan.compatible {
+        let old_name = safe_filename(&cm.filename)?;
+        let base_new = safe_filename(&cm.to_filename)?;
+        let target_name = if cm.enabled || base_new.ends_with(".disabled") {
+            base_new.clone()
+        } else {
+            format!("{base_new}.disabled")
+        };
+
+        let src_old = dir.join(&old_name);
+        if src_old.is_file() {
+            if let Ok(h) = file_sha1(&src_old) {
+                manifest.mods.remove(&h);
+            }
+        }
+
+        // Skip re-download if the exact same jar is already in place
+        let dest = dir.join(&target_name);
+        let already_exact = old_name == target_name && dest.is_file();
+        if !already_exact {
+            download_file(
+                &DlTask::new(cm.url.clone(), dest.clone())
+                    .with_sha1(cm.sha1.clone())
+                    .with_sha512(cm.sha512.clone())
+                    .with_size(Some(cm.size).filter(|s| *s > 0)),
+            )
+            .await?;
+            if old_name != target_name && src_old.is_file() {
+                let _ = std::fs::rename(&src_old, backup.join(&old_name));
+            }
+        }
+
+        manifest.mods.retain(|_, r| r.project_id != cm.project_id);
+        let hash = match &cm.sha1 {
+            Some(h) if !h.is_empty() => h.clone(),
+            _ => file_sha1(&dest)?,
+        };
+        manifest.mods.insert(
+            hash,
+            ModRecord {
+                project_id: cm.project_id.clone(),
+                version_id: cm.to_version_id.clone(),
+                version_number: cm.to_version_number.clone(),
+                title: cm.title.clone(),
+                icon_url: cm.icon_url.clone(),
+                explicit: cm.explicit,
+            },
+        );
+        done += 1;
+        emit_progress(sink, inst_id, "Migrating mods", done, total);
+    }
+
+    save_manifest(paths, inst_id, &manifest);
+    Ok(())
 }
 
 #[cfg(test)]

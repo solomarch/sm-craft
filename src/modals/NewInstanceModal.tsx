@@ -70,11 +70,21 @@ export function NewInstanceModal() {
     if (!ok) setBusy(false);
   };
 
+  const loaderLabel =
+    loader === "vanilla"
+      ? "Vanilla"
+      : `${loader[0].toUpperCase() + loader.slice(1)}${loaderVersion ? ` ${loaderVersion}` : ""}`;
+
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && closeModal()}>
-      <div className="modal wide">
+      <div className="modal wide tall new-inst-modal">
         <div className="mhead">
-          Add instance
+          <div className="mods-head-title">
+            <span>Create instance</span>
+            <span className="mods-head-meta">
+              {picked || "Pick a version"} · {loaderLabel} · {group || "No group"}
+            </span>
+          </div>
           <button className="btn ghost" onClick={closeModal} aria-label="Close">
             <Icon name="x" />
           </button>
@@ -100,20 +110,22 @@ export function NewInstanceModal() {
           </div>
         ) : (
         <div className="mbody">
-          <div className="field">
-            <label>Name</label>
-            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="My survival world" />
-          </div>
-          <div className="field">
-            <label>Group</label>
-            <select value={group} onChange={(e) => setGroup(e.target.value)}>
-              <option value="">No group</option>
-              {settings.groups.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
+          <div className="inst-form-grid">
+            <div className="field">
+              <label>Instance name</label>
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="My survival world" />
+            </div>
+            <div className="field">
+              <label>Group</label>
+              <select value={group} onChange={(e) => setGroup(e.target.value)}>
+                <option value="">No group</option>
+                {settings.groups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <LoaderPicker
             mcVersion={picked}
@@ -126,15 +138,15 @@ export function NewInstanceModal() {
             onSupport={setSupported}
           />
           {(loader === "fabric" || loader === "quilt") && (
-            <div className="field">
-              <label>FPS boost pack</label>
-              <div className="row">
+            <div className="fps-pack-card">
+              <div className="fps-pack-head">
+                <strong>FPS boost pack</strong>
                 <button className={"toggle" + (fps ? " on" : "")} onClick={() => setFps(!fps)} aria-pressed={fps} />
-                <span className="muted">
-                  Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling, More
-                  Culling (the ones that exist for this version)
-                </span>
               </div>
+              <span className="muted">
+                Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling, and More
+                Culling when available for this version.
+              </span>
             </div>
           )}
 
@@ -144,22 +156,30 @@ export function NewInstanceModal() {
               (1–3 minutes, one time only). Sodium is Fabric-only; for Forge use Embeddium from the Mods window.
             </div>
           )}
-          <div className="row" style={{ margin: "10px 0 6px" }}>
-            {KINDS.map((k) => (
-              <button key={k.id} className={"pill" + (kind === k.id ? " on" : "")} onClick={() => setKind(k.id)}>
-                {k.label}
-              </button>
-            ))}
-            <div className="spacer" />
-            <input
-              type="text"
-              placeholder="Filter versions"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 170 }}
-            />
+          <div className="vtable-toolbar">
+            <div className="row wrap" style={{ gap: 6 }}>
+              {KINDS.map((k) => (
+                <button key={k.id} className={"pill" + (kind === k.id ? " on" : "")} onClick={() => setKind(k.id)}>
+                  {k.label}
+                </button>
+              ))}
+            </div>
+            <div className="searchbox" style={{ width: 210 }}>
+              <Icon name="search" />
+              <input
+                type="text"
+                placeholder="Filter versions..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
           </div>
           <div className="vtable">
+            <div className="vtable-head">
+              <span>Version ({filtered.length})</span>
+              <span>Channel</span>
+              <span>Released</span>
+            </div>
             {versionsLoading && <div className="empty">Loading versions…</div>}
             {versionsError && (
               <div className="empty">
@@ -181,7 +201,10 @@ export function NewInstanceModal() {
                   onClick={() => choose(v.id)}
                   onDoubleClick={() => choose(v.id)}
                 >
-                  <span>{v.id}</span>
+                  <span className="vrow-id">
+                    {v.id}
+                    {picked === v.id && <span className="tag dep">selected</span>}
+                  </span>
                   <span>{KIND_LABEL[v.kind] ?? v.kind}</span>
                   <span>{v.releaseTime.slice(0, 10)}</span>
                 </div>
