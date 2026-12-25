@@ -1,6 +1,6 @@
 [package]
 name = "solocraft-launcher"
-version = "1.7.6"
+version = "1.7.7"
 description = "SM Craft"
 authors = ["SoLoMarch"]
 edition = "2021"
