@@ -90,28 +90,26 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: swatinem/rust-cache@v2
-      - name: Locate Android NDK
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Locate Android NDK & install cargo-ndk
         run: |
           NDK_DIR="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n 1)"
           echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
-      - run: npm ci
-      - name: Initialize & build Android APK (arm64)
-        env:
-          SOLOCRAFT_MS_CLIENT_ID: ${{ vars.MS_CLIENT_ID }}
-          SOLOCRAFT_CURSEFORGE_KEY: ${{ secrets.SOLOCRAFT_CURSEFORGE_KEY }}
-        run: |
-          npx tauri android init --ci --skip-targets-install
-          npx tauri android build --apk --target aarch64
-      - name: Sign & upload Android APK
+          cargo install cargo-ndk --locked
+      - name: Build Rust JNI bridge (arm64-v8a, armeabi-v7a, x86_64)
+        working-directory: android-bridge
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-app/app/src/main/jniLibs build --release
+      - name: Build Jetpack Compose universal APK
+        working-directory: android-app
+        run: gradle assembleRelease --no-daemon
+      - name: Sign & upload universal Android APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -120,12 +118,12 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          ASSET="SM.Craft_${VER}_arm64.apk"
-          RAW_APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)"
+          ASSET="SM.Craft_${VER}_universal.apk"
+          RAW_APK="$(find android-app/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
           if [ -z "$RAW_APK" ]; then echo "No APK produced"; exit 1; fi
+          APKSIGNER="$(ls -d ${ANDROID_HOME}/build-tools/*/apksigner | sort -V | tail -n 1)"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            APKSIGNER="$(ls -d ${ANDROID_HOME}/build-tools/*/apksigner | sort -V | tail -n 1)"
             "$APKSIGNER" sign \
               --ks release.keystore \
               --ks-pass "env:KEYSTORE_PASS" \
@@ -136,7 +134,6 @@ jobs:
               --out "$ASSET" "$RAW_APK"
           else
             keytool -genkeypair -v -keystore debug-fallback.keystore -alias smcraft -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=SM Craft,O=SoLoMarch"
-            APKSIGNER="$(ls -d ${ANDROID_HOME}/build-tools/*/apksigner | sort -V | tail -n 1)"
             "$APKSIGNER" sign \
               --ks debug-fallback.keystore \
               --ks-pass pass:android \

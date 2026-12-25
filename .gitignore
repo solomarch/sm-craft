@@ -17,3 +17,9 @@ releases/
 # never commit accounts or tokens
 ms_secrets.json
 *.env
+
+# Android Jetpack Compose + JNI build outputs
+android-bridge/target/
+android-app/.gradle/
+android-app/app/build/
+android-app/app/src/main/jniLibs/
