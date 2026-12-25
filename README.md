@@ -1,139 +1,129 @@
 # SM Craft
 
-A custom launcher for **Minecraft: Java Edition**. It combines the instance management of Prism/PolyMC,
-one-click performance presets and an in-game menu (HUD) in a single, fast desktop app.
+A fast, lightweight desktop launcher for **Minecraft: Java Edition** built with Tauri, Rust, and React.
 
-> **Status: early software.** Built and tested on Windows by its author. The Linux build is new and less tested.
-> Expect rough edges and please [open an issue](../../issues) when something breaks.
+SM Craft combines multi-instance management, Modrinth & CurseForge mod/modpack browsing, safe Minecraft version switching, one-click FPS optimization, and an optional in-game Fabric HUD in a single app.
 
-## Install
+> **Early software:** Actively developed on Windows and Linux. Please [open an issue](../../issues) if you run into bugs or packaging problems.
 
-Run one command. **Running the same command again updates to the newest version.**
+---
 
-**Windows – PowerShell**
+## Install & Update
+
+Run the command for your platform. Running the same command again updates SM Craft without touching your instances, worlds, or accounts.
+
+**Windows (PowerShell)**
 
 ```powershell
 irm https://raw.githubusercontent.com/solomarch/sm-craft/main/install.ps1 | iex
 ```
 
-**Windows – Command Prompt (cmd)**
+**Windows (Command Prompt)**
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/solomarch/sm-craft/main/install.ps1 | iex"
 ```
 
-**Linux (x86_64)**
+**Linux (`x86_64` AppImage)**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/solomarch/sm-craft/main/install.sh | bash
 ```
 
+Once installed, SM Craft checks GitHub Releases automatically on startup:
+- **Windows:** automatically downloads the newest installer and launches it when an update is available.
+- **Linux:** updates the AppImage in place from the in-app update bar (`~/.local/share/solocraft-launcher`).
+
 ### Uninstall
 
-Windows (PowerShell):
+**Windows (PowerShell):**
 
 ```powershell
 irm https://raw.githubusercontent.com/solomarch/sm-craft/main/uninstall.ps1 | iex
 ```
 
-Linux:
+**Linux:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/solomarch/sm-craft/main/uninstall.sh | bash
 ```
 
-Your instances, worlds and accounts are kept. Set `SOLOCRAFT_PURGE=1` first to delete them as well.
+Instances, worlds, and accounts are preserved by default. Set `SOLOCRAFT_PURGE=1` before running the uninstall script to remove all launcher data (`%APPDATA%\SoloCraft` on Windows, `~/.local/share/SoloCraft` on Linux).
 
-
-What the commands do:
-
-- Windows: download the newest installer from the [Releases](../../releases) page and run it silently
-  (per user, no administrator rights needed). Windows SmartScreen may warn about an unsigned app: choose
-  *More info → Run anyway* if you trust this repository.
-- Linux: download the newest AppImage into `~/.local/share/solocraft-launcher`, add a menu entry and a
-  `solocraft` command in `~/.local/bin`.
-- Both: copy the in-game menu mod files (see below) next to your game data. Your instances, worlds and
-  settings are **never touched** by an update.
-
-To remove it: uninstall *SM Craft* from Windows Settings → Apps, or on Linux delete
-`~/.local/share/solocraft-launcher`, `~/.local/bin/solocraft` and
-`~/.local/share/applications/solocraft-launcher.desktop`. Game data lives in `%APPDATA%\SoloCraft`
-(Windows) or `~/.local/share/SoloCraft` (Linux) unless you moved it in Settings.
+---
 
 ## Features
 
-- **Instances and groups** with per-instance Java, memory, JVM arguments and live console/log files
-- **Loaders:** Vanilla, Fabric, Quilt, Forge, NeoForge (Forge/NeoForge run the official installer on first launch)
-- **Modrinth** search and install for mods and modpacks (checksums verified), mod updates, enable/disable/remove
-- **Import** `.mrpack`, Modrinth `.zip` and Prism/MultiMC instance zips
-- **FPS pack:** Sodium, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling and friends in one click
-- **Java handling:** finds installed Java or downloads the right one for each Minecraft version
-- **Storage:** keep all game data on any drive (Settings → Storage), moved with a verified copy
-- **Server hosting:** start a separate Vanilla or Fabric server per instance, with Online/Offline authentication, port and player settings
-- **Launch progress** with a time estimate, and plain-language crash explanations
-- **SM Craft Client** (in-game menu): see below
+- **Instances & Groups:** Grid and list views, sorting by recent/playtime/name, per-instance Java, memory allocation, JVM arguments, and live console/log inspection.
+- **Version & Loader Switching:** Upgrade or downgrade an instance's Minecraft version or mod loader directly from **Edit**. Choose **Convert a copy** (keeps the original untouched) or **Convert original**, preview which mods will auto-migrate, and confirm before incompatible mods are moved to `mods-backup/`.
+- **Modrinth & CurseForge:** Search and install mods and modpacks with SHA-verified downloads, automatic dependency resolution, instant fuzzy search, and cross-source installed detection.
+- **Import & Scan:** Import `.mrpack`, Modrinth `.zip`, and Prism/MultiMC instance archives, or scan existing Minecraft installations on your PC.
+- **FPS Booster:** Hardware-aware presets (`Potato`, `Balanced`, `Performance+`) that install compatible optimization mods (Sodium, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling, etc.) and tune JVM/game settings with one-click undo.
+- **Java & Storage Management:** Auto-detects installed Java runtimes or downloads the required version per Minecraft release; move all launcher data cleanly to another drive from **Settings → Storage**.
+- **Local Server Hosting:** Spin up per-instance Vanilla or Fabric servers with port, authentication, and addon management.
+- **SM Craft Client (In-Game HUD):** Optional Fabric mod (Minecraft `1.20` – `1.21.x`) opened with **Right Shift** featuring FPS, CPS, keystrokes, coordinates, ping, armor, potion effects, Toggle Sprint, Fullbright, draggable HUD layout, and a visual Keybind Manager with conflict detection.
 
-## SM Craft Client – in-game menu
-
-A small Fabric mod that opens an in-game menu with **Right Shift**: toggles for FPS, CPS, keystrokes,
-coordinates, ping, armor status, potion effects, memory, clock, direction, day counter and server address,
-plus Toggle Sprint and Fullbright. *Edit HUD Layout* lets you drag every element where you want it.
-
-- Install per instance: open the instance → **Mods** → **SM Craft Client → Install**
-  (Fabric instances, Minecraft 1.20 – 1.21.11).
-- It needs Fabric API; the launcher installs that for you.
-- Newer Minecraft versions (1.21.5+, 26.x) are planned.
+---
 
 ## Accounts
 
-- **Offline accounts** work out of the box.
-- **Microsoft (premium) sign-in** uses the device-code flow: the launcher shows a code, you type it on
-  Microsoft's own page. SM Craft never sees your password; sign-in tokens stay in a file on your own computer
-  and are not sent anywhere except to Microsoft/Xbox/Minecraft services.
-  Mojang must approve each launcher's Microsoft app before its sign-in works. Until that approval is granted
-  you will see *"Minecraft services refused this app ID (403)"*. Maintainers: see below.
+- **Offline accounts** work immediately.
+- **Microsoft (premium) sign-in** uses the official OAuth device-code flow. Tokens are stored locally on your machine and sent only to Microsoft/Xbox/Minecraft authentication endpoints. Note: Mojang requires app ID approval (`MS_CLIENT_ID`) before Microsoft sign-in succeeds on public builds.
 
-## Build from source
+---
 
-You need Node.js 20+, Rust (stable) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+## Building from Source
+
+### Prerequisites
+
+- **Node.js** 20+
+- **Rust** (stable toolchain)
+- [Tauri v2 system prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+### Commands
 
 ```bash
 git clone https://github.com/solomarch/sm-craft.git
-cd solocraft-launcher
+cd sm-craft
 npm install
-npm run tauri dev        # run in development
-npm run tauri build      # make an installer
-cargo test -p solocraft-core   # backend tests
+
+npm run tauri dev            # run desktop app in development
+npm run tauri build          # build release installer / AppImage
+npm run build                # typecheck + Vite frontend build
+cargo test -p solocraft-core # run core Rust tests
 ```
 
-Layout: `core/` pure Rust library (versions, downloads, Java, loaders, Modrinth, accounts, storage) ·
-`src-tauri/` thin command layer · `src/` React + TypeScript interface · `client-mod/` the Fabric mod ·
-`docs/PROGRESS.md` development notes.
+### Repository Structure
 
-The mod is built per Minecraft version: `cd client-mod && ./gradlew build -Pmc=1.21.4` after
-`bash tools/make-props.sh 1.21.4` (Windows: `.\build-all.ps1 -Versions 1.21.4`).
+| Path | Purpose |
+| :--- | :--- |
+| `core/` | Pure Rust backend library (instances, loaders, Modrinth, CurseForge, Java, auth, updates, storage) |
+| `src-tauri/` | Tauri v2 desktop shell and IPC commands |
+| `src/` | React + TypeScript UI |
+| `client-mod/` | Fabric in-game HUD mod (`./gradlew build -Pmc=1.21.4`) |
+| `.github/workflows/` | CI checks and cross-platform release packaging (Linux AppImage + Windows NSIS) |
 
-## For maintainers: publishing an update
+---
 
-1. Change `"version"` in `src-tauri/tauri.conf.json` (and `package.json`) to e.g. `1.0.1`.
-2. Commit and push, then tag and push the tag:
+## Releasing a New Version (Maintainers)
+
+1. Update the version string consistently in:
+   - `package.json`
+   - `core/Cargo.toml`
+   - `src-tauri/Cargo.toml`
+   - `src-tauri/tauri.conf.json`
+   - `ui/Cargo.toml`
+   - `src/App.tsx` (`CLIENT <version>` pill)
+2. Commit, tag, and push:
    ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
+   git tag v1.7.6
+   git push origin main v1.7.6
    ```
-3. GitHub Actions builds the Windows installer, the Linux AppImage and the mod jars and attaches them to a
-   new release (about 15–30 minutes). Players get it by running the install command again.
-4. When Mojang approves your Azure app: add a repository **variable** named `MS_CLIENT_ID` with the
-   Application (client) ID (Settings → Secrets and variables → Actions → Variables) and publish a new
-   release. From then on players sign in with just a code and never see Azure. (The ID is not a secret.)
+3. GitHub Actions (`.github/workflows/release.yml`) builds and attaches the Linux AppImage, Windows NSIS installer, and Fabric client mod jars to the release.
+4. *(Optional)* Set repository variable `MS_CLIENT_ID` and secret `SOLOCRAFT_CURSEFORGE_KEY` in **Settings → Secrets and variables → Actions** for official release builds.
 
-## Not affiliated
+---
 
-SM Craft is an independent project and is not affiliated with or endorsed by Mojang or Microsoft.
-Minecraft is a trademark of Mojang Synergies AB.
+## Disclaimer
 
-
-## New in this version
-- **Keybind Manager** (in-game menu, Right Shift -> Keybinds): every key of the game and all mods on a clickable keyboard or in a list, conflicts in red, "Fix conflicts" in one click, swap on conflict.
-- **FPS Booster** (launcher, Mods window -> FPS Booster): detects your PC, picks Potato / Balanced / Performance+, installs 9 FPS mods and writes memory, JVM and game settings (Sodium is tuned too). Undo restores everything.
-- **One client jar for every Minecraft 1.21.x.**
+SM Craft is an independent open-source project and is not affiliated with or endorsed by Mojang AB or Microsoft Corporation. *Minecraft* is a trademark of Mojang Synergies AB.
