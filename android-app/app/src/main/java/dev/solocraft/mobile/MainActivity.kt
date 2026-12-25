@@ -142,7 +142,7 @@ fun SmCraftMobileApp(dataDir: String) {
                             border = BorderStroke(1.dp, Penumbra.Accent.copy(alpha = 0.45f)),
                         ) {
                             Text(
-                                "MOBILE 1.7.7",
+                                "MOBILE 1.7.8",
                                 color = Penumbra.Accent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,

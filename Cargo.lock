@@ -5863,7 +5863,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "smcraft-ui"
-version = "1.7.6"
+version = "1.7.8"
 dependencies = [
  "dirs 5.0.1",
  "iced",
@@ -5989,7 +5989,7 @@ dependencies = [
 
 [[package]]
 name = "solocraft-core"
-version = "1.7.6"
+version = "1.7.8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6016,7 +6016,7 @@ dependencies = [
 
 [[package]]
 name = "solocraft-launcher"
-version = "1.7.6"
+version = "1.7.8"
 dependencies = [
  "anyhow",
  "open",
