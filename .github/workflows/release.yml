@@ -135,7 +135,16 @@ jobs:
               --v3-signing-enabled true \
               --out "$ASSET" "$RAW_APK"
           else
-            cp "$RAW_APK" "$ASSET"
+            keytool -genkeypair -v -keystore debug-fallback.keystore -alias smcraft -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=SM Craft,O=SoLoMarch"
+            APKSIGNER="$(ls -d ${ANDROID_HOME}/build-tools/*/apksigner | sort -V | tail -n 1)"
+            "$APKSIGNER" sign \
+              --ks debug-fallback.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias smcraft \
+              --key-pass pass:android \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$ASSET" "$RAW_APK"
           fi
           gh release upload "${{ github.ref_name }}" "$ASSET" --clobber --repo "${{ github.repository }}"
 
