@@ -36,6 +36,7 @@ export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
   const toast = useApp((s) => s.toast);
   const [hidden, setHidden] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [autoAttempted, setAutoAttempted] = useState<string | null>(null);
   useEffect(() => {
     try {
       setHidden(localStorage.getItem(DISMISS_KEY));
@@ -43,16 +44,9 @@ export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
       /* ignore */
     }
   }, []);
-  if (!info || !info.available || hidden === info.latest) return null;
-  const dismiss = () => {
-    setHidden(info.latest);
-    try {
-      localStorage.setItem(DISMISS_KEY, info.latest);
-    } catch {
-      /* ignore */
-    }
-  };
+
   const installNow = async () => {
+    if (!info || updating) return;
     setUpdating(true);
     try {
       const res = await api.applyUpdate();
@@ -65,6 +59,28 @@ export function UpdateBanner({ info }: { info: UpdateInfo | null }) {
       await api.openUpdatePage(info.downloadUrl).catch(() => undefined);
     } finally {
       setUpdating(false);
+    }
+  };
+
+  // On Windows, automatically check & start the update installer on launch when a newer release exists.
+  useEffect(() => {
+    const isWin = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+    if (!isWin || !info || !info.available || hidden === info.latest || autoAttempted === info.latest || updating) {
+      return;
+    }
+    setAutoAttempted(info.latest);
+    toast(`Updating SM Craft to ${info.latest}…`);
+    void installNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [info, hidden, autoAttempted]);
+
+  if (!info || !info.available || hidden === info.latest) return null;
+  const dismiss = () => {
+    setHidden(info.latest);
+    try {
+      localStorage.setItem(DISMISS_KEY, info.latest);
+    } catch {
+      /* ignore */
     }
   };
   return (

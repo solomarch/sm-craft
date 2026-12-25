@@ -861,11 +861,19 @@ async fn check_update(state: State<'_, AppState>) -> Res<solocraft_core::update:
 }
 
 #[tauri::command]
-async fn apply_update(state: State<'_, AppState>) -> Res<solocraft_core::update::UpdateInstallResult> {
+async fn apply_update(app: AppHandle, state: State<'_, AppState>) -> Res<solocraft_core::update::UpdateInstallResult> {
     let paths = state.engine.paths().clone();
     let res = solocraft_core::update::apply_update(&paths, env!("CARGO_PKG_VERSION")).await.map_err(err)?;
     if let Some(path) = res.installer_path.as_ref() {
-        let _ = open::that(path);
+        let launched = std::process::Command::new(path).spawn().is_ok() || open::that(path).is_ok();
+        if launched && cfg!(windows) {
+            // Exit the running launcher shortly after spawning the NSIS installer so the .exe isn't locked.
+            let app_exit = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                app_exit.exit(0);
+            });
+        }
     }
     Ok(res)
 }

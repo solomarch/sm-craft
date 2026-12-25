@@ -255,11 +255,13 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let task = crate::download::DlTask::new(asset.browser_download_url.clone(), target.clone())
+        let tmp_target = target.with_extension("AppImage.new");
+        let task = crate::download::DlTask::new(asset.browser_download_url.clone(), tmp_target.clone())
             .with_size(Some(asset.size).filter(|s| *s > 0));
         crate::download::download_file(&task).await?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(&tmp_target, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp_target, &target)?;
         let _ = std::fs::create_dir_all(&install_dir);
         let _ = std::fs::write(install_dir.join("version.txt"), format!("{}\n", rel.tag_name));
         return Ok(UpdateInstallResult {
