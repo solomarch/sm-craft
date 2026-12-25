@@ -3329,40 +3329,86 @@ textarea:focus {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .app {
     flex-direction: column;
   }
+  .appcol {
+    padding-bottom: 60px;
+  }
   .lrail {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
     width: 100%;
-    height: 56px;
+    height: 60px;
     flex-direction: row;
-    padding: 6px 10px;
+    align-items: center;
+    padding: 4px 6px;
     border-right: none;
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
+    border-top: 1px solid var(--border);
+    background: var(--panel-solid);
   }
-  .lrail-nav {
-    flex-direction: row;
-    width: auto;
-  }
-  .lrail-btn {
-    width: auto;
-    height: 36px;
-    flex-direction: row;
-    padding: 0 10px;
-    gap: 5px;
-  }
-  .lrail-foot {
-    flex-direction: row;
-  }
+  .lrail-brand,
+  .lrail-sp,
+  .lrail-foot,
   .lrail-themes {
     display: none;
   }
-  .ram-presets {
-    padding-left: 0;
+  .lrail-nav {
+    flex-direction: row;
+    justify-content: space-around;
+    width: 100%;
+    gap: 2px;
   }
+  .lrail-btn {
+    flex: 1;
+    width: auto;
+    height: 48px;
+    flex-direction: column;
+    padding: 4px 2px;
+    gap: 2px;
+    font-size: 10px;
+  }
+  .gnav-mini {
+    padding: 0 12px;
+  }
+  .gnav-ver-pill,
+  .gnav-cmd kbd {
+    display: none;
+  }
+  .main.instances-main,
+  .main.servers-main {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .details {
+    width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .overlay {
+    padding: 0;
+  }
+  .modal,
+  .modal.wide,
+  .modal.wide.tall,
+  .mods-modal,
+  .new-inst-modal {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .inst-form-grid,
+  .convert-choices,
   .field {
     grid-template-columns: 1fr;
+  }
+  .ram-presets {
+    padding-left: 0;
   }
 }

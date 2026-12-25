@@ -39,6 +39,18 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     format!("{e:#}")
 }
 
+fn open_external(path: impl AsRef<std::ffi::OsStr>) -> Res<()> {
+    #[cfg(not(target_os = "android"))]
+    {
+        open::that(path).map_err(err)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        Err("Opening external folders is not supported on Android yet.".into())
+    }
+}
+
 #[tauri::command]
 fn list_instances(state: State<'_, AppState>) -> Vec<Instance> {
     state.engine.store.list_instances()
@@ -216,7 +228,7 @@ fn open_server_folder(state: State<'_, AppState>, id: String) -> Res<()> {
     server::ensure_server_exists(state.engine.paths(), &state.engine.store, &id).map_err(err)?;
     let dir = server::server_dir(state.engine.paths(), &id);
     std::fs::create_dir_all(&dir).map_err(err)?;
-    open::that(dir).map_err(err)
+    open_external(dir)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -250,7 +262,7 @@ fn open_server_addons_folder(state: State<'_, AppState>, id: String, folder: Str
     };
     let dir = server::server_dir(state.engine.paths(), &id).join(sub);
     std::fs::create_dir_all(&dir).map_err(err)?;
-    open::that(dir).map_err(err)
+    open_external(dir)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -270,7 +282,7 @@ fn open_instance_folder(state: State<'_, AppState>, id: String) -> Res<()> {
     state.engine.store.get_instance(&id).map_err(err)?;
     let dir = state.engine.paths().game_dir(&id);
     std::fs::create_dir_all(&dir).map_err(err)?;
-    open::that(dir).map_err(err)
+    open_external(dir)
 }
 
 /// Opens a well-known folder inside the instance. Only names from this list are
@@ -290,12 +302,12 @@ fn open_instance_subfolder(state: State<'_, AppState>, id: String, kind: String)
     state.engine.store.get_instance(&id).map_err(err)?;
     let dir = state.engine.paths().game_dir(&id).join(sub);
     std::fs::create_dir_all(&dir).map_err(err)?;
-    open::that(dir).map_err(err)
+    open_external(dir)
 }
 
 #[tauri::command]
 fn open_data_folder(state: State<'_, AppState>) -> Res<()> {
-    open::that(state.engine.paths().root.clone()).map_err(err)
+    open_external(state.engine.paths().root.clone())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -850,7 +862,7 @@ fn open_login_page(url: String) -> Res<()> {
     if !ok {
         return Err("Refusing to open a non-Microsoft address".into());
     }
-    open::that(url).map_err(err)
+    open_external(url)
 }
 
 #[tauri::command]
@@ -865,7 +877,7 @@ async fn apply_update(app: AppHandle, state: State<'_, AppState>) -> Res<solocra
     let paths = state.engine.paths().clone();
     let res = solocraft_core::update::apply_update(&paths, env!("CARGO_PKG_VERSION")).await.map_err(err)?;
     if let Some(path) = res.installer_path.as_ref() {
-        let launched = std::process::Command::new(path).spawn().is_ok() || open::that(path).is_ok();
+        let launched = std::process::Command::new(path).spawn().is_ok() || open_external(path).is_ok();
         if launched && cfg!(windows) {
             // Exit the running launcher shortly after spawning the NSIS installer so the .exe isn't locked.
             let app_exit = app.clone();
@@ -883,7 +895,7 @@ fn open_update_page(url: String) -> Res<()> {
     if !solocraft_core::update::url_allowed(&url) {
         return Err("Refusing to open an address outside the SM Craft repository".into());
     }
-    open::that(url).map_err(err)
+    open_external(url)
 }
 
 #[derive(serde::Serialize)]
@@ -989,6 +1001,7 @@ async fn read_log_file(state: State<'_, AppState>, id: String, kind: String, nam
         .map_err(err)
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut loc = solocraft_core::storage::resolve();
     if std::env::args().any(|a| a == "--uninstall-client") {

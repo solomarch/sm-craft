@@ -39,8 +39,18 @@ export default function App() {
   const [firstRun, setFirstRun] = useState<StorageInfo | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [visited, setVisited] = useState<Record<string, boolean>>({ home: true });
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 760px)").matches : false,
+  );
   const toast = useApp((s) => s.toast);
   const upd = useUpdate();
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 760px)");
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     setVisited((v) => (v[page] ? v : { ...v, [page]: true }));
@@ -106,12 +116,12 @@ export default function App() {
         </header>
         <UpdateBanner info={upd.info} />
       <div className="main-host">
-        {visited.home && <div className={"main" + (page === "home" ? " tab-on" : " tab-off")}><Home /></div>}
-        {visited.fps && <div className={"main" + (page === "fps" ? " tab-on" : " tab-off")}><FpsPage /></div>}
-        {visited.instances && <div className={"main instances-main" + (page === "instances" ? " tab-on" : " tab-off")}><InstancesPage /></div>}
-        {visited.servers && <div className={"main servers-main" + (page === "servers" ? " tab-on" : " tab-off")}><ServersPage /></div>}
-        {visited.java && <div className={"main" + (page === "java" ? " tab-on" : " tab-off")}><JavaPage /></div>}
-        {visited.settings && <div className={"main" + (page === "settings" ? " tab-on" : " tab-off")}><SettingsPage /></div>}
+        {(isMobile ? page === "home" : visited.home) && <div className={"main" + (page === "home" ? " tab-on" : " tab-off")}><Home /></div>}
+        {(isMobile ? page === "fps" : visited.fps) && <div className={"main" + (page === "fps" ? " tab-on" : " tab-off")}><FpsPage /></div>}
+        {(isMobile ? page === "instances" : visited.instances) && <div className={"main instances-main" + (page === "instances" ? " tab-on" : " tab-off")}><InstancesPage /></div>}
+        {(isMobile ? page === "servers" : visited.servers) && <div className={"main servers-main" + (page === "servers" ? " tab-on" : " tab-off")}><ServersPage /></div>}
+        {(isMobile ? page === "java" : visited.java) && <div className={"main" + (page === "java" ? " tab-on" : " tab-off")}><JavaPage /></div>}
+        {(isMobile ? page === "settings" : visited.settings) && <div className={"main" + (page === "settings" ? " tab-on" : " tab-off")}><SettingsPage /></div>}
       </div>
       <StatusBar />
       </div>

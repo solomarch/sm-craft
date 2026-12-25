@@ -81,6 +81,64 @@ jobs:
           Copy-Item $built $asset -Force
           gh release upload "${{ github.ref_name }}" "$asset" --clobber --repo "${{ github.repository }}"
 
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+      - name: Locate Android NDK
+        run: |
+          NDK_DIR="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n 1)"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Initialize & build Android APK (arm64)
+        env:
+          SOLOCRAFT_MS_CLIENT_ID: ${{ vars.MS_CLIENT_ID }}
+          SOLOCRAFT_CURSEFORGE_KEY: ${{ secrets.SOLOCRAFT_CURSEFORGE_KEY }}
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          npx tauri android build --apk --target aarch64
+      - name: Sign & upload Android APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ASSET="SM.Craft_${VER}_arm64.apk"
+          RAW_APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)"
+          if [ -z "$RAW_APK" ]; then echo "No APK produced"; exit 1; fi
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            APKSIGNER="$(ls -d ${ANDROID_HOME}/build-tools/*/apksigner | sort -V | tail -n 1)"
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-pass "env:KEYSTORE_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "env:KEY_PASS" \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$ASSET" "$RAW_APK"
+          else
+            cp "$RAW_APK" "$ASSET"
+          fi
+          gh release upload "${{ github.ref_name }}" "$ASSET" --clobber --repo "${{ github.repository }}"
+
   client-mod:
     needs: prepare
     runs-on: ubuntu-latest
