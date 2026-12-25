@@ -1,8 +1,10 @@
 package dev.solocraft.mobile
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +62,8 @@ fun normModKey(s: String): String = s.lowercase().replace(Regex("[^a-z0-9]"), ""
 fun SmCraftMobileApp(dataDir: String) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var launching by remember { mutableStateOf(false) }
 
     var ready by remember { mutableStateOf(false) }
     var initError by remember { mutableStateOf<String?>(null) }
@@ -208,7 +212,25 @@ fun SmCraftMobileApp(dataDir: String) {
                         onOpenMods = { tab = MobileTab.Mods },
                         onSwitchVersion = { selected?.let { showVersionSwitch = it } },
                         onLaunchNote = {
-                            toast("Android JVM + GL4ES runtime integration is Phase 2. Instances & mods are ready!")
+                            val inst = selected ?: return@PlayScreen
+                            if (launching) return@PlayScreen
+                            scope.launch {
+                                launching = true
+                                toast("Preparing ${inst.name} (${inst.mcVersion})...")
+                                try {
+                                    val spec = withContext(Dispatchers.IO) {
+                                        NativeBridge.parseLaunchSpec(NativeBridge.prepareLaunch(inst.id))
+                                    }
+                                    val intent = Intent(context, GameActivity::class.java).apply {
+                                        putExtra("launch_spec", spec.rawJson)
+                                    }
+                                    context.startActivity(intent)
+                                } catch (e: Exception) {
+                                    toast(e.message ?: "Launch failed")
+                                } finally {
+                                    launching = false
+                                }
+                            }
                         },
                     )
                 }

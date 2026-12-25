@@ -6,7 +6,7 @@ use serde::Serialize;
 use solocraft_core::events::EventSink;
 use solocraft_core::models::{GameState, LogLine, Progress, Settings};
 use solocraft_core::modrinth::{SearchQuery, VersionMigrationPlan};
-use solocraft_core::{curseforge, loaders, modrinth, storage, versions, Engine};
+use solocraft_core::{curseforge, install, java, launch, loaders, modrinth, storage, versions, Engine};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
@@ -381,5 +381,77 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_storageUsage(
     _cls: JClass,
 ) -> jstring {
     let res = engine().map(|e| storage::usage(&e.paths().root));
+    ret_json(&mut env, res)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidLaunchSpec {
+    instance_id: String,
+    instance_name: String,
+    mc_version: String,
+    loader: String,
+    java_major: u32,
+    main_class: String,
+    classpath: Vec<String>,
+    args: Vec<String>,
+    game_dir: String,
+    assets_dir: String,
+    natives_dir: String,
+    player_name: String,
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_prepareLaunch(
+    mut env: JNIEnv,
+    _cls: JClass,
+    inst_id: JString,
+) -> jstring {
+    let id = get_str(&mut env, &inst_id);
+    let res = engine().and_then(|e| {
+        let paths = e.paths().clone();
+        let inst = e.store.get_instance(&id).map_err(|er| format!("{er:#}"))?;
+        let account = match e.store.resolve_account(&inst) {
+            Some(a) => a,
+            None => e.store.add_offline_account("Player").map_err(|er| format!("{er:#}"))?,
+        };
+        let sink = NullSink;
+        rt().block_on(async {
+            let (version, _loader_ver) = loaders::load_effective_version(&paths, &inst)
+                .await
+                .map_err(|er| format!("{er:#}"))?;
+            let major = java::required_major(&version);
+            let game_dir = paths.game_dir(&id);
+            tokio::fs::create_dir_all(&game_dir)
+                .await
+                .map_err(|er| format!("{er:#}"))?;
+            let plan = install::install_version(&paths, &version, &game_dir, &sink, &id)
+                .await
+                .map_err(|er| format!("{er:#}"))?;
+            let natives_dir = paths.natives_dir(&id);
+            tokio::fs::create_dir_all(&natives_dir)
+                .await
+                .map_err(|er| format!("{er:#}"))?;
+            let built = launch::build(&paths, &inst, &version, &plan, &account, None, &natives_dir, &game_dir);
+            Ok(AndroidLaunchSpec {
+                instance_id: id,
+                instance_name: inst.name,
+                mc_version: inst.mc_version,
+                loader: inst.loader,
+                java_major: major,
+                main_class: if version.main_class.is_empty() {
+                    "net.minecraft.client.main.Main".into()
+                } else {
+                    version.main_class.clone()
+                },
+                classpath: plan.classpath.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+                args: built.args,
+                game_dir: game_dir.to_string_lossy().to_string(),
+                assets_dir: paths.assets().to_string_lossy().to_string(),
+                natives_dir: natives_dir.to_string_lossy().to_string(),
+                player_name: account.username,
+            })
+        })
+    });
     ret_json(&mut env, res)
 }

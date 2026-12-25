@@ -71,6 +71,20 @@ data class UsageItem(
     val bytes: Long,
 )
 
+data class LaunchSpec(
+    val instanceId: String,
+    val instanceName: String,
+    val mcVersion: String,
+    val loader: String,
+    val javaMajor: Int,
+    val mainClass: String,
+    val classpathCount: Int,
+    val gameDir: String,
+    val assetsDir: String,
+    val playerName: String,
+    val rawJson: String,
+)
+
 object NativeBridge {
     init {
         System.loadLibrary("solocraft_bridge")
@@ -94,6 +108,7 @@ object NativeBridge {
     external fun getSettings(): String
     external fun saveSettings(json: String): String
     external fun storageUsage(): String
+    external fun prepareLaunch(instId: String): String
 
     private fun unwrap(raw: String): JSONObject {
         val obj = JSONObject(raw)
@@ -215,6 +230,24 @@ object NativeBridge {
             val o = arr.getJSONObject(i)
             UsageItem(name = o.optString("name"), bytes = o.optLong("bytes", 0))
         }
+    }
+
+    fun parseLaunchSpec(raw: String): LaunchSpec {
+        val d = unwrap(raw).getJSONObject("data")
+        val cp = d.optJSONArray("classpath") ?: JSONArray()
+        return LaunchSpec(
+            instanceId = d.optString("instanceId"),
+            instanceName = d.optString("instanceName"),
+            mcVersion = d.optString("mcVersion"),
+            loader = d.optString("loader"),
+            javaMajor = d.optInt("javaMajor", 21),
+            mainClass = d.optString("mainClass"),
+            classpathCount = cp.length(),
+            gameDir = d.optString("gameDir"),
+            assetsDir = d.optString("assetsDir"),
+            playerName = d.optString("playerName"),
+            rawJson = d.toString(),
+        )
     }
 
     fun ensureOk(raw: String) {
