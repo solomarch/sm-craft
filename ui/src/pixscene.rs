@@ -213,8 +213,8 @@ pub fn scene(id: &str, w: i32, h: i32, clouds: u32) -> (Handle, (u32, u32)) {
     (hd, (w as u32, h as u32))
 }
 
-/// CSS `object-fit: cover` without relying on clipping: crop the source to the box's aspect.
-pub fn cover<'a, M: 'a>(hd: Handle, dims: (u32, u32), nearest: bool) -> Element<'a, M> {
+/// CSS `object-fit: cover` with optional SDF rounded corners so zero square corners bleed past rounded cards.
+pub fn cover_rounded<'a, M: 'a>(hd: Handle, dims: (u32, u32), nearest: bool, radius: iced::border::Radius) -> Element<'a, M> {
     responsive(move |size| {
         let (iw, ih) = (dims.0 as f32, dims.1 as f32);
         let scale = (size.width / iw).max(size.height / ih).max(0.0001);
@@ -226,6 +226,7 @@ pub fn cover<'a, M: 'a>(hd: Handle, dims: (u32, u32), nearest: bool) -> Element<
             .height(size.height)
             .content_fit(ContentFit::Fill)
             .filter_method(if nearest { FilterMethod::Nearest } else { FilterMethod::Linear })
+            .border_radius(radius)
             .into()
     })
     .into()

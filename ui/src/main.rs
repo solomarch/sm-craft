@@ -54,6 +54,8 @@ fn main() -> iced::Result {
         exit_on_close_request: false,
         ..Default::default()
     };
+    #[cfg(target_os = "windows")]
+    spawn_win32_taskbar_icon_fix();
     iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
         .scale_factor(|_: &App| 1.15)
@@ -63,11 +65,93 @@ fn main() -> iced::Result {
         .run()
 }
 
+/// Work around iced_winit 0.14 leaving winit's `taskbar_icon` as `None`, which calls
+/// `unset_for_window(hwnd, IconType::Big)` and clears the Windows taskbar / Alt-Tab icon.
+#[cfg(target_os = "windows")]
+fn spawn_win32_taskbar_icon_fix() {
+    use std::ffi::c_void;
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetCurrentProcessId() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(hinst: *mut c_void, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn EnumWindows(cb: extern "system" fn(*mut c_void, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
+    }
+
+    struct Ctx {
+        pid: u32,
+        big: *mut c_void,
+        small: *mut c_void,
+        applied: bool,
+    }
+    extern "system" fn cb(hwnd: *mut c_void, lparam: isize) -> i32 {
+        unsafe {
+            let ctx = &mut *(lparam as *mut Ctx);
+            let mut win_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_pid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+                if !ctx.big.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG, ctx.big as isize);
+                    SetClassLongPtrW(hwnd, GCLP_HICON, ctx.big as isize);
+                }
+                if !ctx.small.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, ctx.small as isize);
+                    SetClassLongPtrW(hwnd, GCLP_HICONSM, ctx.small as isize);
+                }
+                ctx.applied = true;
+            }
+        }
+        1
+    }
+
+    std::thread::spawn(|| unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let big_w = GetSystemMetrics(SM_CXICON).max(32);
+        let big_h = GetSystemMetrics(SM_CYICON).max(32);
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let big = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, big_w, big_h, LR_SHARED);
+        let small = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, sm_w, sm_h, LR_SHARED);
+        if big.is_null() && small.is_null() {
+            return;
+        }
+        let pid = GetCurrentProcessId();
+        for attempt in 0..40 {
+            let mut ctx = Ctx { pid, big, small, applied: false };
+            EnumWindows(cb, &mut ctx as *mut Ctx as isize);
+            if ctx.applied && attempt >= 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    });
+}
+
 static LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
 
 fn load_window_icon() -> Option<iced::window::Icon> {
     let img = image::load_from_memory(LOGO_BYTES).ok()?;
-    let small = image::imageops::resize(&img.to_rgba8(), 64, 64, image::imageops::FilterType::CatmullRom);
+    let small = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::CatmullRom);
     let (w, h) = small.dimensions();
     iced::window::icon::from_rgba(small.into_raw(), w, h).ok()
 }
@@ -1106,6 +1190,7 @@ impl App {
             iced::widget::image(self.logo_handle.clone())
                 .width(44)
                 .height(44)
+                .border_radius(10.0)
                 .content_fit(iced::ContentFit::Contain),
         )
         .width(46)
@@ -1122,7 +1207,11 @@ impl App {
         let rail = container(column![brand, Space::new().height(Fill), nav, Space::new().height(Fill), foot].align_x(iced::Center))
             .padding([12, 8])
             .width(80)
-            .height(Fill);
+            .height(Fill)
+            .style(|_| container::Style {
+                background: Some(theme::glass_fill_gradient(0)),
+                ..Default::default()
+            });
 
         // ---- top bar (flush, no floating bevel)
         let topbar = container(
@@ -1143,7 +1232,11 @@ impl App {
             .align_y(iced::Center),
         )
         .padding([10, 18])
-        .width(Fill);
+        .width(Fill)
+        .style(|_| container::Style {
+            background: Some(theme::glass_fill_gradient(0)),
+            ..Default::default()
+        });
 
         // ---- page
         let page: Element<Msg> = match (&self.tab, &self.inst, &self.engine) {

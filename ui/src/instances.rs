@@ -836,7 +836,7 @@ impl State {
             container(text(&i.group).size(10.5).font(theme::bold()).color(Color::WHITE)).padding([2, 8]).style(theme::group_tag).into()
         };
         let art = Stack::new()
-            .push(pixscene::cover(sc, dims, true))
+            .push(pixscene::cover_rounded(sc, dims, true, iced::border::Radius { top_left: 13.0, top_right: 13.0, bottom_right: 0.0, bottom_left: 0.0 }))
             .push(container(tag).width(Fill).height(Fill).padding(8).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Top))
             .push(container(self.ico(i, 34.0)).width(Fill).height(Fill).padding(iced::Padding { left: 10.0, bottom: 8.0, ..Default::default() }).align_y(iced::alignment::Vertical::Bottom));
         let content = row![
@@ -984,7 +984,7 @@ impl State {
             .map(|a| a.username.clone())
             .unwrap_or_else(|| "none".into());
         let (sc, dims) = pixscene::scene(&i.id, 320, 70, 2);
-        let art = container(pixscene::cover(sc, dims, true)).width(Fill).height(76).clip(true).style(|_| container::Style { border: iced::Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() });
+        let art = container(pixscene::cover_rounded(sc, dims, true, 10.0.into())).width(Fill).height(76);
         let head = row![
             self.ico(i, 34.0),
             column![

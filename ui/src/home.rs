@@ -354,7 +354,7 @@ impl State {
         if let Some(n) = &self.skin_note {
             card = card.push(text(n).size(10).color(theme::DANGER));
         }
-        let card = container(card).padding([13, 14]).width(Fill).style(theme::avatar_card);
+        let card = theme::glass_frame(card, [13, 14], 14.0);
         let right = container(card).width(240).padding(iced::Padding { top: 24.0, ..Default::default() });
 
         let content = row![container(cmd).width(Fill).center_y(Fill), right].spacing(18).height(Fill);
@@ -368,13 +368,13 @@ impl State {
         .align_y(iced::alignment::Vertical::Top);
 
         let hero = Stack::new()
-            .push(cover(backdrop.0.clone(), backdrop.2))
-            .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim(0.64)))
+            .push(cover_rounded(backdrop.0.clone(), backdrop.2, 15.0))
+            .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim_rounded(0.64, 15.0)))
             .push(container(Space::new()).width(Fill).height(Fill).style(theme::scrim_h))
             .push(container(Space::new()).width(Fill).height(Fill).style(theme::scrim_v))
             .push(container(content).padding([26, 28]).width(Fill).height(Fill))
             .push(scene_btn);
-        let hero = theme::glass_frame(container(hero).width(Fill).height(392).clip(true), 0, 16.0);
+        let hero = theme::glass_frame(container(hero).width(Fill).height(392), 0, 16.0);
 
         // ---------------- Profiles
         let prof_count = self.instances.len().min(4);
@@ -409,17 +409,15 @@ impl State {
                             .align_y(iced::alignment::Vertical::Bottom)
                             .spacing(8);
                             let body = Stack::new()
-                                .push(cover(art.0, art.1))
-                                .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim(0.65)))
+                                .push(cover_rounded(art.0, art.1, 14.0))
+                                .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim_rounded(0.65, 14.0)))
                                 .push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
                                     background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15)).add_stop(1.0, theme::glass_level(1, 0.92))).into()),
+                                    border: iced::Border { radius: 14.0.into(), ..Default::default() },
                                     ..Default::default()
                                 }))
                                 .push(container(column![top, Space::new().height(Fill), foot].height(Fill)).padding([11, 13]).width(Fill).height(Fill));
-                            let bg = container(body).width(Fill).height(132).clip(true).style(|_| container::Style {
-                                background: Some(iced::Background::Color(theme::glass_level(1, 0.92))),
-                                ..Default::default()
-                            });
+                            let bg = container(body).width(Fill).height(132);
                             let click = button(Space::new().width(Fill).height(132)).width(Fill).height(132).padding(0).style(theme::card_border(on)).on_press(Msg::SelectCard(i.id.clone()));
                             let pic: Element<'static, Msg> = icons::icon(if act { "stop" } else { "play" }, 15.0, if act { Color::WHITE } else { theme::on_accent() }).into();
                             let play = container(
@@ -557,12 +555,13 @@ impl State {
             .width(Fill)
             .style(|_| container::Style {
                 background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::TRANSPARENT).add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.82))).into()),
+                border: iced::Border { radius: iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: 12.0, bottom_left: 12.0 }, ..Default::default() },
                 ..Default::default()
             });
             let body = Stack::new()
-                .push(cover(h, dims))
+                .push(cover_rounded(h, dims, 12.0))
                 .push(container(cap).width(Fill).height(Fill).align_y(iced::alignment::Vertical::Bottom));
-            let frame = container(body).width(Fill).height(Length::Fixed(138.0)).clip(true).style(|_| container::Style { border: iced::Border { color: Color::TRANSPARENT, width: 0.0, radius: 12.0.into() }, ..Default::default() });
+            let frame = container(body).width(Fill).height(Length::Fixed(138.0));
             button(frame).padding(0).width(Fill).style(|_, _| button::Style::default()).on_press(m).into()
         };
         let shot_count = if self.shots.is_empty() { FEATURED.len() } else { self.shots.len() };
@@ -622,14 +621,14 @@ impl State {
     }
 }
 
-/// CSS `object-fit: cover` without relying on clipping: crop the source to the box's aspect.
-fn cover<'a>(h: Handle, dims: (u32, u32)) -> Element<'a, Msg> {
+/// CSS `object-fit: cover` with hardware-accelerated SDF rounded corners so zero square edges poke past glass borders.
+fn cover_rounded<'a>(h: Handle, dims: (u32, u32), radius: f32) -> Element<'a, Msg> {
     responsive(move |size| {
         let (iw, ih) = (dims.0 as f32, dims.1 as f32);
         let scale = (size.width / iw).max(size.height / ih).max(0.0001);
         let (vw, vh) = ((size.width / scale).min(iw), (size.height / scale).min(ih));
         let rect = Rectangle { x: ((iw - vw) / 2.0).max(0.0) as u32, y: ((ih - vh) / 2.0).max(0.0) as u32, width: vw.max(1.0) as u32, height: vh.max(1.0) as u32 };
-        image(h.clone()).crop(rect).width(size.width).height(size.height).content_fit(ContentFit::Fill).into()
+        image(h.clone()).crop(rect).width(size.width).height(size.height).content_fit(ContentFit::Fill).border_radius(radius).into()
     })
     .into()
 }
