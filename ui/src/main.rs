@@ -461,9 +461,9 @@ impl App {
             _ => {}
         }
         match std::env::var("SMCRAFT_UPD").as_deref() {
-            Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: "1.7.9".into(), ..Default::default() }),
-            Ok("install") => app.upd = Upd::Installing("1.7.9".into()),
-            Ok("ready") => app.upd = Upd::Ready { ver: "Updated to v1.7.9! Restart SM Craft to run the new version.".into(), installer: None },
+            Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: env!("CARGO_PKG_VERSION").into(), ..Default::default() }),
+            Ok("install") => app.upd = Upd::Installing(env!("CARGO_PKG_VERSION").into()),
+            Ok("ready") => app.upd = Upd::Ready { ver: format!("Updated to v{}! Restart SM Craft to run the new version.", env!("CARGO_PKG_VERSION")), installer: None },
             _ => {}
         }
         (app, t)

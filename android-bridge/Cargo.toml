@@ -1,6 +1,6 @@
 [package]
 name = "solocraft-android-bridge"
-version = "1.7.8"
+version = "1.7.12"
 edition = "2021"
 
 [workspace]
