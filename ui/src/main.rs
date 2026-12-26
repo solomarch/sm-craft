@@ -48,14 +48,28 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    let window = iced::window::Settings {
+        size: iced::Size::new(1280.0, 800.0),
+        icon: load_window_icon(),
+        exit_on_close_request: false,
+        ..Default::default()
+    };
     iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
         .scale_factor(|_: &App| 1.15)
         .subscription(App::subscription)
         .theme(|_: &App| -> Theme { theme::penumbra() })
-        .window_size((1280.0, 800.0))
-        .exit_on_close_request(false)
+        .window(window)
         .run()
+}
+
+static LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
+
+fn load_window_icon() -> Option<iced::window::Icon> {
+    let img = image::load_from_memory(LOGO_BYTES).ok()?;
+    let small = image::imageops::resize(&img.to_rgba8(), 64, 64, image::imageops::FilterType::CatmullRom);
+    let (w, h) = small.dimensions();
+    iced::window::icon::from_rgba(small.into_raw(), w, h).ok()
 }
 
 /// Engine events, forwarded from the core's sink into the UI.
@@ -178,6 +192,7 @@ struct App {
     glow_handle: iced::widget::image::Handle,
     orbs_rgb: [u8; 3],
     orbs_handle: iced::widget::image::Handle,
+    logo_handle: iced::widget::image::Handle,
 }
 
 const ORBS_W: u32 = 640;
@@ -326,6 +341,7 @@ impl App {
             glow_handle: build_glow(theme::accent_rgb()),
             orbs_rgb: theme::glass_glow_rgb(),
             orbs_handle: build_orbs(theme::glass_glow_rgb()),
+            logo_handle: iced::widget::image::Handle::from_bytes(LOGO_BYTES),
         };
         match Engine::new(loc.root) {
             Ok(engine) => {
@@ -1086,11 +1102,16 @@ impl App {
             })
             .map(|a| a.username.chars().next().unwrap_or('?').to_uppercase().to_string())
             .unwrap_or_else(|| "+".into());
-        let brand = container(icons::icon("cube", 24.0, theme::on_accent())).padding(10).style(|_| container::Style {
-            background: Some(theme::accent_bg()),
-            border: iced::Border { radius: 14.0.into(), ..Default::default() },
-            ..Default::default()
-        });
+        let brand = container(
+            iced::widget::image(self.logo_handle.clone())
+                .width(44)
+                .height(44)
+                .content_fit(iced::ContentFit::Contain),
+        )
+        .width(46)
+        .height(46)
+        .center_x(46)
+        .center_y(46);
         let foot = column![
             button(container(icons::icon("search", 18.0, theme::MUTED)).center_x(Fill)).width(44).padding(10).style(theme::pill_btn).on_press(Msg::OpenPalette),
             button(container(icons::icon("plus", 18.0, theme::on_accent())).center_x(Fill)).width(44).padding(10).style(theme::primary).on_press(Msg::PaletteRun(Cmd::NewInstance)),
@@ -1288,7 +1309,10 @@ impl App {
             layers = layers.push(iced::widget::opaque(
                 container(
                     container(
-                        row![icons::icon("cube", 18.0, theme::CYAN), text("Closing SM Craft…").size(14).font(theme::bold()).color(theme::BONE)]
+                        row![
+                            iced::widget::image(self.logo_handle.clone()).width(22).height(22).content_fit(iced::ContentFit::Contain),
+                            text("Closing SM Craft…").size(14).font(theme::bold()).color(theme::BONE),
+                        ]
                             .spacing(10)
                             .align_y(iced::Center),
                     )
