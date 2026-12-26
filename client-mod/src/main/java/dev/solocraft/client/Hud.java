@@ -110,12 +110,12 @@ public final class Hud {
         int bw = w + padX * 2 + barOff;
         int bh = count * lh + padY * 2 - (glass ? 2 : 1);
         if (glass) {
-            c.fill(x, y, x + bw, y + bh, 0x52080D1A);
+            c.fillGradient(x, y, x + bw, y + bh, 0x7A161618, 0x8A000000);
             if (accentBar) {
                 c.fill(x + 1, y + 2, x + 3, y + bh - 2, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x, y, x + bw, y + bh, 0x44000000);
+            c.fill(x, y, x + bw, y + bh, 0x55000000);
         }
         int tx = x + padX + barOff;
         if (single != null) {
@@ -174,12 +174,12 @@ public final class Hud {
         boolean glass = cfg.background && cfg.glassHud;
         boolean accentBar = glass && cfg.hudAccentBar;
         if (glass) {
-            c.fill(x, y, x + w, y + h, 0x52080D1A);
+            c.fillGradient(x, y, x + w, y + h, 0x7A161618, 0x8A000000);
             if (accentBar) {
                 c.fill(x + 1, y + 2, x + 3, y + h - 2, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x, y, x + w, y + h, 0x44000000);
+            c.fill(x, y, x + w, y + h, 0x55000000);
         }
         return cardInset();
     }
@@ -515,7 +515,7 @@ public final class Hud {
         if (bx == pad || bx == frame.sw() - w - pad || by == pad || by == frame.sh() - h - pad) clamped = true;
 
         int col = clamped ? 0xFFFBBF24 : cfg.accentColor();
-        glassPanel(c, bx, by, w, h, 0x8C090C12, withAlpha(col, 0xCC));
+        glassPanel(c, bx, by, w, h, 0xB8050506, withAlpha(col, 0xCC));
         dot(c, bx + 4, by + (h - 4) / 2, col);
         Gfx.text(c, tr, label, bx + 10, by + 3, 0xFFF1F5F9, cfg.shadow);
     }
@@ -534,12 +534,50 @@ public final class Hud {
         c.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
     }
 
-    /** Minecraft Retro beveled panel with crisp 1px border and subtle top pixel highlight. */
+    /** Pure OLED glassmorphism panel: diagonal light-to-dark glass fill + opposite-corner faded rim glow. */
     public static void glassPanel(DrawContext c, int x, int y, int w, int h, int bg, int border) {
-        round(c, x, y, w, h, bg);
+        if (w <= 0 || h <= 0) return;
+        Config cfg = Config.get();
+        int glow = cfg.glassGlowColor();
+        int bgA = (bg >>> 24) & 0xFF;
+        int br = (bg >>> 16) & 0xFF, bb = bg & 0xFF, bgg = (bg >>> 8) & 0xFF;
+        int topLit = (Math.min(255, Math.max(0, bgA - 12)) << 24)
+                | (Math.min(255, br + 16) << 16)
+                | (Math.min(255, bgg + 16) << 8)
+                | Math.min(255, bb + 18);
+        int botDark = (bgA << 24)
+                | (Math.max(0, br - 4) << 16)
+                | (Math.max(0, bgg - 4) << 8)
+                | Math.max(0, bb - 4);
+        c.fillGradient(x, y, x + w, y + h, topLit, botDark);
         roundBorder(c, x, y, w, h, border);
-        if (w > 4 && h > 4) {
-            c.fill(x + 1, y + 1, x + w - 1, y + 2, 0x1EFFFFFF);
+        // Signature dual-corner faded rim glow (top-right + bottom-left) matching the desktop launcher
+        if (w >= 14 && h >= 10) {
+            int segW = Math.max(4, Math.min(w / 3, 72));
+            int segH = Math.max(3, Math.min(h / 3, 56));
+            int peak = 0xB0;
+            // Top-right corner fade (horizontal leftwards, vertical downwards)
+            for (int i = 0; i < segW; i++) {
+                float t = 1f - (float) i / segW;
+                int a = Math.round(peak * t * t);
+                if (a > 4) c.fill(x + w - 1 - i, y, x + w - i, y + 1, withAlpha(glow, a));
+            }
+            for (int i = 0; i < segH; i++) {
+                float t = 1f - (float) i / segH;
+                int a = Math.round(peak * t * t);
+                if (a > 4) c.fill(x + w - 1, y + i, x + w, y + i + 1, withAlpha(glow, a));
+            }
+            // Bottom-left corner fade (horizontal rightwards, vertical upwards)
+            for (int i = 0; i < segW; i++) {
+                float t = 1f - (float) i / segW;
+                int a = Math.round(peak * t * t);
+                if (a > 4) c.fill(x + i, y + h - 1, x + i + 1, y + h, withAlpha(glow, a));
+            }
+            for (int i = 0; i < segH; i++) {
+                float t = 1f - (float) i / segH;
+                int a = Math.round(peak * t * t);
+                if (a > 4) c.fill(x, y + h - 1 - i, x + 1, y + h - i, withAlpha(glow, a));
+            }
         }
     }
 }

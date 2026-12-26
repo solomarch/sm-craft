@@ -17,10 +17,10 @@ import java.util.List;
  */
 public class MenuScreen extends Screen {
     private static final int BASE_W = 580, BASE_H = 368;
-    private static final int BORDER = 0x2C94A3B8;
-    private static final int TEXT = 0xFFF8FAFC;
-    private static final int MUTED = 0xFF94A3B8;
-    private static final int DIM = 0xFF64748B;
+    private static final int BORDER = 0x18FFFFFF;
+    private static final int TEXT = 0xFFF2F2F2;
+    private static final int MUTED = 0xFFA3A3A8;
+    private static final int DIM = 0xFF6B6B73;
 
     private static int bgCol() { return Config.MENU_BG[Config.get().menuTheme]; }
     private static int sidebarCol() { return Config.MENU_SIDEBAR[Config.get().menuTheme]; }
@@ -144,8 +144,8 @@ public class MenuScreen extends Screen {
         }
 
         super.render(c, rawX, rawY, delta);
-        // Transparent scrim so the live game world remains clear behind the menu
-        c.fillGradient(0, 0, width, height, 0x1204060A, 0x24080C14);
+        // Pure OLED black backdrop scrim
+        c.fillGradient(0, 0, width, height, 0x1A000000, 0x38000000);
 
         hits.clear();
         Gfx.pushScale(c, s);
@@ -176,13 +176,14 @@ public class MenuScreen extends Screen {
         int accent = cfg.accentColor();
         boolean searchable = tab == Tab.MODS || tab == Tab.KEYBINDS;
 
-        // Outer themed glass frame
-        Hud.glassPanel(c, px, py, pw, ph, bgCol(), cfg.accentWithAlpha(0x52));
-        c.fill(px + 2, py + 1, px + pw - 2, py + 2, cfg.accentWithAlpha(0x38));
+        // Outer pure OLED glassmorphism frame with opposite-corner faded rim glow
+        Hud.glassPanel(c, px, py, pw, ph, bgCol(), cfg.glassGlowWithAlpha(0x28));
 
-        // Header bar & divider
+        // Header bar & hairline divider
         c.fill(px + 1, py + 31, px + pw - 1, py + 32, 0x1FFFFFFF);
-        drawBrandCrest(c, px + 10, py + 7, accent);
+        if (!Gfx.drawLogo(c, px + 10, py + 7, 18)) {
+            drawBrandCrest(c, px + 10, py + 7, accent);
+        }
         Gfx.text(c, tr, "SM Craft", px + 34, py + 12, TEXT, false);
         Gfx.text(c, tr, "CLIENT", px + 84, py + 12, accent, false);
 
@@ -223,10 +224,10 @@ public class MenuScreen extends Screen {
             int bx = px + 8, bw = sbW - 16;
             boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 19;
             if (on) {
-                Hud.glassPanel(c, bx, sy, bw, 19, 0x7E141C2B, cfg.accentWithAlpha(0x78));
+                Hud.glassPanel(c, bx, sy, bw, 19, cfg.accentWithAlpha(0x22), cfg.accentWithAlpha(0x66));
                 c.fill(bx + 1, sy + 3, bx + 3, sy + 16, accent);
             } else if (hov) {
-                Hud.glassPanel(c, bx, sy, bw, 19, 0x68131A26, BORDER);
+                Hud.glassPanel(c, bx, sy, bw, 19, cardHoverCol(), BORDER);
             }
             Gfx.text(c, tr, labels[i], bx + 8, sy + 6, on ? TEXT : MUTED, false);
             String n = String.valueOf(count(cat));
@@ -298,7 +299,7 @@ public class MenuScreen extends Screen {
 
     private void drawSearch(DrawContext c, TextRenderer tr, int x, int w, int mx, int my, int accent) {
         int y = py + 39, h = 19;
-        Hud.glassPanel(c, x, y, w, h, 0xE60B0E15, searchFocused ? accent : BORDER);
+        Hud.glassPanel(c, x, y, w, h, 0xE60A0A0C, searchFocused ? accent : BORDER);
         String t = search.text.toString();
         if (t.isEmpty() && !searchFocused) {
             Gfx.text(c, tr, "Search modules & binds...", x + 8, y + 6, DIM, false);
@@ -371,9 +372,9 @@ public class MenuScreen extends Screen {
                 Hud.glassPanel(c, tx2 - aw + tw, ty - 1, aw, th + 2, Config.get().accentWithAlpha(0x36), accent);
                 Gfx.text(c, tr, actionLabel, tx2 - aw + tw + 5, ty + 1, accent, false);
             } else {
-                Hud.round(c, tx2, ty, tw, th, on ? accent : 0xFF283244);
+                Hud.round(c, tx2, ty, tw, th, on ? accent : 0xFF26262A);
                 int kx = on ? tx2 + tw - th + 1 : tx2 + 1;
-                Hud.round(c, kx, ty + 1, th - 2, th - 2, 0xFFF8FAFC);
+                Hud.round(c, kx, ty + 1, th - 2, th - 2, on ? Config.get().onAccentColor() : 0xFFF2F2F2);
             }
 
             boolean fav = Config.get().favourites.contains(m.id);
@@ -431,7 +432,8 @@ public class MenuScreen extends Screen {
                 () -> { cfg.menuTheme = (cfg.menuTheme + nmt - 1) % nmt; Config.save(); },
                 () -> { cfg.menuTheme = (cfg.menuTheme + 1) % nmt; Config.save(); });
         y = settingAccentRow(c, tr, x, y, rowW, mx, my, accent);
-        y = settingToggle(c, tr, x, y, rowW, "Obsidian Glass HUD style", cfg.glassHud, accent,
+        y = settingGlowRow(c, tr, x, y, rowW, mx, my);
+        y = settingToggle(c, tr, x, y, rowW, "OLED Glass HUD style", cfg.glassHud, accent,
                 () -> { cfg.glassHud = !cfg.glassHud; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "HUD accent bar", cfg.hudAccentBar, accent,
                 () -> { cfg.hudAccentBar = !cfg.hudAccentBar; Config.save(); });
@@ -557,15 +559,37 @@ public class MenuScreen extends Screen {
         Config cfg = Config.get();
         if (y + 24 > settingsClipTop && y < settingsClipBottom) {
             Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
-            Gfx.text(c, tr, "Accent theme", x + 10, y + 8, TEXT, false);
+            Gfx.text(c, tr, "Element color", x + 10, y + 8, TEXT, false);
             int sx = x + w - 10 - Config.ACCENTS.length * 16 - tr.getWidth(Config.ACCENT_NAMES[cfg.accent]) - 10;
             Gfx.text(c, tr, Config.ACCENT_NAMES[cfg.accent], sx, y + 8, accent, false);
             int dotX = x + w - 8 - Config.ACCENTS.length * 16;
             for (int i = 0; i < Config.ACCENTS.length; i++) {
                 boolean active = i == cfg.accent;
-                Hud.glassPanel(c, dotX, y + 5, 13, 14, Config.ACCENTS[i], active ? 0xFFFFFFFF : 0x33FFFFFF);
+                Hud.round(c, dotX, y + 5, 13, 14, Config.ACCENTS[i]);
+                if (active) Hud.roundBorder(c, dotX - 1, y + 4, 15, 16, 0xFFFFFFFF);
                 final int idx = i;
                 addClippedHit(dotX, y + 5, 13, 14, () -> { cfg.accent = idx; Config.save(); });
+                dotX += 16;
+            }
+        }
+        return y + 28;
+    }
+
+    private int settingGlowRow(DrawContext c, TextRenderer tr, int x, int y, int w, int mx, int my) {
+        Config cfg = Config.get();
+        int glow = cfg.glassGlowColor();
+        if (y + 24 > settingsClipTop && y < settingsClipBottom) {
+            Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
+            Gfx.text(c, tr, "Glass rim glow", x + 10, y + 8, TEXT, false);
+            int sx = x + w - 10 - Config.GLOW_COLORS.length * 16 - tr.getWidth(Config.GLOW_NAMES[cfg.glassGlow]) - 10;
+            Gfx.text(c, tr, Config.GLOW_NAMES[cfg.glassGlow], sx, y + 8, glow, false);
+            int dotX = x + w - 8 - Config.GLOW_COLORS.length * 16;
+            for (int i = 0; i < Config.GLOW_COLORS.length; i++) {
+                boolean active = i == cfg.glassGlow;
+                Hud.round(c, dotX, y + 5, 13, 14, Config.GLOW_COLORS[i]);
+                if (active) Hud.roundBorder(c, dotX - 1, y + 4, 15, 16, 0xFFFFFFFF);
+                final int idx = i;
+                addClippedHit(dotX, y + 5, 13, 14, () -> { cfg.glassGlow = idx; Config.save(); });
                 dotX += 16;
             }
         }
@@ -592,7 +616,7 @@ public class MenuScreen extends Screen {
 
     private void smallButton(DrawContext c, TextRenderer tr, int x, int y, String s, int mx, int my, Runnable a) {
         boolean hov = mx >= x && mx < x + 18 && my >= y && my < y + 18 && my >= settingsClipTop && my < settingsClipBottom;
-        Hud.glassPanel(c, x, y, 18, 18, hov ? cardHoverCol() : 0xCC182030, hov ? Config.get().accentColor() : BORDER);
+        Hud.glassPanel(c, x, y, 18, 18, hov ? cardHoverCol() : 0xCC161618, hov ? Config.get().accentColor() : BORDER);
         Gfx.text(c, tr, s, x + (18 - tr.getWidth(s)) / 2, y + 5, TEXT, false);
         addClippedHit(x, y, 18, 18, a);
     }
@@ -602,16 +626,16 @@ public class MenuScreen extends Screen {
             Hud.glassPanel(c, x, y, w, 24, cardCol(), on ? Config.get().accentWithAlpha(0x45) : BORDER);
             Gfx.text(c, tr, label, x + 10, y + 8, TEXT, false);
             int tw = 22, th = 10, tx = x + w - tw - 10, ty = y + 7;
-            Hud.round(c, tx, ty, tw, th, on ? accent : 0xFF283244);
+            Hud.round(c, tx, ty, tw, th, on ? accent : 0xFF26262A);
             int kx = on ? tx + tw - th + 1 : tx + 1;
-            Hud.round(c, kx, ty + 1, th - 2, th - 2, 0xFFF8FAFC);
+            Hud.round(c, kx, ty + 1, th - 2, th - 2, on ? Config.get().onAccentColor() : 0xFFF2F2F2);
             addClippedHit(x, y, w, 24, a);
         }
         return y + 28;
     }
 
     private static void drawBrandCrest(DrawContext c, int x, int y, int accent) {
-        Hud.glassPanel(c, x, y, 18, 18, 0xE6071124, accent);
+        Hud.glassPanel(c, x, y, 18, 18, 0xE6050506, accent);
         // Twin-wing diamond crystal crest (matches new SM Craft icon, no letter)
         c.fill(x + 7, y + 3, x + 11, y + 5, 0xFFE0F7FF); // top crown
         c.fill(x + 3, y + 6, x + 6, y + 12, accent);     // left wing

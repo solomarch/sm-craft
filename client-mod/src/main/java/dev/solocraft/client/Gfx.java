@@ -386,6 +386,63 @@ public final class Gfx {
         c.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
     }
 
+    private static boolean logoLoaded;
+    private static int logoSize;
+    private static int[] logoPixels;
+
+    /**
+     * Draws the launcher's actual PNG icon (assets/solocraft-client/icon.png) via run-length-coalesced
+     * pixel fills so it works identically on every Minecraft version (1.20–1.21.11) with zero texture API drift.
+     */
+    public static boolean drawLogo(DrawContext c, int x, int y, int size) {
+        if (!logoLoaded || logoSize != size) {
+            logoLoaded = true;
+            logoSize = size;
+            logoPixels = null;
+            try (java.io.InputStream in = SoloClient.class.getResourceAsStream("/assets/solocraft-client/icon.png")) {
+                if (in != null) {
+                    java.awt.image.BufferedImage src = javax.imageio.ImageIO.read(in);
+                    if (src != null) {
+                        java.awt.image.BufferedImage dst = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                        java.awt.Graphics2D g = dst.createGraphics();
+                        g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+                        g.drawImage(src, 0, 0, size, size, null);
+                        g.dispose();
+                        int[] px = new int[size * size];
+                        for (int py = 0; py < size; py++) {
+                            for (int pxi = 0; pxi < size; pxi++) {
+                                boolean corner = (pxi == 0 || pxi == size - 1) && (py == 0 || py == size - 1);
+                                px[py * size + pxi] = corner ? 0 : dst.getRGB(pxi, py);
+                            }
+                        }
+                        logoPixels = px;
+                    }
+                }
+            } catch (Throwable t) {
+                SoloClient.LOG.warn("Could not load launcher logo into menu: {}", t.toString());
+            }
+        }
+        int[] px = logoPixels;
+        if (px == null) return false;
+        for (int py = 0; py < size; py++) {
+            int rowOff = py * size;
+            int runX = 0;
+            int runCol = 0;
+            for (int pxi = 0; pxi < size; pxi++) {
+                int col = px[rowOff + pxi];
+                if (((col >>> 24) & 0xFF) < 20) col = 0;
+                if (col != runCol) {
+                    if (runCol != 0) c.fill(x + runX, y + py, x + pxi, y + py + 1, runCol);
+                    runCol = col;
+                    runX = pxi;
+                }
+            }
+            if (runCol != 0) c.fill(x + runX, y + py, x + size, y + py + 1, runCol);
+        }
+        return true;
+    }
+
     public static void text(DrawContext c, TextRenderer tr, String s, int x, int y, int color, boolean shadow) {
         initText();
         if (textStringMH == null) throw new IllegalStateException("text drawing is not available on this Minecraft version");

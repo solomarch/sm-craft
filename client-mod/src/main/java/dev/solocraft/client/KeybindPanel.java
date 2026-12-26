@@ -24,8 +24,8 @@ public final class KeybindPanel {
 
     private enum View { KEYBOARD, LIST }
 
-    private static final int TEXT = 0xFFF1F5F9, MUTED = 0xFF94A3B8, CARD = 0xFF121824, CARD_HOVER = 0xFF192132;
-    private static final int RED = 0xFFFB7185, FREE = 0xFF0C1018, BORDER = 0x22FFFFFF;
+    private static final int TEXT = 0xFFF2F2F2, MUTED = 0xFFA3A3A8, CARD = 0xFF101012, CARD_HOVER = 0xFF1C1C20;
+    private static final int RED = 0xFFFB7185, FREE = 0xFF09090B, BORDER = 0x1EFFFFFF;
     private static final String UNKNOWN = "key.keyboard.unknown";
     private static final int[] PALETTE = {0xFF38BDF8, 0xFFA78BFA, 0xFFFF7A45, 0xFFF472B6, 0xFFFACC15, 0xFF2DD4BF, 0xFFA3E635, 0xFFFB7185};
 
@@ -450,7 +450,7 @@ public final class KeybindPanel {
                     String kt = kb.isUnbound() ? "-" : kb.getBoundKeyLocalizedText().getString();
                     int kw = Math.max(46, tr.getWidth(kt) + 10);
                     int kx = x + w - kw - 46;
-                    Hud.glassPanel(c, kx, cy + 1, kw, rowH - 3, conflict ? 0xFF7F1D1D : 0xFF1A2233, conflict ? RED : BORDER);
+                    Hud.glassPanel(c, kx, cy + 1, kw, rowH - 3, conflict ? 0xFF7F1D1D : 0xFF18181B, conflict ? RED : BORDER);
                     Gfx.text(c, tr, kt, kx + (kw - tr.getWidth(kt)) / 2, cy + 4, TEXT, false);
                     String rs = "Reset";
                     int rx = x + w - 42;
@@ -474,8 +474,8 @@ public final class KeybindPanel {
         TextRenderer tr = Hud.tr();
         int bw = Math.min(w - 20, 300), bh = 74;
         int bx = x + (w - bw) / 2, by = y + (h - bh) / 2;
-        c.fill(x, y, x + w, y + h, 0xC005070B);
-        Hud.glassPanel(c, bx, by, bw, bh, 0xF20D121B, Config.get().accentColor());
+        c.fill(x, y, x + w, y + h, 0xCC000000);
+        Hud.glassPanel(c, bx, by, bw, bh, 0xF208080A, Config.get().accentColor());
         Gfx.text(c, tr, title, bx + (bw - tr.getWidth(title)) / 2, by + 9, MUTED, false);
         String s = subject;
         while (s.length() > 3 && tr.getWidth(s) > bw - 16) s = s.substring(0, s.length() - 1);

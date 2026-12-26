@@ -128,8 +128,8 @@ public class HudEditorScreen extends Screen {
             Config.save();
         }
 
-        // Clear transparent backdrop so you position HUD elements directly over your world
-        c.fillGradient(0, 0, width, height, 0x1005070B, 0x1C090C12);
+        // Clear transparent OLED backdrop so you position HUD elements directly over your world
+        c.fillGradient(0, 0, width, height, 0x16000000, 0x26000000);
 
         // Subtle alignment grid + center axes
         if (cfg.snapToGrid) {
@@ -158,27 +158,27 @@ public class HudEditorScreen extends Screen {
             int tw = Hud.tr().getWidth(tag) + 10;
             int bx = Math.max(4, Math.min(width - tw - 4, focus.lastX));
             int by = focus.lastY > 20 ? focus.lastY - 15 : focus.lastY + focus.lastH + 4;
-            Hud.glassPanel(c, bx, by, tw, 13, 0xE6090C12, cfg.accentWithAlpha(0x99));
-            Gfx.text(c, Hud.tr(), tag, bx + 5, by + 3, 0xFFF1F5F9, false);
+            Hud.glassPanel(c, bx, by, tw, 13, 0xE6050506, cfg.accentWithAlpha(0x99));
+            Gfx.text(c, Hud.tr(), tag, bx + 5, by + 3, 0xFFF2F2F2, false);
         }
 
-        // Bottom Obsidian Studio control pill
-        Hud.glassPanel(c, barX, barY, barW, barH, 0xEB090C12, 0x2EFFFFFF);
+        // Bottom OLED Glass control pill
+        Hud.glassPanel(c, barX, barY, barW, barH, 0xEB050506, cfg.glassGlowWithAlpha(0x36));
         Gfx.text(c, Hud.tr(), "HUD", barX + 10, barY + 9, accent, false);
-        Gfx.text(c, Hud.tr(), "Drag widgets", barX + 34, barY + 9, 0xFFCBD5E1, false);
+        Gfx.text(c, Hud.tr(), "Drag widgets", barX + 34, barY + 9, 0xFFD4D4D8, false);
 
         boolean hSnap = mx >= snapBtnX && mx <= snapBtnX + snapBtnW && my >= barY + 4 && my <= barY + barH - 4;
-        Hud.glassPanel(c, snapBtnX, barY + 4, snapBtnW, barH - 8, cfg.snapToGrid ? cfg.accentWithAlpha(0x30) : (hSnap ? 0xFF1F2737 : 0xFF141925), cfg.snapToGrid ? accent : 0x26FFFFFF);
+        Hud.glassPanel(c, snapBtnX, barY + 4, snapBtnW, barH - 8, cfg.snapToGrid ? cfg.accentWithAlpha(0x30) : (hSnap ? 0xFF202024 : 0xFF121214), cfg.snapToGrid ? accent : 0x24FFFFFF);
         String snapLbl = cfg.snapToGrid ? "Snap: ON" : "Snap: OFF";
-        Gfx.text(c, Hud.tr(), snapLbl, snapBtnX + (snapBtnW - Hud.tr().getWidth(snapLbl)) / 2, barY + 9, cfg.snapToGrid ? accent : 0xFF94A3B8, false);
+        Gfx.text(c, Hud.tr(), snapLbl, snapBtnX + (snapBtnW - Hud.tr().getWidth(snapLbl)) / 2, barY + 9, cfg.snapToGrid ? accent : 0xFFA3A3A8, false);
 
         boolean hReset = mx >= resetBtnX && mx <= resetBtnX + resetBtnW && my >= barY + 4 && my <= barY + barH - 4;
-        Hud.glassPanel(c, resetBtnX, barY + 4, resetBtnW, barH - 8, hReset ? 0xFF1F2737 : 0xFF141925, 0x26FFFFFF);
-        Gfx.text(c, Hud.tr(), "Reset", resetBtnX + (resetBtnW - Hud.tr().getWidth("Reset")) / 2, barY + 9, 0xFFE2E8F0, false);
+        Hud.glassPanel(c, resetBtnX, barY + 4, resetBtnW, barH - 8, hReset ? 0xFF202024 : 0xFF121214, 0x24FFFFFF);
+        Gfx.text(c, Hud.tr(), "Reset", resetBtnX + (resetBtnW - Hud.tr().getWidth("Reset")) / 2, barY + 9, 0xFFE5E5E7, false);
 
         boolean hDone = mx >= doneBtnX && mx <= doneBtnX + doneBtnW && my >= barY + 4 && my <= barY + barH - 4;
         Hud.glassPanel(c, doneBtnX, barY + 4, doneBtnW, barH - 8, hDone ? accent : cfg.accentWithAlpha(0x36), accent);
-        Gfx.text(c, Hud.tr(), "Done", doneBtnX + (doneBtnW - Hud.tr().getWidth("Done")) / 2, barY + 9, hDone ? 0xFF090C12 : 0xFFF8FAFC, false);
+        Gfx.text(c, Hud.tr(), "Done", doneBtnX + (doneBtnW - Hud.tr().getWidth("Done")) / 2, barY + 9, hDone ? cfg.onAccentColor() : 0xFFF2F2F2, false);
     }
 
     @Override

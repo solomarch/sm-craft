@@ -40,7 +40,8 @@ public final class Config {
     public boolean perspectiveFront = false;
     public int fullbrightLevel = 16; // 4, 8, 12, 16
     public int accent = 0;
-    public int menuTheme = 0;        // 0=Arctic, 1=Lunar, 2=Laby, 3=Obsidian, 4=Emerald
+    public int glassGlow = 0;        // separate opposite-corner glass rim glow color
+    public int menuTheme = 0;        // 0=OLED Glass, 1=Smoky Black, 2=Midnight, 3=Crimson, 4=Ender Void
     public int zoomLevel = 4;        // 2..10
     public int crossStyle = 0;
     public int crossColor = 0;
@@ -66,25 +67,31 @@ public final class Config {
     public String waypointDim = "";
 
     public static final int[] ACCENTS = {
-        0xFF4ADE80, 0xFF38BDF8, 0xFFFB7185, 0xFFFBBF24, 0xFFA78BFA, 0xFF22D3EE, 0xFFFF7A45
+        0xFF38BDF8, 0xFFFFFFFF, 0xFF34D399, 0xFFA78BFA, 0xFFFBBF24, 0xFFFB7185, 0xFF60A5FA, 0xFFF97316
     };
     public static final String[] ACCENT_NAMES = {
-        "Emerald", "Diamond", "Redstone", "Gold", "Ender", "Prismarine", "Torch"
+        "Cyan", "White", "Emerald", "Violet", "Amber", "Rose", "Blue", "Orange"
+    };
+    public static final int[] GLOW_COLORS = {
+        0xFFFFFFFF, 0xFFBAE6FD, 0xFFCBD5E1, 0xFFFECDD3, 0xFFA7F3D0, 0xFFDDD6FE, 0xFFFDE68A, 0xFF67E8F9
+    };
+    public static final String[] GLOW_NAMES = {
+        "White", "Ice", "Silver", "Rose", "Mint", "Violet", "Gold", "Cyan"
     };
     public static final String[] MENU_THEME_NAMES = {
-        "Retro Stone", "Diamond Cave", "Nether Brick", "Obsidian", "End Stone"
+        "OLED Glass", "Smoky Black", "Midnight", "Crimson", "Ender Void"
     };
     public static final int[] MENU_BG = {
-        0xD4141416, 0xD40B1320, 0xD41A0B0E, 0xD809090B, 0xD4120E1C
+        0xDE000000, 0xDE08080A, 0xDC060B12, 0xDC0E0507, 0xDC08060F
     };
     public static final int[] MENU_SIDEBAR = {
-        0xDC1B1B1F, 0xDC101B2E, 0xDC241014, 0xDC111115, 0xDC191326
+        0xE409090B, 0xE40E0E10, 0xE00A1018, 0xE014080A, 0xE00E0A16
     };
     public static final int[] MENU_CARD = {
-        0xCC232329, 0xCC162338, 0xCC2C141A, 0xCC17171D, 0xCC221A33
+        0xCC111113, 0xCC161618, 0xCC101824, 0xCC1C0C10, 0xCC161122
     };
     public static final int[] MENU_CARD_HOVER = {
-        0xE62E2E36, 0xE61E304C, 0xE63B1B23, 0xE622222B, 0xE62E2444
+        0xE61D1D21, 0xE6222226, 0xE6192536, 0xE6281218, 0xE6211933
     };
     public static final String[] TIME_MODES = {"Real", "Day", "Dawn", "Sunset", "Midnight", "Cycle"};
     public static final long[] TIME_TICKS = {-1L, 6000L, 23200L, 12600L, 18000L, -2L};
@@ -195,6 +202,7 @@ public final class Config {
                     c.bossbarOffsetY = Math.max(-8, Math.min(48, c.bossbarOffsetY));
                     c.hurtCamIntensity = Math.max(0.0f, Math.min(1.0f, c.hurtCamIntensity));
                     if (c.accent < 0 || c.accent >= ACCENTS.length) c.accent = 0;
+                    if (c.glassGlow < 0 || c.glassGlow >= GLOW_COLORS.length) c.glassGlow = 0;
                     if (c.menuTheme < 0 || c.menuTheme >= MENU_THEME_NAMES.length) c.menuTheme = 0;
                     instance = c;
                 }
@@ -235,5 +243,21 @@ public final class Config {
 
     public int accentWithAlpha(int alpha) {
         return ((alpha & 0xFF) << 24) | (accentColor() & 0x00FFFFFF);
+    }
+
+    public int glassGlowColor() {
+        return GLOW_COLORS[glassGlow];
+    }
+
+    public int glassGlowWithAlpha(int alpha) {
+        return ((alpha & 0xFF) << 24) | (glassGlowColor() & 0x00FFFFFF);
+    }
+
+    /** High-contrast ink color on top of solid accent fills (black on bright colors like White/Amber). */
+    public int onAccentColor() {
+        int a = accentColor();
+        int r = (a >>> 16) & 0xFF, g = (a >>> 8) & 0xFF, b = a & 0xFF;
+        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        return lum > 130f ? 0xFF000000 : 0xFFFFFFFF;
     }
 }

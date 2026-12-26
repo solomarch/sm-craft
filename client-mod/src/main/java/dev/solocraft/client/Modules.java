@@ -402,7 +402,7 @@ public final class Modules {
             private void drawKeyFrame(DrawContext c, int x, int y, int w, int h, float t) {
                 Config cfg = Config.get();
                 int idleBg = cfg.glassHud
-                        ? (cfg.background ? 0x52080D1A : 0x18090C12)
+                        ? (cfg.background ? 0x7A000000 : 0x18000000)
                         : (cfg.background ? 0x44000000 : 0x18000000);
                 if (t <= 0.01f) {
                     c.fill(x, y, x + w, y + h, idleBg);
@@ -1579,8 +1579,7 @@ public final class Modules {
                 // Pass 1: outer frame + all slot cells
                 if (cfg.background) {
                     if (cfg.glassHud) {
-                        Hud.glassPanel(c, x, y, w, h, 0x48090C12, 0x2AFFFFFF);
-                        c.fill(x + 2, y + 1, x + w - 2, y + 2, 0x14FFFFFF);
+                        Hud.glassPanel(c, x, y, w, h, 0x7A000000, 0x22FFFFFF);
                     } else {
                         Hud.round(c, x, y, w, h, 0x44000000);
                     }
