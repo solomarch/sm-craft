@@ -87,8 +87,16 @@ jobs:
         run: |
           $ver = "${{ github.ref_name }}".TrimStart('v')
           $asset = "SM.Craft_${ver}_x64-setup.exe"
-          makensis "/DAPP_VERSION=$ver" "/DBINARY_PATH=..\..\target\release\smcraft-ui.exe" "/DICON_PATH=..\assets\icon.ico" "/DOUT_FILE=..\..\$asset" ui\windows\installer.nsi
-          if (-not (Test-Path $asset)) { throw "NSIS installer was not created: $asset" }
+          $nsis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $nsis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $nsis) {
+            choco install nsis -y --no-progress | Out-Null
+            $nsis = if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") { "C:\Program Files (x86)\NSIS\makensis.exe" } else { "makensis" }
+          }
+          & $nsis "/DAPP_VERSION=$ver" "/DBINARY_PATH=..\..\target\release\smcraft-ui.exe" "/DICON_PATH=..\assets\icon.ico" "/DOUT_FILE=..\..\$asset" ui\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $asset)) { throw "NSIS installer was not created: $asset" }
           gh release upload "${{ github.ref_name }}" "$asset" --clobber --repo "${{ github.repository }}"
 
   android:

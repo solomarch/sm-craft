@@ -433,34 +433,6 @@ fun PlayScreen(
             }
         }
     }
-
-    pendingDelete?.let { inst ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = Penumbra.Panel,
-            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
-                    color = Penumbra.Muted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDelete = null
-                        onDelete(inst)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 }
 
 @Composable
@@ -762,34 +734,6 @@ fun ModsScreen(inst: InstanceItem?, onGoInstances: () -> Unit, onToast: (String)
             }
         }
     }
-
-    pendingDelete?.let { inst ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = Penumbra.Panel,
-            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
-                    color = Penumbra.Muted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDelete = null
-                        onDelete(inst)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 }
 
 @Composable
@@ -854,34 +798,6 @@ fun SettingsScreen(
             }
         }
     }
-
-    pendingDelete?.let { inst ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = Penumbra.Panel,
-            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
-                    color = Penumbra.Muted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDelete = null
-                        onDelete(inst)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 }
 
 @Composable
@@ -928,12 +844,7 @@ fun CreateInstanceDialog(
             ) { Text("Create") }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (plan != null) {
-                    TextButton(enabled = !busy, onClick = { plan = null }) { Text("Back") }
-                }
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
 }
