@@ -35,8 +35,9 @@ async fn load_manifest(paths: &Paths) -> Result<Manifest> {
             .await?;
         // Validate before caching.
         let m: Manifest = serde_json::from_str(&text)?;
-        tokio::fs::create_dir_all(paths.meta()).await.ok();
-        tokio::fs::write(&cache, text).await.ok();
+        let cache_clone = cache.clone();
+        let bytes = text.into_bytes();
+        let _ = tokio::task::spawn_blocking(move || crate::paths::atomic_write(&cache_clone, &bytes)).await;
         Ok::<Manifest, anyhow::Error>(m)
     }
     .await;
@@ -65,6 +66,9 @@ pub async fn list_versions(paths: &Paths) -> Result<Vec<VersionEntry>> {
 
 /// Loads a version JSON, downloading it (SHA-1 verified) when it is not cached.
 pub async fn load_version(paths: &Paths, id: &str) -> Result<McVersion> {
+    if !crate::paths::is_valid_segment(id) {
+        return Err(anyhow!("Invalid version ID: {id}"));
+    }
     let file = paths.version_json(id);
     if !file.exists() {
         let m = load_manifest(paths).await?;

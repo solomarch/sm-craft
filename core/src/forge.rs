@@ -101,8 +101,12 @@ async fn fetch_all(loader: &str) -> Result<Vec<String>> {
 }
 
 pub async fn list(loader: &str, mc: &str) -> Result<Vec<LoaderVersion>> {
-    let all = fetch_all(loader).await?;
-    let found = versions_for(loader, mc, &all);
+    if !crate::paths::is_valid_segment(mc) {
+        return Err(anyhow!("Invalid Minecraft version: {mc}"));
+    }
+    let loader = loader.trim().to_ascii_lowercase();
+    let all = fetch_all(&loader).await?;
+    let found = versions_for(&loader, mc, &all);
     if found.is_empty() {
         return Err(anyhow!("{loader} does not support Minecraft {mc} yet"));
     }
@@ -117,15 +121,19 @@ pub async fn list(loader: &str, mc: &str) -> Result<Vec<LoaderVersion>> {
 
 /// Name of the profile we store under versions/ once installed.
 pub fn installed_id(loader: &str, mc: &str, lv: &str) -> String {
-    match loader {
+    match loader.trim().to_ascii_lowercase().as_str() {
         "neoforge" => format!("neoforge-{lv}"),
         _ => format!("forge-{mc}-{lv}"),
     }
 }
 
 pub fn installer_url(loader: &str, full: &str) -> Result<String> {
-    let base = repo(loader)?;
-    Ok(match loader {
+    if !crate::paths::is_valid_segment(full) {
+        return Err(anyhow!("Invalid loader version coordinate: {full}"));
+    }
+    let loader = loader.trim().to_ascii_lowercase();
+    let base = repo(&loader)?;
+    Ok(match loader.as_str() {
         "forge" => format!("{base}/net/minecraftforge/forge/{full}/forge-{full}-installer.jar"),
         _ => format!("{base}/net/neoforged/neoforge/{full}/neoforge-{full}-installer.jar"),
     })
@@ -177,6 +185,20 @@ fn read_lines<R: AsyncRead + Unpin + Send + 'static>(r: R, tx: tokio::sync::mpsc
     });
 }
 
+struct DirGuard(PathBuf);
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct FileGuard(PathBuf);
+impl Drop for FileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Runs an installer jar for the client side in a scratch folder and moves its
 /// output into `paths`. `mc` must already be installed (json + jar) so the
 /// installer does not have to download it again.
@@ -190,8 +212,14 @@ pub async fn run_installer(
     task: &str,
     label: &str,
 ) -> Result<()> {
-    let scratch = paths.root.join("tmp").join(format!("loader-{id}"));
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    if !crate::paths::is_valid_segment(id) {
+        return Err(anyhow!("Invalid profile ID: {id}"));
+    }
+    if !crate::paths::is_valid_segment(mc) {
+        return Err(anyhow!("Invalid Minecraft version: {mc}"));
+    }
+    let scratch = crate::paths::unique_tmp_path(&paths.root.join("tmp").join(format!("loader-{id}")), "work");
+    let _scratch_guard = DirGuard(scratch.clone());
     let vdir = scratch.join("versions").join(mc);
     tokio::fs::create_dir_all(&vdir).await?;
     // The installer refuses to run without a launcher profile file.
@@ -246,7 +274,6 @@ pub async fn run_installer(
     }
     let status = child.wait().await?;
     if !status.success() {
-        let _ = tokio::fs::remove_dir_all(&scratch).await;
         let why = tail.iter().cloned().collect::<Vec<_>>().join("\n");
         return Err(anyhow!("The {label} installer failed (exit {}).\n{why}", status.code().unwrap_or(-1)));
     }
@@ -279,7 +306,6 @@ pub async fn run_installer(
         Ok(())
     })
     .await??;
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
     Ok(())
 }
 
@@ -312,6 +338,9 @@ fn candidate_coords(loader: &str, mc: &str, lv: &str, meta_match: Option<String>
 /// Returns true when the Forge/NeoForge version JSON exists and all local
 /// installer-generated library jars (`url == ""`) referenced by it are present.
 pub fn has_all_libs(paths: &Paths, id: &str) -> bool {
+    if !crate::paths::is_valid_segment(id) {
+        return false;
+    }
     let json = paths.version_json(id);
     let Ok(bytes) = std::fs::read(&json) else { return false };
     let Ok(v) = serde_json::from_slice::<crate::mcjson::McVersion>(&bytes) else { return false };
@@ -319,7 +348,8 @@ pub fn has_all_libs(paths: &Paths, id: &str) -> bool {
         if let Some(a) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
             if a.url.is_empty() {
                 let rel = a.path.clone().unwrap_or_else(|| crate::install::maven_path(&lib.name, None));
-                if !paths.libraries().join(rel).is_file() {
+                let Some(clean) = crate::paths::safe_rel(&rel) else { return false };
+                if !paths.libraries().join(clean).is_file() {
                     return false;
                 }
             }
@@ -339,7 +369,17 @@ pub async fn ensure_installed(
     sink: &dyn EventSink,
     task: &str,
 ) -> Result<()> {
-    let id = installed_id(loader, mc, lv);
+    let loader = loader.trim().to_ascii_lowercase();
+    if !matches!(loader.as_str(), "forge" | "neoforge") {
+        return Err(anyhow!("{loader} is not a Forge-style loader"));
+    }
+    if !crate::paths::is_valid_segment(mc) {
+        return Err(anyhow!("Invalid Minecraft version: {mc}"));
+    }
+    if !crate::paths::is_valid_segment(lv) {
+        return Err(anyhow!("Invalid loader version: {lv}"));
+    }
+    let id = installed_id(&loader, mc, lv);
     if has_all_libs(paths, &id) {
         return Ok(());
     }
@@ -355,43 +395,55 @@ pub async fn ensure_installed(
             .context("Minecraft client jar")?;
     }
 
-    let meta_match = match fetch_all(loader).await {
-        Ok(all) => versions_for(loader, mc, &all)
+    let meta_match = match fetch_all(&loader).await {
+        Ok(all) => versions_for(&loader, mc, &all)
             .into_iter()
             .find(|(v, _)| v == lv)
             .map(|(_, f)| f),
         Err(_) => None,
     };
-    let coords = candidate_coords(loader, mc, lv, meta_match);
+    let coords = candidate_coords(&loader, mc, lv, meta_match);
     let dir = paths.root.join("downloads");
     tokio::fs::create_dir_all(&dir).await?;
     let mut downloaded: Option<PathBuf> = None;
     let mut last_err = anyhow!("{label} {lv} is not available for Minecraft {mc}");
     for full in coords {
-        let url = installer_url(loader, &full)?;
-        let jar = dir.join(format!("{loader}-{full}-installer.jar"));
-        emit_progress(sink, task, &format!("Downloading the {label} installer"), 0, 0);
-        // maven publishes a .sha1 next to every file; use it when present
-        let sha1 = match client().get(format!("{url}.sha1")).send().await {
-            Ok(r) if r.status().is_success() => r.text().await.ok().map(|t| t.trim().to_lowercase()),
-            _ => None,
+        if !crate::paths::is_valid_segment(&full) {
+            continue;
         }
-        .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        let url = installer_url(&loader, &full)?;
+        let jar = crate::paths::unique_tmp_path(&dir.join(format!("{loader}-{full}-installer.jar")), "dl");
+        emit_progress(sink, task, &format!("Downloading the {label} installer"), 0, 0);
+        // maven publishes a .sha1 next to every file; fail if it is present and malformed or mismatched
+        let sha1 = match client().get(format!("{url}.sha1")).send().await {
+            Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => None,
+            Ok(r) if r.status().is_success() => {
+                let text = r.text().await.context("reading installer SHA-1 checksum")?;
+                let h = text.trim().to_ascii_lowercase();
+                if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+                    Some(h)
+                } else {
+                    last_err = anyhow!("Invalid SHA-1 checksum published for {label} installer ({full})");
+                    continue;
+                }
+            }
+            _ => None,
+        };
         match download_file(&DlTask::new(url, jar.clone()).with_sha1(sha1)).await {
             Ok(()) => {
                 downloaded = Some(jar);
                 break;
             }
             Err(e) => {
+                let _ = tokio::fs::remove_file(&jar).await;
                 last_err = e;
             }
         }
     }
     let jar = downloaded.ok_or(last_err).with_context(|| format!("downloading the {label} installer"))?;
+    let _jar_guard = FileGuard(jar.clone());
 
-    let res = run_installer(paths, &id, mc, &jar, java, sink, task, label).await;
-    let _ = tokio::fs::remove_file(&jar).await;
-    res
+    run_installer(paths, &id, mc, &jar, java, sink, task, label).await
 }
 
 #[cfg(test)]

@@ -124,7 +124,6 @@ public class MenuScreen extends Screen {
     }
 
     private void renderMenu(DrawContext c, int rawX, int rawY, float delta) {
-        Input.sticky(true);
         float s = scale();
         int lw = Math.round(width / s), lh = Math.round(height / s);
         pw = Math.min(lw - 8, BASE_W);
@@ -139,18 +138,7 @@ public class MenuScreen extends Screen {
             close();
             return;
         }
-        if (mouse.rising(Input.mouseDown(0))) {
-            boolean wasFocused = searchFocused;
-            searchFocused = false;
-            for (int i = hits.size() - 1; i >= 0; i--) {
-                Hit h = hits.get(i);
-                if (h.in(mx, my)) {
-                    h.action.run();
-                    break;
-                }
-            }
-            if (searchFocused && !wasFocused) search.sync();
-        }
+        boolean clicked = mouse.rising(Input.mouseDown(0));
         if (searchFocused && searchable && !keys.isListening()) {
             if (search.update()) scrollRows = 0;
         }
@@ -165,6 +153,20 @@ public class MenuScreen extends Screen {
             drawMenu(c, mx, my);
         } finally {
             Gfx.pop(c);
+        }
+
+        // Dispatch clicks after drawMenu so hit-testing always matches the current frame.
+        if (clicked) {
+            boolean wasFocused = searchFocused;
+            searchFocused = false;
+            for (int i = hits.size() - 1; i >= 0; i--) {
+                Hit h = hits.get(i);
+                if (h.in(mx, my)) {
+                    h.action.run();
+                    break;
+                }
+            }
+            if (searchFocused && !wasFocused) search.sync();
         }
     }
 

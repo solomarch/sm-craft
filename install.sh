@@ -4,12 +4,17 @@
 # Running it again updates to the newest release. SOLOCRAFT_FORCE=1 reinstalls.
 set -euo pipefail
 
-REPO="${SMCRAFT_REPO:-solomarch/sm-craft}"
+REPO="${SOLOCRAFT_REPO:-${SMCRAFT_REPO:-solomarch/sm-craft}}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_DIR="$DATA_HOME/solocraft-launcher"
 BIN_DIR="$HOME/.local/bin"
 CLIENT_DIR="$DATA_HOME/SoloCraft/client"   # where the launcher looks for the in-game mod jars
 APPIMAGE="$INSTALL_DIR/SM-Craft-Launcher.AppImage"
+
+cleanup_parts() {
+  rm -f "$APPIMAGE.part" "$CLIENT_DIR"/solocraft-client-*.jar.part
+}
+trap cleanup_parts EXIT INT TERM
 
 if [ "${1:-}" = "--uninstall" ] || [ "${SOLOCRAFT_UNINSTALL:-}" = "1" ]; then
   if pgrep -f "SM-Craft-Launcher\.AppImage|/solocraft-launcher|smcraft-ui" >/dev/null 2>&1; then
@@ -93,12 +98,25 @@ if [ -n "$keep_names" ]; then
       *) rm -f "$existing" ;;
     esac
   done
-  # Refresh any already-installed 1.21.x client mod copies in existing instances
-  if [ -d "$DATA_HOME/SoloCraft/instances" ] && [ -x "$APPIMAGE" ]; then
-    latest_121="$(ls -1 "$CLIENT_DIR"/solocraft-client-1.21.x-*.jar 2>/dev/null | tail -n1 || true)"
-    if [ -n "$latest_121" ]; then
-      find "$DATA_HOME/SoloCraft/instances" -maxdepth 3 -path "*/.minecraft/mods/solocraft-client.jar" -exec cp -f "$latest_121" {} \; 2>/dev/null || true
-    fi
+  # Refresh installed client mod copies only when the instance's mcVersion matches an available jar
+  if [ -d "$DATA_HOME/SoloCraft/instances" ]; then
+    latest_121="$(ls -1 "$CLIENT_DIR"/solocraft-client-1.21.x-*.jar 2>/dev/null | sort -V | tail -n1 || true)"
+    for d in "$DATA_HOME/SoloCraft/instances"/*/; do
+      [ -d "$d" ] || continue
+      m="$d/.minecraft/mods/solocraft-client.jar"
+      meta="$d/instance.json"
+      [ -f "$m" ] && [ -f "$meta" ] || continue
+      mc_ver="$(grep -m1 -E '"(mcVersion|mc_version)"' "$meta" | sed -E 's/.*"(mcVersion|mc_version)"[[:space:]]*:[[:space:]]*"([^"]+)".*/\2/' || true)"
+      [ -n "$mc_ver" ] || continue
+      src_jar=""
+      case "$mc_ver" in
+        1.21*) src_jar="$latest_121" ;;
+        *) src_jar="$(ls -1 "$CLIENT_DIR"/solocraft-client-"${mc_ver}"-*.jar 2>/dev/null | sort -V | tail -n1 || true)" ;;
+      esac
+      if [ -n "$src_jar" ] && [ -f "$src_jar" ]; then
+        cp -f "$src_jar" "$m" 2>/dev/null || true
+      fi
+    done
   fi
 fi
 echo "SM Craft Client mod files: $(ls "$CLIENT_DIR" 2>/dev/null | grep -c '\.jar$' || true) available ($count new)."

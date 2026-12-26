@@ -3,13 +3,13 @@ Unicode true
 !include "LogicLib.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.7.4"
+  !define APP_VERSION "1.7.9"
 !endif
 !ifndef BINARY_PATH
   !define BINARY_PATH "..\..\target\release\smcraft-ui.exe"
 !endif
 !ifndef ICON_PATH
-  !define ICON_PATH "..\..\src-tauri\icons\icon.ico"
+  !define ICON_PATH "..\assets\icon.ico"
 !endif
 !ifndef OUT_FILE
   !define OUT_FILE "..\..\SM.Craft_${APP_VERSION}_x64-setup.exe"

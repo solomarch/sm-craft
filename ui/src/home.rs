@@ -7,9 +7,7 @@ use iced::widget::{button, column, container, image, pick_list, row, scrollable,
 use iced::{Color, ContentFit, Element, Fill, Length, Rectangle, Task};
 use solocraft_core::home::{self, DayPlay, NewsItem, Shot, SkinInfo};
 use solocraft_core::models::{Account, Instance};
-use solocraft_core::modrinth::{self, SearchHit, SearchQuery, SearchResult};
 use solocraft_core::Engine;
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 /// FEATURED_WORLDS from Home.tsx (public/screenshots/shot-01/03/05/06).
@@ -39,8 +37,6 @@ pub enum Nav {
 pub enum Msg {
     Skin(Res<SkinInfo>),
     News(Res<Vec<NewsItem>>),
-    Popular(Res<SearchResult>),
-    Icon(String, Option<Vec<u8>>),
     Pick(Item),
     SelectCard(String),
     Scene,
@@ -48,7 +44,6 @@ pub enum Msg {
     Play(String),
     Stop(String),
     Go(Nav),
-    InstallPack(String, String),
     OpenFolder(String),
     PickSkin,
     SkinFile(Option<Vec<u8>>),
@@ -63,9 +58,8 @@ pub struct State {
     figure: Handle,
     custom_skin: bool,
     skin_note: Option<String>,
+    folder_note: Option<String>,
     news: Option<Vec<NewsItem>>,
-    popular: Option<Vec<SearchHit>>,
-    icons: HashMap<String, Handle>,
     week: Vec<DayPlay>,
     shots: Vec<(Shot, Handle, (u32, u32))>,
     instances: Vec<Instance>,
@@ -86,9 +80,8 @@ impl State {
             figure: skin::default_figure(),
             custom_skin: false,
             skin_note: None,
+            folder_note: None,
             news: None,
-            popular: None,
-            icons: HashMap::new(),
             week: vec![],
             shots: vec![],
             instances: vec![],
@@ -98,10 +91,8 @@ impl State {
             root: engine.paths().root.clone(),
         };
         s.reload_local(engine);
-        let q = SearchQuery { query: String::new(), project_type: "modpack".into(), mc_version: None, loader: None, categories: vec![], sort: "downloads".into(), offset: 0, limit: 4 };
         let tasks = vec![
             Task::perform(async { home::news().await.map_err(ops::err) }, Msg::News),
-            Task::perform(async move { modrinth::search(&q).await.map_err(ops::err) }, Msg::Popular),
             s.skin_task(),
         ];
         (s, Task::batch(tasks))
@@ -126,13 +117,16 @@ impl State {
 
     /// Cheap local data, re-read every time the page is shown.
     pub fn reload_local(&mut self, engine: &Engine) {
+        let _ = self.reload_local_task(engine);
+    }
+
+    /// Re-reads local state and returns a skin fetch task if the active account changed.
+    pub fn reload_local_task(&mut self, engine: &Engine) -> Task<Msg> {
         let acc = engine.store.load_accounts();
         let new_account = acc.active.as_ref().and_then(|id| acc.accounts.iter().find(|a| &a.id == id)).or(acc.accounts.first()).cloned();
         let changed = new_account.as_ref().map(|a| &a.id) != self.account.as_ref().map(|a| &a.id);
         self.account = new_account;
-        if changed {
-            let _ = self.skin_task();
-        }
+        let skin_task = if changed { self.skin_task() } else { Task::none() };
         self.week = home::playtime_week(engine.paths());
         self.shots = home::list_screenshots(engine.paths(), 12).into_iter().map(|s| (s.clone(), Handle::from_path(&s.path), ::image::image_dimensions(&s.path).unwrap_or((1920, 1080)))).collect();
         let mut list = engine.store.list_instances();
@@ -141,16 +135,23 @@ impl State {
             self.selected = list.first().map(|i| i.id.clone());
         }
         self.instances = list;
+        skin_task
     }
 
     pub fn update(&mut self, engine: &Arc<Engine>, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Play(_) | Msg::Stop(_) | Msg::Go(_) | Msg::InstallPack(..) => {}
-            Msg::Pick(it) => self.selected = Some(it.id),
-            Msg::SelectCard(id) => self.selected = Some(id),
+            Msg::Play(_) | Msg::Stop(_) | Msg::Go(_) => {}
+            Msg::Pick(it) => {
+                self.folder_note = None;
+                self.selected = Some(it.id);
+            }
+            Msg::SelectCard(id) => {
+                self.folder_note = None;
+                self.selected = Some(id);
+            }
             Msg::Scene => self.scene = (self.scene + 1) % FEATURED.len(),
             Msg::OpenFolder(id) => {
-                let _ = ops::open_instance_sub(engine, &id, "game");
+                self.folder_note = ops::open_instance_sub(engine, &id, "game").err();
             }
             Msg::PickSkin => {
                 if self.account.is_none() {
@@ -176,22 +177,38 @@ impl State {
                     self.skin_note = Some("A skin image must be 64x64 (or 64x32) pixels".into());
                     return Task::none();
                 }
-                if let Some(h) = skin::from_png(&bytes, false) {
-                    let p = self.skin_path(&a.id);
-                    if let Some(d) = p.parent() {
-                        let _ = std::fs::create_dir_all(d);
+                match skin::from_png(&bytes, false) {
+                    Some(h) => {
+                        let p = self.skin_path(&a.id);
+                        if let Some(d) = p.parent() {
+                            if let Err(e) = std::fs::create_dir_all(d) {
+                                self.skin_note = Some(format!("Could not create skins folder: {e}"));
+                                return Task::none();
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&p, &bytes) {
+                            self.skin_note = Some(format!("Could not save skin: {e}"));
+                            return Task::none();
+                        }
+                        self.figure = h;
+                        self.custom_skin = true;
+                        self.skin_note = None;
                     }
-                    let _ = std::fs::write(&p, &bytes);
-                    self.figure = h;
-                    self.custom_skin = true;
-                    self.skin_note = None;
+                    None => {
+                        self.skin_note = Some("Could not read that skin PNG image".into());
+                    }
                 }
             }
             Msg::ResetSkin => {
+                let mut err_msg = None;
                 if let Some(a) = &self.account {
-                    let _ = std::fs::remove_file(self.skin_path(&a.id));
+                    if let Err(e) = std::fs::remove_file(self.skin_path(&a.id)) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            err_msg = Some(format!("Could not reset skin: {e}"));
+                        }
+                    }
                 }
-                self.skin_note = None;
+                self.skin_note = err_msg;
                 return self.skin_task();
             }
             Msg::Skin(r) => match r {
@@ -209,28 +226,6 @@ impl State {
                 Err(_) => {}
             },
             Msg::News(r) => self.news = Some(r.unwrap_or_default()),
-            Msg::Popular(r) => {
-                let hits = r.map(|x| x.hits).unwrap_or_default();
-                let tasks: Vec<Task<Msg>> = hits
-                    .iter()
-                    .filter_map(|h| h.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (h.project_id.clone(), u)))
-                    .map(|(pid, url)| {
-                        Task::perform(
-                            async move {
-                                let r = solocraft_core::download::client().get(&url).send().await.ok()?;
-                                r.bytes().await.ok().map(|b| b.to_vec())
-                            },
-                            move |b| Msg::Icon(pid.clone(), b),
-                        )
-                    })
-                    .collect();
-                self.popular = Some(hits);
-                return Task::batch(tasks);
-            }
-            Msg::Icon(pid, Some(bytes)) => {
-                self.icons.insert(pid, Handle::from_bytes(bytes));
-            }
-            Msg::Icon(_, None) => {}
             Msg::PreviewFeatured(i) => {
                 let (h, t, _) = &FEATURED[i % FEATURED.len()];
                 self.preview = Some((h.clone(), (*t).to_string()));
@@ -285,7 +280,9 @@ impl State {
         badge_els.push(stage_chip("Right Shift HUD".into()));
         let badges = iced::widget::Row::with_children(badge_els).spacing(7).wrap().vertical_spacing(6.0);
 
-        let title = text(sel.map(|i| i.name.as_str()).unwrap_or("SM Craft Client")).size(38).font(theme::bold());
+        let hero_name = sel.map(|i| truncate_label(&i.name, 26)).unwrap_or_else(|| "SM Craft Client".into());
+        let hero_size = if hero_name.chars().count() > 18 { 32 } else { 38 };
+        let title = text(hero_name).size(hero_size).font(theme::bold());
         let sub = text(match sel {
             Some(i) => format!("Minecraft {} · Last played {} · Pure client HUD & external root FPS tuning.", i.mc_version, ago(i.last_played)),
             None => "Pick any version, fetch Java automatically, allocate custom RAM, and launch in one click.".into(),
@@ -294,7 +291,8 @@ impl State {
         .color(theme::MUTED);
 
         let cta = |ic: &'static str, label: &'static str, stop: bool, m: Msg| -> Element<Msg> {
-            button(row![icons::icon(ic, 16.0, Color::WHITE), text(label).size(14).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(9).align_y(iced::Center))
+            let ic_col = if stop { Color::WHITE } else { theme::on_accent() };
+            button(row![icons::icon(ic, 16.0, ic_col), text(label).size(14).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(9).align_y(iced::Center))
                 .padding([13, 22])
                 .style(theme::launch_cta(stop))
                 .on_press(m)
@@ -330,10 +328,13 @@ impl State {
         .wrap()
         .vertical_spacing(7.0);
 
-        let cmd = column![badges, title, sub, container(cluster).padding(iced::Padding { top: 4.0, ..Default::default() }), actions].spacing(12);
+        let mut cmd = column![badges, title, sub, container(cluster).padding(iced::Padding { top: 4.0, ..Default::default() }), actions].spacing(12);
+        if let Some(err) = &self.folder_note {
+            cmd = cmd.push(text(err).size(11.5).color(theme::DANGER));
+        }
 
         // ---------------- hero-avatar-card (right)
-        let acc_name = self.account.as_ref().map(|a| a.username.clone()).unwrap_or_else(|| "Offline".into());
+        let acc_name = truncate_label(self.account.as_ref().map(|a| a.username.as_str()).unwrap_or("Offline"), 18);
         let kind: Element<Msg> = match &self.account {
             Some(a) => container(text(if a.kind == "microsoft" { "MSA" } else { "LOCAL" }).size(9.5).font(theme::bold()).color(theme::CYAN)).padding([2, 6]).style(theme::kind_badge).into(),
             None => container(text("LOCAL").size(9.5).font(theme::bold()).color(theme::CYAN)).padding([2, 6]).style(theme::kind_badge).into(),
@@ -373,7 +374,7 @@ impl State {
             .push(container(Space::new()).width(Fill).height(Fill).style(theme::scrim_v))
             .push(container(content).padding([26, 28]).width(Fill).height(Fill))
             .push(scene_btn);
-        let hero = container(hero).width(Fill).height(392).clip(true).style(theme::hero_frame);
+        let hero = theme::glass_frame(container(hero).width(Fill).height(392).clip(true), 0, 16.0);
 
         // ---------------- Profiles
         let prof_count = self.instances.len().min(4);
@@ -411,17 +412,16 @@ impl State {
                                 .push(cover(art.0, art.1))
                                 .push(container(Space::new()).width(Fill).height(Fill).style(theme::dim(0.65)))
                                 .push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
-                                    background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15)).add_stop(1.0, Color::from_rgba(0.055, 0.075, 0.125, 0.94))).into()),
+                                    background: Some(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15)).add_stop(1.0, theme::glass_level(1, 0.92))).into()),
                                     ..Default::default()
                                 }))
                                 .push(container(column![top, Space::new().height(Fill), foot].height(Fill)).padding([11, 13]).width(Fill).height(Fill));
                             let bg = container(body).width(Fill).height(132).clip(true).style(|_| container::Style {
-                                background: Some(iced::Background::Color(Color::from_rgb(0.055, 0.075, 0.125))),
-                                border: iced::Border { radius: 14.0.into(), ..Default::default() },
+                                background: Some(iced::Background::Color(theme::glass_level(1, 0.92))),
                                 ..Default::default()
                             });
                             let click = button(Space::new().width(Fill).height(132)).width(Fill).height(132).padding(0).style(theme::card_border(on)).on_press(Msg::SelectCard(i.id.clone()));
-                            let pic: Element<'static, Msg> = icons::icon(if act { "stop" } else { "play" }, 15.0, Color::WHITE).into();
+                            let pic: Element<'static, Msg> = icons::icon(if act { "stop" } else { "play" }, 15.0, if act { Color::WHITE } else { theme::on_accent() }).into();
                             let play = container(
                                 button(container(pic).center_x(Fill).center_y(Fill))
                                     .width(34)
@@ -469,7 +469,8 @@ impl State {
             for (k, d) in self.week.iter().enumerate() {
                 let pct = (d.secs as f32 / max as f32 * 100.0).max(4.0);
                 let h = (pct / 100.0 * 104.0).max(6.0);
-                let c = if k + 1 == n { theme::CYAN } else { Color::from_rgba(0.22 * 0.4 + 0.07 * 0.6, 0.74 * 0.4 + 0.08 * 0.6, 0.97 * 0.4 + 0.12 * 0.6, 1.0) };
+                let a = theme::accent();
+                let c = if k + 1 == n { a } else if d.secs > 0 { Color { a: 0.62, ..a } } else { Color { a: 0.16, ..a } };
                 bars = bars.push(
                     column![Space::new().height(Fill), container(Space::new()).width(Fill).height(h).style(move |_| container::Style {
                         background: Some(c.into()),
@@ -487,7 +488,7 @@ impl State {
                 labels,
             ]
             .spacing(10);
-            container(playtime).padding(15).width(Fill).style(theme::panel).into()
+            container(playtime).padding([12, 4]).width(Fill).into()
         };
 
         let make_news = move || -> Element<'a, Msg> {
@@ -519,54 +520,38 @@ impl State {
                     news_col = news_col.push(list);
                 }
             }
-            container(news_col).padding(15).width(Fill).style(theme::panel).into()
+            container(news_col).padding([12, 4]).width(Fill).into()
         };
 
         let two: Element<'a, Msg> = responsive(move |size| {
             if size.width >= 760.0 {
-                row![container(make_playtime()).width(Fill), container(make_news()).width(Fill)].spacing(14).align_y(iced::alignment::Vertical::Top).into()
+                row![
+                    container(make_playtime()).width(Fill),
+                    container(Space::new()).width(1).height(180).style(theme::vline),
+                    container(make_news()).width(Fill),
+                ]
+                .spacing(22)
+                .align_y(iced::alignment::Vertical::Top)
+                .into()
             } else {
-                column![make_playtime(), make_news()].spacing(14).into()
+                column![
+                    make_playtime(),
+                    container(Space::new()).width(Fill).height(1).style(theme::hairline),
+                    make_news(),
+                ]
+                .spacing(16)
+                .into()
             }
         })
         .height(Length::Shrink)
         .into();
-
-        // ---------------- Popular Modpacks
-        let pop_head = row![section("POPULAR MODPACKS"), Space::new().width(Fill), text("One-click Modrinth install").size(11.5).color(theme::DIM)].align_y(iced::Center);
-        let pop_body: Element<Msg> = match &self.popular {
-            None => text("Loading…").size(12).color(theme::MUTED).into(),
-            Some(v) if v.is_empty() => text("Can't reach Modrinth right now.").size(12).color(theme::MUTED).into(),
-            Some(v) => {
-                let mut c = column![];
-                for (k, h) in v.iter().enumerate() {
-                    let ico: Element<Msg> = match self.icons.get(&h.project_id) {
-                        Some(hd) => container(image(hd.clone()).width(40).height(40).content_fit(ContentFit::Cover)).width(40).height(40).clip(true).style(theme::tile).into(),
-                        None => container(text("MP").size(11).font(theme::bold()).color(theme::MUTED)).width(40).height(40).center_x(40).center_y(40).style(theme::tile).into(),
-                    };
-                    let r = row![
-                        ico,
-                        column![text(&h.title).size(13.5).font(theme::bold()), text(format!("Modrinth · {} downloads", compact(h.downloads))).size(11.5).color(theme::MUTED)].spacing(2).width(Fill),
-                        button(text("INSTALL").size(11).font(theme::bold())).padding([6, 12]).style(theme::pill_btn).on_press(Msg::InstallPack(h.project_id.clone(), h.title.clone())),
-                    ]
-                    .spacing(12)
-                    .align_y(iced::Center);
-                    c = c.push(container(r).padding([8, 0]).width(Fill));
-                    if k + 1 < v.len() {
-                        c = c.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
-                    }
-                }
-                c.into()
-            }
-        };
-        let pop = container(pop_body).padding(15).width(Fill).style(theme::panel);
 
         // ---------------- Screenshots / Featured Worlds
         let (shots_title, shots_sub) = if self.shots.is_empty() { ("FEATURED WORLDS", Some("In-game F2 screenshots also appear here")) } else { ("SCREENSHOTS", None) };
         let shots_head = row![section(shots_title), Space::new().width(Fill), match shots_sub { Some(s) => Element::from(text(s).size(11.5).color(theme::DIM)), None => Space::new().into() }].align_y(iced::Center);
         let shot_card = |h: Handle, dims: (u32, u32), name: String, sub: Option<&'static str>, m: Msg| -> Element<Msg> {
             let cap = container(
-                row![text(name).size(12).font(theme::bold()).color(Color::WHITE).width(Fill), match sub { Some(s) => Element::from(text(s).size(11).color(Color { a: 0.8, ..Color::WHITE })), None => Space::new().into() }].align_y(iced::Center),
+                row![text(name).size(12).font(theme::bold()).color(Color::WHITE).width(Fill), match sub { Some(s) => Element::from(text(s).size(11).color(Color { a: 0.8, ..Color::WHITE }).wrapping(iced::widget::text::Wrapping::None)), None => Space::new().into() }].spacing(8).align_y(iced::Center),
             )
             .padding([7, 10])
             .width(Fill)
@@ -577,7 +562,7 @@ impl State {
             let body = Stack::new()
                 .push(cover(h, dims))
                 .push(container(cap).width(Fill).height(Fill).align_y(iced::alignment::Vertical::Bottom));
-            let frame = container(body).width(Fill).height(Length::Fixed(138.0)).clip(true).style(|_| container::Style { border: iced::Border { color: theme::EDGE, width: 1.0, radius: 14.0.into() }, ..Default::default() });
+            let frame = container(body).width(Fill).height(Length::Fixed(138.0)).clip(true).style(|_| container::Style { border: iced::Border { color: Color::TRANSPARENT, width: 0.0, radius: 12.0.into() }, ..Default::default() });
             button(frame).padding(0).width(Fill).style(|_, _| button::Style::default()).on_press(m).into()
         };
         let shot_count = if self.shots.is_empty() { FEATURED.len() } else { self.shots.len() };
@@ -609,7 +594,7 @@ impl State {
         let shots_block = column![shots_head, grid].spacing(10);
 
         let page = scrollable(
-            container(column![hero, profiles, two, column![pop_head, pop].spacing(10), shots_block, Space::new().height(8)].spacing(14).max_width(1360))
+            container(column![hero, profiles, two, shots_block, Space::new().height(8)].spacing(14).max_width(1360))
                 .center_x(Fill)
                 .padding(iced::Padding { right: 14.0, ..Default::default() }),
         );
@@ -729,20 +714,6 @@ fn ago(ts: Option<i64>) -> String {
     }
 }
 
-/// Intl.NumberFormat("en", { notation: "compact" })
-fn compact(n: u64) -> String {
-    let f = |v: f64, s: &str| {
-        let r = if v < 10.0 { (v * 10.0).round() / 10.0 } else { v.round() };
-        format!("{r}{s}")
-    };
-    match n {
-        0..=999 => n.to_string(),
-        1_000..=999_999 => f(n as f64 / 1e3, "K"),
-        1_000_000..=999_999_999 => f(n as f64 / 1e6, "M"),
-        _ => f(n as f64 / 1e9, "B"),
-    }
-}
-
 /// "2026-12-10" -> "10/12/2026" (toLocaleDateString)
 fn dmy(d: &str) -> String {
     let p: Vec<&str> = d.get(..10).unwrap_or(d).split('-').collect();
@@ -761,6 +732,6 @@ fn weekday(d: &str) -> &'static str {
         y -= 1;
     }
     let (k, j) = (y % 100, y / 100);
-    let h = (day + 13 * (m + 1) / 5 + k + k / 4 + j / 4 + 5 * j) % 7; // 0 = Saturday
+    let h = (day + 13 * (m + 1) / 5 + k + k / 4 + j / 4 + 5 * j).rem_euclid(7); // 0 = Saturday
     ["SAT", "SUN", "MON", "TUE", "WED", "THU", "FRI"][h as usize]
 }

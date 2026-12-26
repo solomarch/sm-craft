@@ -855,7 +855,7 @@ public final class Modules {
                         c.fill(px, stripY + 4, px + 1, stripY + 8, 0x44CBD5E1);
                     }
                 }
-                int[] wp = cfg.waypoint;
+                int[] wp = cfg.waypointMatchesWorld(mc) ? cfg.waypoint : null;
                 if (wp != null) {
                     double dx = (wp[0] + 0.5) - mc.player.getX();
                     double dz = (wp[2] + 0.5) - mc.player.getZ();
@@ -1398,8 +1398,6 @@ public final class Modules {
             private final List<String> cachedPacks = new ArrayList<>();
             private String cachedCnt = "0", cachedMore = "";
             private int maxW = 88, cntW;
-            private java.lang.reflect.Method profilesM, getIdM;
-            private boolean methodsSearched;
 
             @Override
             public int[] draw(DrawContext c, int x, int y, boolean editing) {
@@ -1410,27 +1408,15 @@ public final class Modules {
                 if (now - lastCheckMs > 2000L || cachedPacks.isEmpty()) {
                     lastCheckMs = now;
                     cachedPacks.clear();
-                    try {
-                        Object manager = mc.getResourcePackManager();
-                        if (!methodsSearched) {
-                            methodsSearched = true;
-                            profilesM = manager.getClass().getMethod("getEnabledProfiles");
-                        }
-                        if (profilesM != null) {
-                            Object value = profilesM.invoke(manager);
-                            if (value instanceof java.util.Collection<?> profiles) {
-                                for (Object profile : profiles) {
-                                    if (getIdM == null) getIdM = profile.getClass().getMethod("getId");
-                                    String raw = getIdM.invoke(profile).toString();
-                                    if ("vanilla".equals(raw) || "fabric".equals(raw) || "fabric-api".equals(raw) || raw.startsWith("fabric-")) continue;
-                                    if (raw.startsWith("file/")) raw = raw.substring(5);
-                                    if (raw.endsWith(".zip")) raw = raw.substring(0, raw.length() - 4);
-                                    if (raw.length() > 24) raw = raw.substring(0, 23) + "..";
-                                    cachedPacks.add(raw);
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {}
+                    for (String id : Compat.enabledPackIds(mc)) {
+                        if (id == null) continue;
+                        String raw = id;
+                        if ("vanilla".equals(raw) || "fabric".equals(raw) || "fabric-api".equals(raw) || raw.startsWith("fabric-")) continue;
+                        if (raw.startsWith("file/")) raw = raw.substring(5);
+                        if (raw.endsWith(".zip")) raw = raw.substring(0, raw.length() - 4);
+                        if (raw.length() > 24) raw = raw.substring(0, 23) + "..";
+                        cachedPacks.add(raw);
+                    }
                     if (cachedPacks.isEmpty()) {
                         cachedPacks.add("Vanilla Default");
                         cachedCnt = "0";
@@ -1484,6 +1470,7 @@ public final class Modules {
                     while (Features.waypointKey.wasPressed()) {
                         int[] wp = new int[]{mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ()};
                         Config.get().waypoint = wp;
+                        Config.get().waypointDim = mc.world != null ? mc.world.getRegistryKey().getValue().toString() : "";
                         Config.save();
                         Chat.info("Waypoint saved at " + wp[0] + ", " + wp[1] + ", " + wp[2]);
                     }
@@ -1495,7 +1482,7 @@ public final class Modules {
                 MinecraftClient mc = mc();
                 Config cfg = Config.get();
                 var tr = Hud.tr();
-                int[] p = cfg.waypoint;
+                int[] p = cfg.waypointMatchesWorld(mc) ? cfg.waypoint : null;
                 if (mc.player == null || p == null) {
                     if (!editing) return size(0, 0);
                     return Hud.oneLine(c, x, y, "Waypoint (press X)");
@@ -1813,7 +1800,7 @@ public final class Modules {
                 float bearing = (((mc.player.getYaw() + 180f) % 360f) + 360f) % 360f;
                 int deg = Math.floorMod(Math.round(bearing), 360);
                 boolean wpDirty = false;
-                if (cfg.waypoint != null) {
+                if (cfg.waypointMatchesWorld(mc)) {
                     double dx = cfg.waypoint[0] + 0.5 - mc.player.getX();
                     double dz = cfg.waypoint[2] + 0.5 - mc.player.getZ();
                     int dist = (int) Math.round(Math.hypot(dx, dz));

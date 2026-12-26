@@ -6,7 +6,7 @@ use crate::models::{GameState, LogLine, Progress};
 use crate::paths::Paths;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,9 +18,13 @@ pub struct TeeSink {
 
 impl TeeSink {
     pub fn new(inner: Arc<dyn EventSink>, paths: &Paths, id: &str) -> Self {
-        let file = std::fs::create_dir_all(paths.instance_dir(id))
-            .ok()
-            .and_then(|_| std::fs::File::create(launcher_log(paths, id)).ok());
+        let file = if crate::paths::is_valid_segment(id) {
+            std::fs::create_dir_all(paths.instance_dir(id))
+                .ok()
+                .and_then(|_| std::fs::File::create(launcher_log(paths, id)).ok())
+        } else {
+            None
+        };
         TeeSink { inner, file: Mutex::new(file) }
     }
 }
@@ -73,6 +77,9 @@ fn secs(m: &std::fs::Metadata) -> u64 {
 }
 
 pub fn list_logs(paths: &Paths, id: &str) -> Vec<LogFile> {
+    if !crate::paths::is_valid_segment(id) {
+        return vec![];
+    }
     let mut out = vec![];
     if let Ok(m) = std::fs::metadata(launcher_log(paths, id)) {
         out.push(LogFile { name: "launcher.log".into(), kind: "launcher".into(), size: m.len(), modified: secs(&m) });
@@ -100,28 +107,51 @@ pub fn list_logs(paths: &Paths, id: &str) -> Vec<LogFile> {
 
 const MAX_BYTES: usize = 400 * 1024;
 
+fn is_allowed_log_name(name: &str) -> bool {
+    name.ends_with(".log") || name.ends_with(".log.gz") || name.ends_with(".txt")
+}
+
 /// Text of a log file (the last 400 KB if it is larger). `.gz` logs are unpacked.
 pub fn read_log(paths: &Paths, id: &str, kind: &str, name: &str) -> Result<String> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+    if !crate::paths::is_valid_segment(id) {
+        return Err(anyhow!("Invalid instance ID"));
+    }
+    let Some(safe_name) = crate::paths::safe_filename(name) else {
+        return Err(anyhow!("Invalid log name"));
+    };
+    if !is_allowed_log_name(&safe_name) {
         return Err(anyhow!("Invalid log name"));
     }
     let path = match kind {
-        "launcher" if name == "launcher.log" => launcher_log(paths, id),
-        "game" => paths.game_dir(id).join("logs").join(name),
-        "crash" => paths.game_dir(id).join("crash-reports").join(name),
+        "launcher" if safe_name == "launcher.log" => launcher_log(paths, id),
+        "game" => paths.game_dir(id).join("logs").join(&safe_name),
+        "crash" => paths.game_dir(id).join("crash-reports").join(&safe_name),
         _ => return Err(anyhow!("Unknown log")),
     };
     let mut raw = Vec::new();
-    if name.ends_with(".gz") {
+    let truncated;
+    if safe_name.ends_with(".gz") {
         let f = std::fs::File::open(&path)?;
         // cap what a corrupt or huge archive can expand to
         flate2::read::GzDecoder::new(f).take(20 * 1024 * 1024).read_to_end(&mut raw)?;
+        let cut = raw.len().saturating_sub(MAX_BYTES);
+        truncated = cut > 0;
+        if cut > 0 {
+            raw.drain(..cut);
+        }
     } else {
-        std::fs::File::open(&path)?.take(20 * 1024 * 1024).read_to_end(&mut raw)?;
+        let mut f = std::fs::File::open(&path)?;
+        let len = f.metadata()?.len();
+        if len > MAX_BYTES as u64 {
+            f.seek(SeekFrom::Start(len - MAX_BYTES as u64))?;
+            truncated = true;
+        } else {
+            truncated = false;
+        }
+        f.take(MAX_BYTES as u64).read_to_end(&mut raw)?;
     }
-    let cut = raw.len().saturating_sub(MAX_BYTES);
-    let text = String::from_utf8_lossy(&raw[cut..]).to_string();
-    Ok(if cut > 0 { format!("… (showing the last {} KB)\n{text}", MAX_BYTES / 1024) } else { text })
+    let text = String::from_utf8_lossy(&raw).to_string();
+    Ok(if truncated { format!("… (showing the last {} KB)\n{text}", MAX_BYTES / 1024) } else { text })
 }
 
 #[cfg(test)]

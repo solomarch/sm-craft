@@ -29,6 +29,8 @@ public abstract class InGameHudMixin {
             cancellable = true,
             require = 0)
     private void solocraft$scoreboardHead(DrawContext context, ScoreboardObjective objective, CallbackInfo ci) {
+        // Clear any stale flag from a prior aborted render so RETURN cannot pop an unpushed stack.
+        SB_PUSHED.remove();
         if (!Features.scoreboardTweaksOn) return;
         Config cfg = Config.get();
         if (cfg.hideScoreboard) {
@@ -52,9 +54,12 @@ public abstract class InGameHudMixin {
             at = @At("RETURN"),
             require = 0)
     private void solocraft$scoreboardReturn(DrawContext context, ScoreboardObjective objective, CallbackInfo ci) {
-        if (Boolean.TRUE.equals(SB_PUSHED.get())) {
-            SB_PUSHED.remove();
-            Gfx.pop(context);
+        Boolean pushed = SB_PUSHED.get();
+        SB_PUSHED.remove();
+        if (Boolean.TRUE.equals(pushed)) {
+            try {
+                Gfx.pop(context);
+            } catch (IllegalStateException ignored) {}
         }
     }
 }

@@ -3,7 +3,8 @@
 
 use crate::events::{emit_progress, EventSink};
 use crate::models::Instance;
-use crate::modrinth::{install_mrpack_file, safe_rel};
+use crate::modrinth::install_mrpack_file;
+use crate::paths::safe_rel;
 use crate::store::Store;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
@@ -12,6 +13,7 @@ use std::path::Path;
 
 const MAX_ARCHIVE_OUTPUT: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
@@ -41,9 +43,9 @@ pub fn detect(zip_path: &Path) -> Result<Kind> {
         }
         let f2 = std::fs::File::open(zip_path).context("opening the file")?;
         if let Ok(mut z2) = zip::ZipArchive::new(f2) {
-            if let Ok(mut entry) = z2.by_name("manifest.json") {
+            if let Ok(entry) = z2.by_name("manifest.json") {
                 let mut s = String::new();
-                if entry.read_to_string(&mut s).is_ok()
+                if entry.take(MAX_JSON_BYTES).read_to_string(&mut s).is_ok()
                     && serde_json::from_str::<crate::curseforge::CfManifest>(&s).is_ok()
                 {
                     return Ok(Kind::CurseForge);
@@ -124,11 +126,13 @@ async fn import_prism(
             let mut zip = zip::ZipArchive::new(std::fs::File::open(f)?)?;
             if zip.len() > MAX_ARCHIVE_ENTRIES { return Err(anyhow!("archive contains too many entries")); }
             let mut s = String::new();
-            zip.by_name(&format!("{pre}mmc-pack.json"))?.read_to_string(&mut s)?;
+            zip.by_name(&format!("{pre}mmc-pack.json"))?
+                .take(MAX_JSON_BYTES)
+                .read_to_string(&mut s)?;
             let pack: MmcPack = serde_json::from_str(&s).context("mmc-pack.json is damaged")?;
             let mut cfg = String::new();
-            if let Ok(mut e) = zip.by_name(&format!("{pre}instance.cfg")) {
-                let _ = e.read_to_string(&mut cfg);
+            if let Ok(e) = zip.by_name(&format!("{pre}instance.cfg")) {
+                let _ = e.take(MAX_JSON_BYTES).read_to_string(&mut cfg);
             }
             Ok((pack, cfg))
         })
@@ -155,20 +159,26 @@ async fn import_prism(
         let mut n = 0;
         let mut expanded = 0u64;
         for i in 0..zip.len() {
-            let mut e = zip.by_index(i)?;
+            let e = zip.by_index(i)?;
             let name = e.name().to_string();
             let Some(rest) = roots.iter().find_map(|r| name.strip_prefix(r.as_str())) else { continue };
             if e.is_dir() || rest.is_empty() {
                 continue;
             }
             let Some(rel) = safe_rel(rest) else { continue };
-            expanded = expanded.saturating_add(e.size());
-            if expanded > MAX_ARCHIVE_OUTPUT { return Err(anyhow!("archive expands beyond the 8 GiB safety limit")); }
             let out = g.join(rel);
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            std::io::copy(&mut e, &mut std::fs::File::create(&out)?)?;
+            let remaining = MAX_ARCHIVE_OUTPUT.saturating_sub(expanded);
+            let mut w = std::fs::File::create(&out)?;
+            let written = std::io::copy(&mut e.take(remaining.saturating_add(1)), &mut w)?;
+            expanded = expanded
+                .checked_add(written)
+                .ok_or_else(|| anyhow!("archive expands beyond the 8 GiB safety limit"))?;
+            if expanded > MAX_ARCHIVE_OUTPUT {
+                return Err(anyhow!("archive expands beyond the 8 GiB safety limit"));
+            }
             n += 1;
         }
         Ok(n)

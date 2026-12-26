@@ -8,10 +8,10 @@ mod pixscene;
 mod instances;
 mod mods;
 mod ops;
+mod servers;
 mod settings;
 mod skin;
 mod theme;
-mod tools;
 
 use iced::futures::channel::mpsc;
 use iced::widget::{button, column, container, row, text, Space};
@@ -41,14 +41,19 @@ fn ease(t: f32) -> f32 {
 fn main() -> iced::Result {
     if std::env::args().any(|a| a == "--uninstall-client") {
         let loc = storage::resolve();
-        solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(loc.root));
+        solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(loc.root.clone()));
+        let def = storage::default_root();
+        if def != loc.root {
+            solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(def));
+        }
         return Ok(());
     }
     iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
+        .scale_factor(|_: &App| 1.15)
         .subscription(App::subscription)
         .theme(|_: &App| -> Theme { theme::penumbra() })
-        .window_size((1180.0, 740.0))
+        .window_size((1280.0, 800.0))
         .exit_on_close_request(false)
         .run()
 }
@@ -75,7 +80,13 @@ pub fn sink() -> Arc<dyn EventSink> {
 }
 
 fn engine_events() -> impl iced::futures::Stream<Item = Event> {
-    CHANNEL.1.lock().unwrap().take().expect("event stream is taken once")
+    let rx = CHANNEL.1.lock().unwrap_or_else(|e| e.into_inner()).take();
+    iced::futures::stream::unfold(rx, |mut opt| async move {
+        let rx = opt.as_mut()?;
+        use iced::futures::StreamExt;
+        let ev = rx.next().await?;
+        Some((ev, opt))
+    })
 }
 
 impl EventSink for Sink {
@@ -108,20 +119,17 @@ pub struct Run {
 pub enum Tab {
     Home,
     Instances,
-    Tools,
+    Servers,
     Fps,
-    Java,
     Settings,
 }
 
 impl Tab {
-    /// Same order as the old Rail.tsx (Servers and Java are added when those pages are ported;
-    /// Mods is a dialog in the old UI, so it is not in the dock).
     const ALL: [(Tab, &'static str, &'static str); 5] = [
         (Tab::Home, "Play", "play"),
         (Tab::Fps, "FPS Lab", "bolt"),
         (Tab::Instances, "Instances", "grid"),
-        (Tab::Java, "Java", "coffee"),
+        (Tab::Servers, "Servers", "server"),
         (Tab::Settings, "Settings", "sliders"),
     ];
 }
@@ -137,17 +145,19 @@ pub enum Cmd {
     Go(Tab),
     PlayRecent,
     NewInstance,
+    ScanPc,
 }
 
 struct App {
     engine: Option<Arc<Engine>>,
+    server_host: Arc<solocraft_core::server::ServerHost>,
     fatal: Option<String>,
     warning: Option<String>,
     tab: Tab,
     home: Option<home::State>,
     inst: Option<instances::State>,
+    servers: Option<servers::State>,
     mods: Option<mods::State>,
-    tools: Option<tools::State>,
     fps: Option<fps::State>,
     set: Option<settings::State>,
     run: Run,
@@ -162,6 +172,87 @@ struct App {
     launch_anim: Option<(String, Instant)>,
     t0: Instant,
     lite: bool,
+    cursor_pos: Option<iced::Point>,
+    glow_pos: Option<iced::Point>,
+    glow_rgb: [u8; 3],
+    glow_handle: iced::widget::image::Handle,
+    orbs_rgb: [u8; 3],
+    orbs_handle: iced::widget::image::Handle,
+}
+
+const ORBS_W: u32 = 640;
+const ORBS_H: u32 = 400;
+/// Generates dark translucent glassmorphism spheres on a pure black backdrop with opposite-edge faded rim highlights.
+fn build_orbs(rgb: [u8; 3]) -> iced::widget::image::Handle {
+    let [gr, gg, gb] = rgb;
+    let w = ORBS_W as usize;
+    let h = ORBS_H as usize;
+    // (cx, cy, radius, intensity) — subtle composition echoing the reference glassmorphism spheres
+    let orbs: [(f32, f32, f32, f32); 6] = [
+        (0.08, 0.08, 0.22, 0.42),
+        (0.67, 0.20, 0.20, 0.56),
+        (0.14, 0.52, 0.13, 0.46),
+        (0.92, 0.44, 0.12, 0.44),
+        (0.56, 0.72, 0.10, 0.30),
+        (0.84, 0.86, 0.15, 0.24),
+    ];
+    let mut px = vec![0u8; w * h * 4];
+    let aspect = w as f32 / h as f32;
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            let mut acc_a = 0.0f32;
+            for &(cx, cy, rad, inten) in &orbs {
+                let dx = (nx - cx) * aspect;
+                let dy = ny - cy;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let u = dist / rad;
+                if u < 1.0 {
+                    // Subtle glassy rim concentrated near u ~ 0.90..0.99, brighter on top-right & bottom-left diagonal
+                    let ang_x = if dist > 1e-4 { dx / dist } else { 0.0 };
+                    let ang_y = if dist > 1e-4 { dy / dist } else { 0.0 };
+                    let diag = (ang_x * 0.7071 - ang_y * 0.7071).abs(); // peaks at top-right & bottom-left
+                    let rim = ((u - 0.58).max(0.0) / 0.42).powi(3) * (1.0 - ((u - 0.94).max(0.0) / 0.06).min(1.0).powi(2));
+                    let body = (1.0 - u * u).max(0.0) * 0.06;
+                    let a = (rim * (0.28 + 0.72 * diag) * 0.34 + body) * inten;
+                    acc_a = (acc_a + a).min(0.42);
+                }
+            }
+            if acc_a > 0.002 {
+                let idx = (y * w + x) * 4;
+                px[idx] = gr;
+                px[idx + 1] = gg;
+                px[idx + 2] = gb;
+                px[idx + 3] = (acc_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    iced::widget::image::Handle::from_rgba(ORBS_W, ORBS_H, px)
+}
+
+const GLOW_SIZE: u32 = 460;
+fn build_glow(rgb: [u8; 3]) -> iced::widget::image::Handle {
+    let [r, g, b] = rgb;
+    let s = GLOW_SIZE as usize;
+    let half = GLOW_SIZE as f32 * 0.5;
+    let mut px = vec![0u8; s * s * 4];
+    for y in 0..s {
+        for x in 0..s {
+            let dx = (x as f32 + 0.5 - half) / half;
+            let dy = (y as f32 + 0.5 - half) / half;
+            let r2 = dx * dx + dy * dy;
+            if r2 < 1.0 {
+                let falloff = (1.0 - r2).powi(3);
+                let idx = (y * s + x) * 4;
+                px[idx] = r;
+                px[idx + 1] = g;
+                px[idx + 2] = b;
+                px[idx + 3] = (falloff * 90.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    iced::widget::image::Handle::from_rgba(GLOW_SIZE, GLOW_SIZE, px)
 }
 
 #[derive(Debug, Clone)]
@@ -169,15 +260,19 @@ enum Msg {
     Tab(Tab),
     Home(home::Msg),
     Inst(instances::Msg),
+    Servers(servers::Msg),
+    TickServers,
     ViewConsole(String),
     Mods(mods::Msg),
-    Tools(tools::Msg),
     Fps(fps::Msg),
     Set(settings::Msg),
     Engine(Event),
     LaunchDone,
     FileDropped(std::path::PathBuf),
     Tick,
+    DismissToast(usize),
+    CursorMoved(iced::Point),
+    CursorLeft,
     Frame,
     UpdChecked(ops::Res<solocraft_core::update::UpdateInfo>),
     UpdateNow,
@@ -203,13 +298,14 @@ impl App {
         let loc = storage::resolve();
         let mut app = App {
             engine: None,
+            server_host: Arc::new(solocraft_core::server::ServerHost::default()),
             fatal: None,
             warning: loc.warning.clone(),
             tab: if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home },
             home: None,
             inst: None,
+            servers: None,
             mods: None,
-            tools: None,
             fps: None,
             set: None,
             run: Run::default(),
@@ -224,11 +320,26 @@ impl App {
             launch_anim: None,
             t0: Instant::now(),
             lite: false,
+            cursor_pos: None,
+            glow_pos: None,
+            glow_rgb: theme::accent_rgb(),
+            glow_handle: build_glow(theme::accent_rgb()),
+            orbs_rgb: theme::glass_glow_rgb(),
+            orbs_handle: build_orbs(theme::glass_glow_rgb()),
         };
         match Engine::new(loc.root) {
             Ok(engine) => {
+                let s = engine.store.load_settings();
+                theme::set_accent(&s.accent);
+                theme::set_glass_glow(&s.glass_glow);
+                let rgb = theme::accent_rgb();
+                app.glow_rgb = rgb;
+                app.glow_handle = build_glow(rgb);
+                let grgb = theme::glass_glow_rgb();
+                app.orbs_rgb = grgb;
+                app.orbs_handle = build_orbs(grgb);
+                app.lite = s.lite_mode;
                 app.inst = Some(instances::State::new(&engine));
-                app.lite = engine.store.load_settings().lite_mode;
                 app.engine = Some(engine);
             }
             Err(e) => app.fatal = Some(format!("{e:#}")),
@@ -240,7 +351,7 @@ impl App {
         // dev-only: open a pop-up at start for screenshots
         match std::env::var("SMCRAFT_OPEN").as_deref() {
             Ok("settings") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
-            Ok("java") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Java))]),
+            Ok("java") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
             Ok("fps") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Fps))]),
             Ok("mods") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Instances)), Task::done(Msg::Inst(instances::Msg::Go(instances::GoTo::Mods)))]),
             Ok("scan") => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::OpenScan))]),
@@ -250,9 +361,9 @@ impl App {
             _ => {}
         }
         match std::env::var("SMCRAFT_UPD").as_deref() {
-            Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: "1.7.0".into(), ..Default::default() }),
-            Ok("install") => app.upd = Upd::Installing("1.7.0".into()),
-            Ok("ready") => app.upd = Upd::Ready { ver: "Updated to v1.7.0! Restart SM Craft to run the new version.".into(), installer: None },
+            Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: "1.7.9".into(), ..Default::default() }),
+            Ok("install") => app.upd = Upd::Installing("1.7.9".into()),
+            Ok("ready") => app.upd = Upd::Ready { ver: "Updated to v1.7.9! Restart SM Craft to run the new version.".into(), installer: None },
             _ => {}
         }
         (app, t)
@@ -276,6 +387,8 @@ impl App {
             iced::window::close_requests().map(|_| Msg::CloseReq),
             iced::event::listen_with(|ev, _, _| match ev {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Msg::FileDropped(p)),
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
+                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Msg::CursorLeft),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
                     iced::keyboard::Key::Character("k") if modifiers.command() => Some(Msg::Key(Key::CtrlK)),
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(Msg::Key(Key::Escape)),
@@ -284,6 +397,11 @@ impl App {
                 _ => None,
             }),
             if !self.toasts.is_empty() { iced::time::every(std::time::Duration::from_millis(500)).map(|_| Msg::Tick) } else { iced::Subscription::none() },
+            if self.tab == Tab::Servers && self.servers.as_ref().is_some_and(|s| s.is_busy_any()) {
+                iced::time::every(std::time::Duration::from_millis(2500)).map(|_| Msg::TickServers)
+            } else {
+                iced::Subscription::none()
+            },
             if self.animating() { iced::time::every(std::time::Duration::from_millis(16)).map(|_| Msg::Frame) } else { iced::Subscription::none() },
         ])
     }
@@ -306,7 +424,18 @@ impl App {
     }
 
     fn page_t(&self) -> f32 {
-        if self.lite { 1.0 } else { (self.page_at.elapsed().as_secs_f32() / 0.24).min(1.0) }
+        if self.lite { 1.0 } else { (self.page_at.elapsed().as_secs_f32() / 0.30).min(1.0) }
+    }
+
+    fn glow_moving(&self) -> bool {
+        if self.lite {
+            return false;
+        }
+        match (self.cursor_pos, self.glow_pos) {
+            (Some(target), Some(cur)) => (target.x - cur.x).hypot(target.y - cur.y) > 0.75,
+            (Some(_), None) => true,
+            _ => false,
+        }
     }
 
     fn modal_t(&self) -> f32 {
@@ -316,7 +445,13 @@ impl App {
     /// Frames are only driven while something is moving, so an idle launcher costs nothing.
     fn animating(&self) -> bool {
         self.closing_at.is_some()
-            || (!self.lite && (self.boot_t() < 1.0 || self.page_t() < 1.0 || self.launching_active() || (self.mods.is_some() && self.modal_t() < 1.0) || matches!(self.upd, Upd::Installing(_))))
+            || (!self.lite
+                && (self.boot_t() < 1.0
+                    || self.page_t() < 1.0
+                    || self.glow_moving()
+                    || self.launching_active()
+                    || (self.mods.is_some() && self.modal_t() < 1.0)
+                    || matches!(self.upd, Upd::Installing(_))))
     }
 
     fn start_update(&mut self, ver: String) -> Task<Msg> {
@@ -344,29 +479,32 @@ impl App {
         }
     }
 
-    fn ensure_tools(&mut self, preselect: Option<String>) -> Task<Msg> {
+    fn ensure_servers(&mut self, preselect: Option<String>) -> Task<Msg> {
         let Some(e) = self.engine.clone() else { return Task::none() };
-        match &mut self.tools {
-            Some(t) => {
-                t.refresh_items(&e);
-                match &preselect {
-                    Some(id) => t.select(&e, id).map(Msg::Tools),
-                    None => Task::none(),
-                }
-            }
+        match &mut self.servers {
+            Some(s) => s.refresh(&e).map(Msg::Servers),
             None => {
-                let (t, task) = tools::State::new(&e, preselect.as_deref());
-                self.tools = Some(t);
-                task.map(Msg::Tools)
+                let (s, t) = servers::State::new(&e, self.server_host.clone(), preselect.as_deref());
+                self.servers = Some(s);
+                t.map(Msg::Servers)
             }
         }
+    }
+
+    fn any_server_running(&self) -> bool {
+        if let Some(s) = &self.servers {
+            return s.is_busy_any();
+        }
+        let Some(e) = &self.engine else { return false };
+        solocraft_core::server::list_servers(e.paths(), &e.store, &self.server_host)
+            .map(|list| list.iter().any(|s| s.running || self.server_host.is_busy(&s.id)))
+            .unwrap_or(false)
     }
 
     fn ensure_home(&mut self) -> Task<Msg> {
         match (&self.engine, &mut self.home) {
             (Some(e), Some(h)) => {
-                h.reload_local(e);
-                Task::none()
+                h.reload_local_task(e).map(Msg::Home)
             }
             (Some(e), None) => {
                 let (h, t) = home::State::new(e);
@@ -416,13 +554,13 @@ impl App {
         if let Some(n) = self.inst.as_mut().and_then(|p| p.note.take()) {
             notes.push(n);
         }
+        if let Some(n) = self.servers.as_mut().and_then(|p| p.take_note()) {
+            notes.push(n);
+        }
         if let Some(n) = self.mods.as_mut().and_then(|p| p.take_note()) {
             notes.push(n);
         }
         if let Some(n) = self.fps.as_mut().and_then(|p| p.take_note()) {
-            notes.push(n);
-        }
-        if let Some(n) = self.tools.as_mut().and_then(|p| p.take_note()) {
             notes.push(n);
         }
         if let Some(n) = self.set.as_mut().and_then(|p| p.take_note()) {
@@ -443,20 +581,16 @@ impl App {
                     self.page_at = Instant::now();
                 }
                 self.tab = t;
-                if t == Tab::Java {
-                    let first = self.set.is_none();
-                    let t0 = self.ensure_settings();
-                    if !first {
-                        if let (Some(s), Some(e)) = (&mut self.set, self.engine.clone()) {
-                            return s.update(&e, settings::Msg::Rescan).map(Msg::Set);
-                        }
-                    }
-                    return t0;
-                }
                 if t == Tab::Settings {
+                    let first = self.set.is_none();
                     let t0 = self.ensure_settings();
                     if let (Some(s), Some(e)) = (&mut self.set, &self.engine) {
                         s.refresh_targets(e);
+                    }
+                    if !first {
+                        if let (Some(s), Some(e)) = (&mut self.set, self.engine.clone()) {
+                            return Task::batch([t0, s.update(&e, settings::Msg::Rescan).map(Msg::Set)]);
+                        }
                     }
                     return t0;
                 }
@@ -475,9 +609,19 @@ impl App {
                         }
                     };
                 }
-                if t == Tab::Tools {
+                if t == Tab::Servers {
                     let sel = self.inst.as_ref().and_then(|i| i.selected.clone());
-                    return self.ensure_tools(sel);
+                    return self.ensure_servers(sel);
+                }
+            }
+            Msg::Servers(m) => {
+                if let (Some(e), Some(s)) = (&self.engine, &mut self.servers) {
+                    return s.update(e, m).map(Msg::Servers);
+                }
+            }
+            Msg::TickServers => {
+                if let (Some(e), Some(s)) = (&self.engine, &mut self.servers) {
+                    s.refresh_status(e);
                 }
             }
             Msg::Set(settings::Msg::InstallJava(major)) => {
@@ -505,6 +649,24 @@ impl App {
                 if let settings::Msg::Lite(v) = &m {
                     self.lite = *v;
                 }
+                if let settings::Msg::Accent(hex) = &m {
+                    if theme::set_accent(hex) {
+                        let rgb = theme::accent_rgb();
+                        if rgb != self.glow_rgb {
+                            self.glow_rgb = rgb;
+                            self.glow_handle = build_glow(rgb);
+                        }
+                    }
+                }
+                if let settings::Msg::GlassGlow(hex) = &m {
+                    if theme::set_glass_glow(hex) {
+                        let grgb = theme::glass_glow_rgb();
+                        if grgb != self.orbs_rgb {
+                            self.orbs_rgb = grgb;
+                            self.orbs_handle = build_orbs(grgb);
+                        }
+                    }
+                }
                 if let settings::Msg::OptimizeDone(_, Ok(out)) = &m {
                     self.lite = out.lite_mode;
                     if let (Some(e), Some(i)) = (&self.engine, &mut self.inst) {
@@ -519,23 +681,19 @@ impl App {
                 if let Some(i) = &mut self.inst {
                     i.selected = Some(id.clone());
                 }
-                let t = self.launch(id.clone());
-                let _ = self.update(Msg::Tab(Tab::Instances)); // old UI: Play opens the Instances page
-                let _ = self.update(Msg::Inst(instances::Msg::OpenConsole(id)));
-                return t;
+                let t1 = self.launch(id.clone());
+                let t2 = self.update(Msg::Tab(Tab::Instances));
+                let t3 = self.update(Msg::Inst(instances::Msg::OpenConsole(id)));
+                return Task::batch([t1, t2, t3]);
             }
             Msg::ViewConsole(id) => {
-                let t = self.update(Msg::Tab(Tab::Instances));
-                let _ = self.update(Msg::Inst(instances::Msg::OpenConsole(id)));
-                return t;
+                let t1 = self.update(Msg::Tab(Tab::Instances));
+                let t2 = self.update(Msg::Inst(instances::Msg::OpenConsole(id)));
+                return Task::batch([t1, t2]);
             }
             Msg::FileDropped(p) => {
                 if let Some(e) = &self.engine {
-                    if self.tab == Tab::Tools {
-                        if let Some(t) = &mut self.tools {
-                            return t.update(e, tools::Msg::FileDropped(p)).map(Msg::Tools);
-                        }
-                    } else if self.tab == Tab::Instances {
+                    if self.tab == Tab::Instances {
                         if let Some(i) = &mut self.inst {
                             return i.update(e, instances::Msg::FileDropped(p)).map(Msg::Inst);
                         }
@@ -551,11 +709,11 @@ impl App {
                 let id = self.fps.as_ref().and_then(|f| f.selected().map(|s| s.to_string()));
                 return self.open_mods(id);
             }
-            Msg::Fps(fps::Msg::JavaRuntimes) => return self.update(Msg::Tab(Tab::Java)),
+            Msg::Fps(fps::Msg::JavaRuntimes) => return self.update(Msg::Tab(Tab::Settings)),
             Msg::Fps(fps::Msg::Create) => {
-                let t = self.update(Msg::Tab(Tab::Instances));
-                let _ = self.update(Msg::Inst(instances::Msg::New));
-                return t;
+                let t1 = self.update(Msg::Tab(Tab::Instances));
+                let t2 = self.update(Msg::Inst(instances::Msg::New));
+                return Task::batch([t1, t2]);
             }
             Msg::Fps(fps::Msg::Apply) => {
                 if let Some(e) = self.engine.clone().filter(|_| self.fps.is_some()) {
@@ -575,11 +733,6 @@ impl App {
             Msg::Fps(m) => {
                 if let (Some(e), Some(f)) = (&self.engine, &mut self.fps) {
                     return f.update(e, m).map(Msg::Fps);
-                }
-            }
-            Msg::Tools(m) => {
-                if let (Some(e), Some(s)) = (&self.engine, &mut self.tools) {
-                    return s.update(e, m).map(Msg::Tools);
                 }
             }
             Msg::Mods(mods::Msg::Close) => self.mods = None,
@@ -637,11 +790,6 @@ impl App {
                     home::Nav::NewInstance => self.update(Msg::PaletteRun(Cmd::NewInstance)),
                 };
             }
-            Msg::Home(home::Msg::InstallPack(pid, title)) => {
-                let t = self.update(Msg::Tab(Tab::Instances));
-                let k = self.update(Msg::Inst(instances::Msg::Packs(dialogs::PMsg::Install(pid, title))));
-                return Task::batch([t, k]);
-            }
             Msg::Home(m) => {
                 if let (Some(e), Some(h)) = (&self.engine, &mut self.home) {
                     return h.update(e, m).map(Msg::Home);
@@ -657,20 +805,30 @@ impl App {
                 let sel = self.inst.as_ref().and_then(|i| i.selected.clone());
                 match go {
                     instances::GoTo::Servers => {
-                        self.toast(false, "The Servers page is not ported yet. It comes in a later zip.".into());
-                        return Task::none();
+                        self.tab = Tab::Servers;
+                        self.page_at = Instant::now();
+                        return self.ensure_servers(sel);
                     }
                     instances::GoTo::Mods => return self.open_mods(sel),
-                    instances::GoTo::Packs | instances::GoTo::Import | instances::GoTo::Scan => return Task::none(),
+                    instances::GoTo::Packs => {
+                        let t1 = self.update(Msg::Inst(instances::Msg::New));
+                        let t2 = self.update(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Packs)));
+                        return Task::batch([t1, t2]);
+                    }
+                    instances::GoTo::Import => {
+                        let t1 = self.update(Msg::Inst(instances::Msg::New));
+                        let t2 = self.update(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Import)));
+                        return Task::batch([t1, t2]);
+                    }
+                    instances::GoTo::Scan => return self.update(Msg::Inst(instances::Msg::OpenScan)),
                     instances::GoTo::Worlds | instances::GoTo::Logs => {
-                        let t = self.ensure_tools(sel);
-                        self.tab = Tab::Tools;
-                        let which = if go == instances::GoTo::Logs { tools::Tab::Logs } else { tools::Tab::Maps };
-                        let k = match (&self.engine, &mut self.tools) {
-                            (Some(e), Some(s)) => s.update(e, tools::Msg::Tab(which)).map(Msg::Tools),
-                            _ => Task::none(),
-                        };
-                        return Task::batch([t, k]);
+                        if let (Some(e), Some(id)) = (&self.engine, sel) {
+                            let kind = if go == instances::GoTo::Logs { "logs" } else { "worlds" };
+                            if let Err(err) = ops::open_instance_sub(e, &id, kind) {
+                                self.toast(false, err);
+                            }
+                        }
+                        return Task::none();
                     }
                 }
             }
@@ -735,7 +893,33 @@ impl App {
                 }
                 self.toasts.retain(|t| t.ttl > 0);
             }
+            Msg::DismissToast(idx) => {
+                if idx < self.toasts.len() {
+                    self.toasts.remove(idx);
+                }
+            }
+            Msg::CursorMoved(p) => {
+                if !self.lite {
+                    self.cursor_pos = Some(p);
+                    if self.glow_pos.is_none() {
+                        self.glow_pos = Some(p);
+                    }
+                }
+            }
+            Msg::CursorLeft => {
+                self.cursor_pos = None;
+                self.glow_pos = None;
+            }
             Msg::Frame => {
+                if let (Some(target), Some(cur)) = (self.cursor_pos, self.glow_pos) {
+                    let dx = target.x - cur.x;
+                    let dy = target.y - cur.y;
+                    if dx.hypot(dy) <= 0.75 {
+                        self.glow_pos = Some(target);
+                    } else {
+                        self.glow_pos = Some(iced::Point::new(cur.x + dx * 0.22, cur.y + dy * 0.22));
+                    }
+                }
                 if self.closing_at.is_some() && self.close_t() >= 1.0 {
                     return iced::exit();
                 }
@@ -746,7 +930,8 @@ impl App {
                 if let Ok(u) = r {
                     if u.available {
                         let auto = self.engine.as_ref().map(|e| e.store.load_settings().auto_update).unwrap_or(false);
-                        if auto {
+                        let busy = self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running();
+                        if auto && !busy {
                             return self.start_update(u.latest);
                         }
                         self.upd = Upd::Available(u);
@@ -754,6 +939,10 @@ impl App {
                 }
             }
             Msg::UpdateNow => {
+                if self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running() {
+                    self.toast(false, "Close running games and servers before updating SM Craft.".into());
+                    return Task::none();
+                }
                 let ver = match &self.upd {
                     Upd::Available(u) => u.latest.clone(),
                     _ => String::new(),
@@ -779,25 +968,57 @@ impl App {
             },
             Msg::UpdLater => self.upd = Upd::None,
             Msg::UpdRestart => {
+                if self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running() {
+                    self.toast(false, "Close running games and servers before restarting to update.".into());
+                    return Task::none();
+                }
                 if let Upd::Ready { installer, .. } = &self.upd {
                     if let Some(p) = installer {
-                        let _ = open::that(p);
+                        if let Err(e) = open::that(p) {
+                            self.toast(false, format!("Could not launch installer: {e}"));
+                            return Task::none();
+                        }
+                        std::process::exit(0);
                     } else {
                         let appimage = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.exists()).or_else(|| {
                             dirs::data_local_dir().map(|d| d.join("solocraft-launcher").join("SM-Craft-Launcher.AppImage")).filter(|p| p.exists())
                         });
                         let exe = appimage.or_else(|| std::env::current_exe().ok());
-                        if let Some(x) = exe {
-                            let _ = std::process::Command::new(x).spawn();
+                        let Some(x) = exe else {
+                            self.toast(false, "Could not locate launcher executable to restart.".into());
+                            return Task::none();
+                        };
+                        match std::process::Command::new(x).spawn() {
+                            Ok(_) => std::process::exit(0),
+                            Err(e) => self.toast(false, format!("Could not restart automatically: {e}")),
                         }
                     }
-                    std::process::exit(0);
                 }
             }
             Msg::OpenPalette => self.palette = Some(String::new()),
             Msg::Key(Key::CtrlK) => self.palette = if self.palette.is_some() { None } else { Some(String::new()) },
             Msg::Key(Key::Escape) => {
-                self.palette = None;
+                if self.palette.take().is_some() {
+                    return Task::none();
+                }
+                if let Some(m) = &self.mods {
+                    if !m.is_busy() {
+                        self.mods = None;
+                    }
+                    return Task::none();
+                }
+                if let Some(s) = &mut self.servers {
+                    if s.has_modal() {
+                        s.close_modal();
+                        return Task::none();
+                    }
+                }
+                if let Some(i) = &mut self.inst {
+                    if i.has_modal() {
+                        i.close_modal();
+                        return Task::none();
+                    }
+                }
                 if let Some(h) = &mut self.home {
                     h.close_preview();
                 }
@@ -819,6 +1040,11 @@ impl App {
                         let n = self.update(Msg::Inst(instances::Msg::New));
                         return Task::batch([t, n]);
                     }
+                    Cmd::ScanPc => {
+                        let t = self.update(Msg::Tab(Tab::Instances));
+                        let n = self.update(Msg::Inst(instances::Msg::OpenScan));
+                        return Task::batch([t, n]);
+                    }
                 }
             }
         }
@@ -830,18 +1056,26 @@ impl App {
             return container(text(format!("SM Craft could not start: {e}")).size(16)).padding(30).into();
         }
 
-        // ---- dock (left rail)
+        // ---- dock (left rail) with active accent line indicator
         let mut nav = column![].spacing(6).align_x(iced::Center);
         for (t, label, ic) in Tab::ALL {
             let on = self.tab == t;
             let col = if on { Color::WHITE } else { theme::MUTED };
-            nav = nav.push(
-                button(column![icons::icon(ic, 20.0, col), text(label).size(11)].spacing(4).align_x(iced::Center).width(Fill))
-                    .width(64)
-                    .padding([9, 2])
-                    .style(theme::dock_btn(on))
-                    .on_press(Msg::Tab(t)),
-            );
+            let bar: Element<Msg> = if on {
+                container(Space::new()).width(3).height(24).style(|_| container::Style {
+                    background: Some(theme::accent().into()),
+                    border: iced::Border { radius: 999.0.into(), ..Default::default() },
+                    ..Default::default()
+                }).into()
+            } else {
+                Space::new().width(3).height(24).into()
+            };
+            let btn = button(column![icons::icon(ic, 20.0, col), text(label).size(11)].spacing(4).align_x(iced::Center).width(Fill))
+                .width(62)
+                .padding([9, 2])
+                .style(theme::dock_btn(on))
+                .on_press(Msg::Tab(t));
+            nav = nav.push(row![bar, btn].spacing(3).align_y(iced::Center));
         }
         let active_letter = self
             .engine
@@ -852,29 +1086,28 @@ impl App {
             })
             .map(|a| a.username.chars().next().unwrap_or('?').to_uppercase().to_string())
             .unwrap_or_else(|| "+".into());
-        let brand = container(icons::icon("cube", 24.0, Color::WHITE)).padding(10).style(|_| container::Style {
+        let brand = container(icons::icon("cube", 24.0, theme::on_accent())).padding(10).style(|_| container::Style {
             background: Some(theme::accent_bg()),
             border: iced::Border { radius: 14.0.into(), ..Default::default() },
             ..Default::default()
         });
         let foot = column![
             button(container(icons::icon("search", 18.0, theme::MUTED)).center_x(Fill)).width(44).padding(10).style(theme::pill_btn).on_press(Msg::OpenPalette),
-            button(container(icons::icon("plus", 18.0, Color::WHITE)).center_x(Fill)).width(44).padding(10).style(theme::primary).on_press(Msg::PaletteRun(Cmd::NewInstance)),
+            button(container(icons::icon("plus", 18.0, theme::on_accent())).center_x(Fill)).width(44).padding(10).style(theme::primary).on_press(Msg::PaletteRun(Cmd::NewInstance)),
             button(container(text(active_letter).size(16)).center_x(Fill)).width(44).padding(9).style(theme::pill_btn).on_press(Msg::Tab(Tab::Settings)),
         ]
         .spacing(8)
         .align_x(iced::Center);
-        let rail = container(column![brand, Space::new().height(14), nav, Space::new().height(Fill), foot].align_x(iced::Center))
-            .padding(10)
-            .width(84)
-            .height(Fill)
-            .style(theme::rail);
+        let rail = container(column![brand, Space::new().height(Fill), nav, Space::new().height(Fill), foot].align_x(iced::Center))
+            .padding([12, 8])
+            .width(80)
+            .height(Fill);
 
-        // ---- top bar
+        // ---- top bar (flush, no floating bevel)
         let topbar = container(
             row![
                 text("SM CRAFT").size(15).font(iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT }),
-                container(text(format!("CLIENT {}", env!("CARGO_PKG_VERSION"))).size(11).color(theme::CYAN)).padding([3, 9]).style(theme::chip_accent),
+                container(text(format!("CLIENT {}", env!("CARGO_PKG_VERSION"))).size(11).color(theme::accent())).padding([3, 9]).style(theme::chip_accent),
                 Space::new().width(Fill),
                 button(
                     row![icons::icon("search", 14.0, theme::MUTED), text("Quick Command").size(13), container(text("Ctrl+K").size(10).font(iced::Font::MONOSPACE)).padding([2, 6]).style(theme::chip)]
@@ -888,9 +1121,8 @@ impl App {
             .spacing(12)
             .align_y(iced::Center),
         )
-        .padding([10, 16])
-        .width(Fill)
-        .style(theme::bar);
+        .padding([10, 18])
+        .width(Fill);
 
         // ---- page
         let page: Element<Msg> = match (&self.tab, &self.inst, &self.engine) {
@@ -902,13 +1134,9 @@ impl App {
                 Some(f) => f.view(e, &self.run).map(Msg::Fps),
                 None => text("Loading…").into(),
             },
-            (Tab::Tools, _, Some(e)) => match &self.tools {
-                Some(t) => t.view(e, &self.run).map(Msg::Tools),
-                None => text("Loading…").into(),
-            },
             (Tab::Instances, Some(s), Some(e)) => s.view(e, &self.run).map(Msg::Inst),
-            (Tab::Java, _, Some(_)) => match &self.set {
-                Some(s) => s.java_view(&self.run).map(Msg::Set),
+            (Tab::Servers, _, Some(_)) => match &self.servers {
+                Some(s) => s.view(&self.run).map(Msg::Servers),
                 None => text("Loading…").into(),
             },
             (Tab::Settings, _, Some(e)) => match &self.set {
@@ -927,15 +1155,15 @@ impl App {
         if let Some(lb) = self.launch_banner() {
             body = body.push(lb);
         }
-        // page transition: slide up 12px and fade in from the window colour
+        // page transition: crisp 18px upward glide + smooth opacity reveal over pure black
         let pt = ease(self.page_t());
         let page: Element<Msg> = if pt < 1.0 {
             let veil = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, (1.0 - pt) * 0.85))),
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, (1.0 - pt) * 0.90))),
                 ..Default::default()
             });
             iced::widget::Stack::new()
-                .push(container(page).width(Fill).height(Fill).padding(iced::Padding { top: (1.0 - pt) * 12.0, ..Default::default() }))
+                .push(container(page).width(Fill).height(Fill).padding(iced::Padding { top: (1.0 - pt) * 18.0, ..Default::default() }))
                 .push(veil)
                 .into()
         } else {
@@ -943,39 +1171,47 @@ impl App {
         };
         body = body.push(page);
 
-        // ---- status bar
-        let busy = self.run.states.values().any(|s| matches!(s.state.as_str(), "preparing" | "downloading" | "launching"));
-        let running = self.run.states.values().filter(|s| s.state == "running").count();
-        let failed = self.run.states.values().any(|s| matches!(s.state.as_str(), "error" | "crashed"));
-        let fail = self.run.states.iter().find(|(_, s)| matches!(s.state.as_str(), "error" | "crashed")).map(|(id, s)| (id.clone(), s.detail.clone()));
-        let (dotc, label) = if busy {
-            (theme::WARN, self.run.progress.as_ref().map(|p| format!("{}: {}", p.task, p.stage)).unwrap_or_else(|| "Working…".into()))
-        } else if running > 0 {
-            (theme::OK, format!("{running} running"))
-        } else if failed {
-            let d = fail.as_ref().map(|f| f.1.clone()).unwrap_or_default();
-            (theme::DANGER, if d.is_empty() { "The game closed unexpectedly. Open the console for details.".to_string() } else { format!("{d} Open the console for details.") })
-        } else {
-            (theme::MUTED, "Ready".into())
-        };
-        let lc = if failed && !busy && running == 0 { theme::DANGER } else { theme::MUTED };
-        let mut sb = row![container(Space::new()).width(8).height(8).style(theme::dot(dotc)), text(label).size(12).color(lc)].spacing(8).align_y(iced::Center);
-        if let (true, Some((fid, _))) = (failed && !busy && running == 0, fail) {
-            sb = sb.push(button(text("View Console").size(11.5).font(theme::bold())).padding([3, 9]).style(theme::mini_btn).on_press(Msg::ViewConsole(fid)));
-        }
-        if busy {
-            if let Some(p) = &self.run.progress {
-                let frac = if p.total > 0 { p.current as f32 / p.total as f32 } else { 0.0 };
-                sb = sb.push(container(iced::widget::progress_bar(0.0..=1.0, frac).girth(5)).width(180));
-            }
-        }
-        let count = self.engine.as_ref().map(|e| e.store.list_instances().len()).unwrap_or(0);
-        sb = sb.push(Space::new().width(Fill)).push(text(format!("{count} instance{}", if count == 1 { "" } else { "s" })).size(12).color(theme::MUTED));
-        let statusbar = container(sb).padding([8, 16]).width(Fill).style(theme::bar);
-
-        let main = column![topbar, container(body).width(Fill).height(Fill).padding([4, 0]), statusbar].spacing(10).width(Fill);
+        let main = column![
+            topbar,
+            container(Space::new()).width(Fill).height(1).style(theme::hairline),
+            container(body).width(Fill).height(Fill).padding([12, 16]),
+        ]
+        .width(Fill)
+        .height(Fill);
         let bt = ease(self.boot_t());
-        let base_layout: Element<Msg> = container(row![rail, main].spacing(12)).padding(12).width(Fill).height(Fill).into();
+        let base_layout: Element<Msg> = {
+            let shell = row![
+                rail,
+                container(Space::new()).width(1).height(Fill).style(theme::hairline),
+                main,
+            ]
+            .width(Fill)
+            .height(Fill);
+            let mut bg_stack = iced::widget::Stack::new().width(Fill).height(Fill);
+            if !self.lite {
+                let orbs_layer = iced::widget::image(self.orbs_handle.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(iced::ContentFit::Cover);
+                bg_stack = bg_stack.push(orbs_layer);
+            }
+            if let (false, Some(gp)) = (self.lite, self.glow_pos) {
+                let half = GLOW_SIZE as f32 * 0.5;
+                let left = (gp.x - half).max(0.0);
+                let top = (gp.y - half).max(0.0);
+                let glow_layer = container(
+                    iced::widget::image(self.glow_handle.clone())
+                        .width(GLOW_SIZE as f32)
+                        .height(GLOW_SIZE as f32),
+                )
+                .width(Fill)
+                .height(Fill)
+                .padding(iced::Padding { top, left, right: 0.0, bottom: 0.0 })
+                .clip(true);
+                bg_stack = bg_stack.push(glow_layer);
+            }
+            bg_stack.push(shell).into()
+        };
         let layout: Element<Msg> = if bt < 1.0 {
             let boot_veil = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
                 background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, (1.0 - bt) * 0.95))),
@@ -999,19 +1235,34 @@ impl App {
         }
         if !self.toasts.is_empty() {
             let mut col = column![].spacing(8).align_x(iced::alignment::Horizontal::Right);
-            for t in &self.toasts {
-                col = col.push(container(text(&t.text).size(13)).padding([10, 14]).max_width(420).style(theme::toast(t.ok)));
+            for (idx, t) in self.toasts.iter().enumerate() {
+                let close_ic: Element<'static, Msg> = icons::icon("x", 11.0, theme::MUTED).into();
+                col = col.push(
+                    container(
+                        row![
+                            text(&t.text).size(13).width(Fill),
+                            button(close_ic).padding([2, 5]).style(theme::ghost_btn).on_press(Msg::DismissToast(idx)),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Center),
+                    )
+                    .padding([10, 12])
+                    .max_width(420)
+                    .style(theme::toast(t.ok)),
+                );
             }
             layers = layers.push(container(col).width(Fill).height(Fill).padding([54, 20]).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom));
         }
         if let Some(q) = &self.palette {
-            let all: [(&str, Cmd); 6] = [
+            let all: [(&str, Cmd); 8] = [
                 ("Go to Play", Cmd::Go(Tab::Home)),
                 ("Go to Instances", Cmd::Go(Tab::Instances)),
+                ("Go to Servers", Cmd::Go(Tab::Servers)),
                 ("Go to FPS Lab (booster, client, maps, logs)", Cmd::Go(Tab::Fps)),
-                ("Go to Settings", Cmd::Go(Tab::Settings)),
+                ("Go to Settings (includes Java runtimes)", Cmd::Go(Tab::Settings)),
                 ("Launch the last played instance", Cmd::PlayRecent),
                 ("New instance", Cmd::NewInstance),
+                ("Scan this PC for existing installations", Cmd::ScanPc),
             ];
             let ql = q.to_lowercase();
             let mut list = column![].spacing(4);
@@ -1023,7 +1274,7 @@ impl App {
             if let Some(c) = first {
                 input = input.on_submit(Msg::PaletteRun(c));
             }
-            let card = container(column![input, list].spacing(10)).padding(14).width(560).style(theme::panel);
+            let card = container(theme::glass_frame(column![input, list].spacing(10), 14, 14.0)).width(560);
             layers = layers.push(
                 iced::widget::opaque(container(column![Space::new().height(90), card].align_x(iced::Center)).width(Fill).height(Fill).center_x(Fill).style(theme::scrim)),
             );
@@ -1057,7 +1308,17 @@ impl App {
 
 impl App {
     fn begin_close(&mut self) -> Task<Msg> {
-        if self.lite || self.closing_at.is_some() {
+        let mut killed_any = false;
+        if let Some(e) = &self.engine {
+            if e.store.load_settings().close_games_on_exit {
+                for id in e.running_ids() {
+                    if e.kill(&id) {
+                        killed_any = true;
+                    }
+                }
+            }
+        }
+        if (self.lite && !killed_any) || self.closing_at.is_some() {
             return iced::exit();
         }
         self.closing_at = Some(Instant::now());

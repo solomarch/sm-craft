@@ -63,8 +63,19 @@ pub fn system_scan(data_root: &Path) -> SystemReport {
         std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))).unwrap_or_else(|| "Linux".into())
     } else { std::env::consts::OS.to_string() };
     let free_disk_mb = if cfg!(windows) {
-        let root = data_root.to_string_lossy().replace('\'', "''");
-        run("powershell", &["-NoProfile", "-Command", &format!("$p='{}'; $d=[IO.Path]::GetPathRoot($p); $id=$d.Substring(0,2); (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$id'\").FreeSpace", root)]).and_then(|s| s.trim().parse::<u64>().ok()).map(|b| b / 1024 / 1024)
+        let disk_path = data_root.to_string_lossy().to_string();
+        run_with_env(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p=[IO.Path]::GetFullPath($env:SM_DISK_PATH); $d=[IO.Path]::GetPathRoot($p); if ($d -match '^[A-Za-z]:') { $id=$d.Substring(0,2); (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$id'\").FreeSpace }",
+            ],
+            &[("SM_DISK_PATH", &disk_path)],
+        )
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|b| b / 1024 / 1024)
     } else {
         run("df", &["-Pk", &data_root.to_string_lossy()]).and_then(|s| s.lines().last().and_then(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())).map(|kb| kb / 1024)
     };
@@ -106,7 +117,7 @@ fn processor_info() -> (String, usize) {
 }
 
 fn available_ram_mb() -> u64 {
-    if cfg!(windows) { return run("powershell", &["-NoProfile", "-Command", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"]).and_then(|s| s.trim().parse::<u64>().ok()).map(|kb| kb / 1024).unwrap_or(0); }
+    if cfg!(windows) { return run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"]).and_then(|s| s.trim().parse::<u64>().ok()).map(|kb| kb / 1024).unwrap_or(0); }
     std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("MemAvailable:").and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))).map(|kb| kb / 1024).unwrap_or(0)
 }
 
@@ -166,8 +177,15 @@ pub struct BoostReport {
 // ---------- looking at the PC ----------
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    run_with_env(cmd, args, &[])
+}
+
+fn run_with_env(cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Option<String> {
     let mut c = std::process::Command::new(cmd);
     c.args(args);
+    for (k, v) in envs {
+        c.env(k, v);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -182,15 +200,21 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 
 fn is_essential_process(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    const EXACT_SHELLS: &[&str] = &[
+        "sh", "bash", "zsh", "dash", "fish", "ash", "ksh", "csh", "tcsh", "pwsh", "powershell",
+    ];
+    if EXACT_SHELLS.contains(&stem) {
+        return true;
+    }
     [
         "smcraft", "systemd", "dbus", "hyprland", "sway", "kwin", "gnome-shell",
         "plasmashell", "xorg", "xwayland", "wayland", "pipewire", "wireplumber",
-        "pulseaudio", "xdg-desktop", "quickshell", "waybar", "bash", "zsh",
-        "fish", "sh", "sshd", "login", "explorer", "dwm", "csrss", "wininit",
-        "services", "lsass", "svchost", "smss",
+        "pulseaudio", "xdg-desktop", "quickshell", "waybar", "sshd", "login",
+        "explorer", "dwm", "csrss", "wininit", "services", "lsass", "svchost", "smss",
     ]
     .iter()
-    .any(|p| lower.contains(p))
+    .any(|p| stem.contains(p))
 }
 
 #[cfg(target_os = "linux")]
@@ -203,6 +227,7 @@ fn current_uid() -> Option<u32> {
     })
 }
 
+#[cfg(any(not(windows), test))]
 fn parse_ps_processes(raw: &str, my_uid: u32, my_pid: u32) -> Vec<ProcessUsage> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -292,8 +317,29 @@ pub fn close_process(pid: u32) -> Result<()> {
     }
     #[cfg(windows)]
     {
+        let pid_str = pid.to_string();
+        let script = "$p=Get-CimInstance Win32_Process -Filter \"ProcessId=$([int]$env:SM_TARGET_PID)\" -ErrorAction SilentlyContinue; if ($p) { $o=$p | Invoke-CimMethod -MethodName GetOwner -ErrorAction SilentlyContinue; $owner=if ($o -and $o.User) { if ($o.Domain) { \"$($o.Domain)\\$($o.User)\" } else { $o.User } } else { '' }; $me=[Security.Principal.WindowsIdentity]::GetCurrent().Name; \"$($p.Name)|$owner|$me\" }";
+        let info = run_with_env(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+            &[("SM_TARGET_PID", &pid_str)],
+        )
+        .unwrap_or_default();
+        let mut parts = info.trim().splitn(3, '|');
+        let (Some(name), Some(owner), Some(me)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(anyhow!("Process {pid} is no longer running"));
+        };
+        if name.trim().is_empty() {
+            return Err(anyhow!("Process {pid} is no longer running"));
+        }
+        if !owner.is_empty() && !me.is_empty() && !owner.eq_ignore_ascii_case(me) {
+            return Err(anyhow!("Process {pid} is not owned by the current user"));
+        }
+        if is_essential_process(name) {
+            return Err(anyhow!("Refusing to close essential process {}", name.trim()));
+        }
         let mut c = std::process::Command::new("taskkill");
-        c.args(["/PID", &pid.to_string(), "/T"]);
+        c.args(["/PID", &pid_str, "/T"]);
         {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000);
@@ -407,13 +453,13 @@ pub fn detect() -> Hardware {
     if cfg!(windows) {
         if let Some(o) = run(
             "powershell",
-            &["-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"],
+            &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"],
         ) {
             ram_mb = o.trim().parse::<u64>().unwrap_or(0) / 1024 / 1024;
         }
         if let Some(o) = run(
             "powershell",
-            &["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ';'"],
+            &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ';'"],
         ) {
             gpu = o.trim().to_string();
         }
@@ -644,8 +690,22 @@ fn backup_path(paths: &Paths, id: &str) -> std::path::PathBuf {
     paths.instance_dir(id).join("booster-backup.json")
 }
 
-fn load_backup(paths: &Paths, id: &str) -> Option<Backup> {
-    serde_json::from_str(&std::fs::read_to_string(backup_path(paths, id)).ok()?).ok()
+fn load_backup(paths: &Paths, id: &str) -> Result<Option<Backup>> {
+    let p = backup_path(paths, id);
+    let raw = match std::fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+    };
+    let backup = serde_json::from_str(&raw)
+        .with_context(|| format!("booster backup {} is corrupted; refusing to overwrite it", p.display()))?;
+    Ok(Some(backup))
+}
+
+fn save_backup(paths: &Paths, id: &str, backup: &Backup) -> Result<()> {
+    let data = serde_json::to_vec_pretty(backup)?;
+    crate::paths::atomic_write(&backup_path(paths, id), &data)
+        .with_context(|| format!("saving booster backup for {id}"))
 }
 
 fn remember_file(b: &mut Backup, game: &Path, rel: &str) -> Result<()> {
@@ -706,16 +766,14 @@ fn has_mod_installed(
         .unwrap_or(false)
 }
 
-fn patch_json_config(backup: &mut Backup, game: &Path, rel: &str, patch: &serde_json::Value) -> Result<()> {
+fn prepare_json_config(backup: &mut Backup, game: &Path, rel: &str, patch: &serde_json::Value) -> Result<Vec<u8>> {
     remember_file(backup, game, rel)?;
     let mut cur: serde_json::Value = std::fs::read_to_string(game.join(rel))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
     merge_json(&mut cur, patch);
-    std::fs::create_dir_all(game.join("config"))?;
-    std::fs::write(game.join(rel), serde_json::to_string_pretty(&cur)?)?;
-    Ok(())
+    Ok(serde_json::to_vec_pretty(&cur)?)
 }
 
 pub async fn apply(
@@ -725,15 +783,27 @@ pub async fn apply(
     tier: Option<&str>,
     sink: &dyn EventSink,
 ) -> Result<BoostReport> {
-    let hw = detect();
+    if !crate::paths::is_valid_segment(&inst.id) {
+        return Err(anyhow!("Invalid instance ID"));
+    }
+    let hw = tokio::task::spawn_blocking(detect).await?;
     let t = tier.and_then(Tier::parse).unwrap_or_else(|| recommend(&hw));
-    let plan = make_plan_inner(&hw, t, is_boosted(paths, &inst.id), Some((inst.min_ram_mb, inst.max_ram_mb)));
+    let paths_prep = paths.clone();
+    let inst_id_prep = inst.id.clone();
+    let (already_boosted, existing_backup) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let boosted = is_boosted(&paths_prep, &inst_id_prep);
+        let bak = load_backup(&paths_prep, &inst_id_prep)?;
+        Ok((boosted, bak))
+    })
+    .await??;
+    let plan = make_plan_inner(&hw, t, already_boosted, Some((inst.min_ram_mb, inst.max_ram_mb)));
     let game = paths.game_dir(&inst.id);
-    std::fs::create_dir_all(&game)?;
+    let game_mk = game.clone();
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&game_mk)).await??;
     let mut notes = vec![];
 
     // 1. the mods (Fabric / Quilt / Forge / NeoForge)
-    let mut backup = load_backup(paths, &inst.id).unwrap_or_else(|| Backup {
+    let mut backup = existing_backup.unwrap_or_else(|| Backup {
         min_ram_mb: inst.min_ram_mb,
         max_ram_mb: inst.max_ram_mb,
         jvm_args: inst.jvm_args.clone(),
@@ -761,79 +831,116 @@ pub async fn apply(
         Some(r)
     };
 
-    // 2. game settings (including graphicsPreset for MC 1.21.11+)
-    remember_file(&mut backup, &game, "options.txt")?;
-    let old = std::fs::read_to_string(game.join("options.txt")).unwrap_or_default();
-    let mut opts = plan.options.clone();
-    if old.contains("graphicsPreset:") {
-        let preset = if matches!(t, Tier::Potato | Tier::MaxFps) { "\"fast\"" } else { "\"fancy\"" };
-        opts.push(("graphicsPreset".into(), preset.into()));
-    }
-    std::fs::write(game.join("options.txt"), patch_options(&old, &opts)).context("writing options.txt")?;
+    // 2. Snapshot every file we are about to mutate and persist the backup BEFORE modifying anything.
+    let paths_save = paths.clone();
+    let store_save = store.clone();
+    let inst_save = inst.clone();
+    let opts_base = plan.options.clone();
+    let mods_clone = mods.clone();
+    let hw_clone = hw.clone();
+    let min_ram = plan.min_ram_mb;
+    let max_ram = plan.max_ram_mb;
+    let jvm_args = plan.jvm_args.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let game = paths_save.game_dir(&inst_save.id);
+        let mut pending_writes: Vec<(String, Vec<u8>)> = Vec::new();
 
-    // 3. Sodium / Embeddium & Sodium Extra (when installed or present in mods/)
-    let sodium_installed = has_mod_installed(
-        mods.as_ref(),
-        &game,
-        &["AANobbMI"],
-        &["sodium"],
-        &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"],
-    ) || game.join("config/sodium-options.json").is_file();
-    if sodium_installed {
-        patch_json_config(&mut backup, &game, "config/sodium-options.json", &sodium_patch(t, &hw))?;
-    }
+        remember_file(&mut backup, &game, "options.txt")?;
+        let old = std::fs::read_to_string(game.join("options.txt")).unwrap_or_default();
+        let mut opts = opts_base;
+        if old.contains("graphicsPreset:") {
+            let preset = if matches!(t, Tier::Potato | Tier::MaxFps) { "\"fast\"" } else { "\"fancy\"" };
+            opts.push(("graphicsPreset".into(), preset.into()));
+        }
+        pending_writes.push(("options.txt".into(), patch_options(&old, &opts).into_bytes()));
 
-    let embeddium_installed = has_mod_installed(
-        mods.as_ref(),
-        &game,
-        &["sk9r6Axr"],
-        &["embeddium"],
-        &["embeddium"],
-    ) || game.join("config/embeddium-options.json").is_file();
-    if embeddium_installed {
-        patch_json_config(&mut backup, &game, "config/embeddium-options.json", &sodium_patch(t, &hw))?;
-    }
+        let sodium_installed = has_mod_installed(
+            mods_clone.as_ref(),
+            &game,
+            &["AANobbMI"],
+            &["sodium"],
+            &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"],
+        ) || game.join("config/sodium-options.json").is_file();
+        if sodium_installed {
+            let bytes = prepare_json_config(&mut backup, &game, "config/sodium-options.json", &sodium_patch(t, &hw_clone))?;
+            pending_writes.push(("config/sodium-options.json".into(), bytes));
+        }
 
-    let sodium_extra_installed = has_mod_installed(
-        mods.as_ref(),
-        &game,
-        &["PtjYWJkn"],
-        &["sodium extra", "embeddium extra"],
-        &["sodium-extra", "sodiumextra", "embeddium-extra"],
-    ) || game.join("config/sodium-extra-options.json").is_file();
-    if sodium_extra_installed {
-        patch_json_config(&mut backup, &game, "config/sodium-extra-options.json", &sodium_extra_patch(t))?;
-    }
+        let embeddium_installed = has_mod_installed(
+            mods_clone.as_ref(),
+            &game,
+            &["sk9r6Axr"],
+            &["embeddium"],
+            &["embeddium"],
+        ) || game.join("config/embeddium-options.json").is_file();
+        if embeddium_installed {
+            let bytes = prepare_json_config(&mut backup, &game, "config/embeddium-options.json", &sodium_patch(t, &hw_clone))?;
+            pending_writes.push(("config/embeddium-options.json".into(), bytes));
+        }
 
-    // 4. memory, JVM flags, and GPU offload
-    std::fs::write(backup_path(paths, &inst.id), serde_json::to_string_pretty(&backup)?)?;
-    let mut updated = inst.clone();
-    updated.min_ram_mb = plan.min_ram_mb;
-    updated.max_ram_mb = plan.max_ram_mb;
-    updated.jvm_args = plan.jvm_args.clone();
-    // Only enable PRIME render offload env vars on hybrid dual-GPU systems (e.g. iGPU + dGPU),
-    // never on single-GPU systems where NVIDIA is already the primary display adapter.
-    if hw.discrete_gpu && hw.gpu.contains(';') {
-        updated.use_nvidia_gpu = true;
-    }
-    store.save_instance(&updated)?;
+        let sodium_extra_installed = has_mod_installed(
+            mods_clone.as_ref(),
+            &game,
+            &["PtjYWJkn"],
+            &["sodium extra", "embeddium extra"],
+            &["sodium-extra", "sodiumextra", "embeddium-extra"],
+        ) || game.join("config/sodium-extra-options.json").is_file();
+        if sodium_extra_installed {
+            let bytes = prepare_json_config(&mut backup, &game, "config/sodium-extra-options.json", &sodium_extra_patch(t))?;
+            pending_writes.push(("config/sodium-extra-options.json".into(), bytes));
+        }
+
+        // Write backup atomically BEFORE mutating options.txt or config/*.json.
+        save_backup(&paths_save, &inst_save.id, &backup)?;
+
+        for (rel, bytes) in pending_writes {
+            crate::paths::atomic_write(&game.join(&rel), &bytes)
+                .with_context(|| format!("writing {rel}"))?;
+        }
+
+        let mut updated = inst_save;
+        updated.min_ram_mb = min_ram;
+        updated.max_ram_mb = max_ram;
+        updated.jvm_args = jvm_args;
+        // Only enable PRIME render offload env vars on hybrid dual-GPU systems (e.g. iGPU + dGPU),
+        // never on single-GPU systems where NVIDIA is already the primary display adapter.
+        if hw_clone.discrete_gpu && hw_clone.gpu.contains(';') {
+            updated.use_nvidia_gpu = true;
+        }
+        store_save.save_instance(&updated)?;
+        Ok(())
+    })
+    .await??;
+
     Ok(BoostReport { plan, mods, notes })
 }
 
 pub fn undo(paths: &Paths, store: &Store, inst: &Instance) -> Result<()> {
-    let b = load_backup(paths, &inst.id).ok_or_else(|| anyhow!("Nothing to undo: the FPS Booster was not applied to this instance."))?;
+    if !crate::paths::is_valid_segment(&inst.id) {
+        return Err(anyhow!("Invalid instance ID"));
+    }
+    let b = load_backup(paths, &inst.id)?
+        .ok_or_else(|| anyhow!("Nothing to undo: the FPS Booster was not applied to this instance."))?;
     let game = paths.game_dir(&inst.id);
     for (rel, content) in &b.files {
-        let p = game.join(rel);
+        let Some(safe) = crate::paths::safe_rel(rel) else {
+            return Err(anyhow!("Refusing to restore unsafe path from backup: {rel}"));
+        };
+        let p = game.join(safe);
         match content {
-            Some(c) => std::fs::write(&p, c)?,
+            Some(c) => crate::paths::atomic_write(&p, c.as_bytes())
+                .with_context(|| format!("restoring {}", p.display()))?,
             None => {
-                let _ = std::fs::remove_file(&p);
+                if p.exists() {
+                    std::fs::remove_file(&p)
+                        .with_context(|| format!("removing {}", p.display()))?;
+                }
             }
         }
     }
     for f in &b.installed_mods {
-        let _ = modrinth::remove_mod(paths, &inst.id, f);
+        modrinth::remove_mod(paths, &inst.id, f)
+            .with_context(|| format!("removing boosted mod {f}"))?;
     }
     let mut updated = inst.clone();
     updated.min_ram_mb = b.min_ram_mb;
@@ -841,6 +948,7 @@ pub fn undo(paths: &Paths, store: &Store, inst: &Instance) -> Result<()> {
     updated.jvm_args = b.jvm_args.clone();
     updated.use_nvidia_gpu = b.use_nvidia_gpu;
     store.save_instance(&updated)?;
+    // Delete backup only after every restoration step succeeded.
     std::fs::remove_file(backup_path(paths, &inst.id))?;
     Ok(())
 }
@@ -936,6 +1044,29 @@ mod tests {
         assert_eq!(list[0].pid, 100);
         assert_eq!(list[0].name, "chromium");
         assert_eq!(list[0].mem_mb, 1024);
+    }
+
+    #[test]
+    fn essential_process_uses_exact_shell_names() {
+        assert!(is_essential_process("sh"));
+        assert!(is_essential_process("bash"));
+        assert!(is_essential_process("powershell.exe"));
+        assert!(is_essential_process("pwsh"));
+        assert!(!is_essential_process("chromium"));
+        assert!(!is_essential_process("shared-helper"));
+        assert!(!is_essential_process("crashpad_handler"));
+    }
+
+    #[test]
+    fn corrupt_backup_is_not_silently_discarded() {
+        let base = std::env::temp_dir().join(format!("smcraft-bak-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = Paths::new(base.clone());
+        let p = backup_path(&paths, "demo");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"{not json").unwrap();
+        assert!(load_backup(&paths, "demo").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

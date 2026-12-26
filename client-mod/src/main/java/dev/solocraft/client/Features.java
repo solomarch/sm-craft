@@ -167,7 +167,7 @@ public final class Features {
     public static void freeEnd(MinecraftClient mc) {
         freeActive = false;
         try {
-            if (savedPerspective != null && mc != null) mc.options.setPerspective(savedPerspective);
+            if (savedPerspective != null && mc != null && mc.options != null) mc.options.setPerspective(savedPerspective);
         } catch (Throwable ignored) {
         }
         savedPerspective = null;

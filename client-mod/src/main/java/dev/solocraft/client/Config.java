@@ -4,8 +4,10 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.loader.api.FabricLoader;
 
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -61,6 +63,7 @@ public final class Config {
     public float shieldScale = 0.88f;  // 0.65..1.00
     public boolean shieldKeepLowBlocking = false;
     public int[] waypoint;
+    public String waypointDim = "";
 
     public static final int[] ACCENTS = {
         0xFF4ADE80, 0xFF38BDF8, 0xFFFB7185, 0xFFFBBF24, 0xFFA78BFA, 0xFF22D3EE, 0xFFFF7A45
@@ -108,6 +111,7 @@ public final class Config {
                     if (c.positions == null) c.positions = new HashMap<>();
                     if (c.favourites == null) c.favourites = new HashSet<>();
                     if (c.waypoint != null && c.waypoint.length != 3) c.waypoint = null;
+                    if (c.waypointDim == null) c.waypointDim = "";
                     if (c.scale < 0.5f || c.scale > 2.0f) c.scale = 1.25f;
                     if (c.menuScale < 0.8f || c.menuScale > 2.5f) c.menuScale = 1.5f;
                     c.zoomLevel = Math.max(2, Math.min(10, c.zoomLevel == 0 ? 4 : c.zoomLevel));
@@ -201,11 +205,28 @@ public final class Config {
     }
 
     public static void save() {
+        Path target = file();
+        Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
         try {
-            Files.writeString(file(), GSON.toJson(instance));
+            Path parent = target.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Files.writeString(tmp, GSON.toJson(instance));
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Exception e) {
+            try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
             SoloClient.LOG.warn("Could not save config: {}", e.toString());
         }
+    }
+
+    public boolean waypointMatchesWorld(net.minecraft.client.MinecraftClient mc) {
+        if (waypoint == null) return false;
+        if (waypointDim == null || waypointDim.isEmpty()) return true;
+        return mc != null && mc.world != null
+                && waypointDim.equals(mc.world.getRegistryKey().getValue().toString());
     }
 
     public int accentColor() {

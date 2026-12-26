@@ -15,7 +15,7 @@ pub fn offline_uuid(name: &str) -> String {
 }
 
 pub fn dashed_uuid(u: &str) -> String {
-    if u.len() != 32 {
+    if u.len() != 32 || !u.is_ascii() {
         return u.to_string();
     }
     format!("{}-{}-{}-{}-{}", &u[0..8], &u[8..12], &u[12..16], &u[16..20], &u[20..32])
@@ -30,7 +30,11 @@ fn slug(name: &str) -> String {
     while s.contains("--") {
         s = s.replace("--", "-");
     }
-    let s = s.trim_matches('-').to_string();
+    let mut s = s.trim_matches('-').to_string();
+    if s.len() > 56 {
+        s.truncate(56);
+        s = s.trim_end_matches('-').to_string();
+    }
     if s.is_empty() {
         "instance".to_string()
     } else {
@@ -38,18 +42,18 @@ fn slug(name: &str) -> String {
     }
 }
 
-fn copy_dir_skip(src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_skip(src: &Path, dst: &Path, depth: usize) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if matches!(name_str.as_ref(), "logs" | "crash-reports" | "mods-backup") {
+        if depth == 0 && matches!(name_str.as_ref(), "logs" | "crash-reports" | "mods-backup") {
             continue;
         }
         let target = dst.join(&name);
         if entry.file_type()?.is_dir() {
-            copy_dir_skip(&entry.path(), &target)?;
+            copy_dir_skip(&entry.path(), &target, depth + 1)?;
         } else {
             std::fs::copy(entry.path(), target)?;
         }
@@ -68,14 +72,11 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> Settings {
-        std::fs::read(self.paths.settings_file())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        load_json_or_backup(&self.paths.settings_file())
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        write_json(&self.paths.settings_file(), s)
+        write_json_private(&self.paths.settings_file(), s)
     }
 
     pub fn list_instances(&self) -> Vec<Instance> {
@@ -153,16 +154,21 @@ impl Store {
             id = format!("{base}-{n}");
             n += 1;
         }
-        let src_dir = self.paths.instance_dir(source_id);
-        let dst_dir = self.paths.instance_dir(&id);
-        copy_dir_skip(&src_dir, &dst_dir)?;
-
         let mut next = src;
-        next.id = id;
+        next.id = id.clone();
         next.name = name.to_string();
         next.created_at = chrono::Utc::now().timestamp();
         next.last_played = None;
         next.play_time_secs = 0;
+        validate_instance_id(&next.id)?;
+
+        let src_dir = self.paths.instance_dir(source_id);
+        let dst_dir = self.paths.instance_dir(&id);
+        if let Err(e) = copy_dir_skip(&src_dir, &dst_dir, 0) {
+            let _ = std::fs::remove_dir_all(&dst_dir);
+            return Err(e);
+        }
+
         self.save_instance(&next)?;
         Ok(next)
     }
@@ -177,10 +183,7 @@ impl Store {
     }
 
     pub fn load_accounts(&self) -> AccountStore {
-        std::fs::read(self.paths.accounts_file())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        load_json_or_backup(&self.paths.accounts_file())
     }
 
     pub fn save_accounts(&self, a: &AccountStore) -> Result<()> {
@@ -227,7 +230,7 @@ impl Store {
     pub fn remove_account(&self, id: &str) -> Result<()> {
         let mut store = self.load_accounts();
         store.accounts.retain(|a| a.id != id);
-        crate::msauth::forget(self, id);
+        crate::msauth::forget(self, id)?;
         if store.active.as_deref() == Some(id) {
             store.active = store.accounts.first().map(|a| a.id.clone());
         }
@@ -252,23 +255,50 @@ impl Store {
 }
 
 fn validate_instance_id(id: &str) -> Result<()> {
-    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || id.starts_with('-') || id.ends_with('-') {
+    if !crate::paths::is_valid_segment(id)
+        || id.len() > 64
+        || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || id.starts_with('-')
+        || id.ends_with('-')
+    {
         return Err(anyhow!("Invalid instance ID"));
     }
     Ok(())
 }
 
+fn load_json_or_backup<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        Err(e) => {
+            eprintln!("[SM Craft] Failed to read {}: {e}", path.display());
+            return T::default();
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            let backup = path.with_extension("json.corrupt");
+            let _ = crate::paths::atomic_write_private(&backup, &bytes);
+            eprintln!(
+                "[SM Craft] Failed to parse {} ({e}); backed up to {}",
+                path.display(),
+                backup.display()
+            );
+            T::default()
+        }
+    }
+}
+
 fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(&tmp, path)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    crate::paths::atomic_write(path, &bytes)?;
+    Ok(())
+}
+
+fn write_json_private<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    crate::paths::atomic_write_private(path, &bytes)?;
     Ok(())
 }
 

@@ -34,10 +34,14 @@ struct LoaderInner {
 
 /// Loader versions that support a given Minecraft version, newest first.
 pub async fn list_loader_versions(loader: &str, mc: &str) -> Result<Vec<LoaderVersion>> {
-    if matches!(loader, "forge" | "neoforge") {
-        return crate::forge::list(loader, mc).await;
+    let loader = loader.trim().to_ascii_lowercase();
+    if !crate::paths::is_valid_segment(mc) {
+        return Err(anyhow!("Invalid Minecraft version: {mc}"));
     }
-    let url = format!("{}/{}", meta_base(loader)?, mc);
+    if matches!(loader.as_str(), "forge" | "neoforge") {
+        return crate::forge::list(&loader, mc).await;
+    }
+    let url = format!("{}/{}", meta_base(&loader)?, mc);
     let rows: Vec<LoaderRow> = client()
         .get(&url)
         .send()
@@ -63,7 +67,7 @@ pub async fn list_loader_versions(loader: &str, mc: &str) -> Result<Vec<LoaderVe
 }
 
 pub async fn latest_loader_version(loader: &str, mc: &str) -> Result<String> {
-    let loader = loader.trim().to_lowercase();
+    let loader = loader.trim().to_ascii_lowercase();
     let list = list_loader_versions(&loader, mc).await?;
     list.iter()
         .find(|v| v.stable)
@@ -72,11 +76,19 @@ pub async fn latest_loader_version(loader: &str, mc: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("No {loader} loader build found for Minecraft {mc}"))
 }
 
-pub fn profile_id(loader: &str, loader_version: &str, mc: &str) -> String {
-    match loader.trim().to_lowercase().as_str() {
-        "forge" | "neoforge" => crate::forge::installed_id(&loader.trim().to_lowercase(), mc, loader_version),
-        "quilt" => format!("quilt-loader-{loader_version}-{mc}"),
-        _ => format!("fabric-loader-{loader_version}-{mc}"),
+pub fn profile_id(loader: &str, loader_version: &str, mc: &str) -> Result<String> {
+    if !crate::paths::is_valid_segment(mc) {
+        return Err(anyhow!("Invalid Minecraft version: {mc}"));
+    }
+    if !crate::paths::is_valid_segment(loader_version) {
+        return Err(anyhow!("Invalid loader version: {loader_version}"));
+    }
+    let loader = loader.trim().to_ascii_lowercase();
+    match loader.as_str() {
+        "forge" | "neoforge" => Ok(crate::forge::installed_id(&loader, mc, loader_version)),
+        "quilt" => Ok(format!("quilt-loader-{loader_version}-{mc}")),
+        "fabric" => Ok(format!("fabric-loader-{loader_version}-{mc}")),
+        other => Err(anyhow!("Unknown mod loader: {other}")),
     }
 }
 
@@ -87,7 +99,7 @@ pub async fn load_effective_version(
     inst: &Instance,
 ) -> Result<(McVersion, String)> {
     let vanilla = versions::load_version(paths, &inst.mc_version).await?;
-    let loader = inst.loader.trim().to_lowercase();
+    let loader = inst.loader.trim().to_ascii_lowercase();
     if loader == "vanilla" || loader.is_empty() {
         return Ok((vanilla, String::new()));
     }
@@ -96,7 +108,7 @@ pub async fn load_effective_version(
     } else {
         inst.loader_version.clone()
     };
-    let id = profile_id(&loader, &lv, &inst.mc_version);
+    let id = profile_id(&loader, &lv, &inst.mc_version)?;
     let file = paths.version_json(&id);
     if matches!(loader.as_str(), "forge" | "neoforge") && !file.exists() {
         return Err(anyhow!("{loader} {lv} is not installed yet"));

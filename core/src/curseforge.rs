@@ -24,8 +24,48 @@ const GAME_MINECRAFT: u32 = 432;
 const CLASS_MODS: u32 = 6;
 const CLASS_MODPACKS: u32 = 4471;
 
-fn api_base() -> String {
-    std::env::var("CURSEFORGE_API").unwrap_or_else(|_| "https://api.curseforge.com/v1".into())
+fn api_base() -> Result<String> {
+    match std::env::var("CURSEFORGE_API") {
+        Ok(v) if !v.trim().is_empty() => {
+            if !crate::paths::url_matches_host(&v, &["api.curseforge.com"], true) {
+                return Err(anyhow!(
+                    "CURSEFORGE_API must use https://api.curseforge.com or loopback HTTP"
+                ));
+            }
+            Ok(v)
+        }
+        _ => Ok("https://api.curseforge.com/v1".into()),
+    }
+}
+
+fn cf_api_is_loopback_http() -> bool {
+    std::env::var("CURSEFORGE_API").is_ok_and(|v| {
+        v.to_ascii_lowercase().starts_with("http://")
+            && crate::paths::url_matches_host(&v, &[], true)
+    })
+}
+
+fn validate_cf_id<'a>(raw: &'a str, label: &str) -> Result<&'a str> {
+    let id = raw.strip_prefix("cf:").unwrap_or(raw);
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(anyhow!("Invalid CurseForge {label}: {raw}"));
+    }
+    Ok(id)
+}
+
+fn download_url_allowed(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if cf_api_is_loopback_http()
+        && lower.starts_with("http://")
+        && crate::paths::url_matches_host(url, &[], true)
+    {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@')
 }
 
 pub fn resolve_api_key(store: Option<&Store>) -> Result<String> {
@@ -96,7 +136,7 @@ fn extract_loaders(game_versions: &[String]) -> (Vec<String>, Vec<String>) {
 }
 
 async fn cf_get<T: DeserializeOwned>(key: &str, path: &str, query: &[(&str, String)]) -> Result<T> {
-    let base = api_base();
+    let base = api_base()?;
     let url = format!("{base}{path}");
     let r = client()
         .get(&url)
@@ -119,7 +159,7 @@ async fn cf_get<T: DeserializeOwned>(key: &str, path: &str, query: &[(&str, Stri
 }
 
 async fn cf_post<T: DeserializeOwned, B: Serialize>(key: &str, path: &str, body: &B) -> Result<T> {
-    let base = api_base();
+    let base = api_base()?;
     let url = format!("{base}{path}");
     let r = client()
         .post(&url)
@@ -394,19 +434,22 @@ pub async fn search(store: &Store, q: &SearchQuery) -> Result<SearchResult> {
 
 pub async fn get_project(store: &Store, project_id: &str) -> Result<Project> {
     let key = resolve_api_key(Some(store))?;
-    let id = project_id.strip_prefix("cf:").unwrap_or(project_id);
+    let id = validate_cf_id(project_id, "project ID")?;
     let env: CfEnvelope<CfMod> = cf_get(&key, &format!("/mods/{id}"), &[]).await?;
     Ok(map_mod_to_project(env.data))
 }
 
 async fn get_cf_mods(key: &str, ids: &[u64]) -> HashMap<u64, CfMod> {
-    if ids.is_empty() {
-        return HashMap::new();
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(50) {
+        let body = serde_json::json!({ "modIds": chunk });
+        if let Ok(env) = cf_post::<CfEnvelope<Vec<CfMod>>, _>(key, "/mods", &body).await {
+            for m in env.data {
+                out.insert(m.id, m);
+            }
+        }
     }
-    let body = serde_json::json!({ "modIds": ids });
-    let r: Result<CfEnvelope<Vec<CfMod>>> = cf_post(key, "/mods", &body).await;
-    r.map(|e| e.data.into_iter().map(|m| (m.id, m)).collect())
-        .unwrap_or_default()
+    out
 }
 
 async fn list_cf_files(
@@ -415,7 +458,7 @@ async fn list_cf_files(
     loaders: &[&str],
     mc: Option<&str>,
 ) -> Result<Vec<CfFile>> {
-    let id = project_id.strip_prefix("cf:").unwrap_or(project_id);
+    let id = validate_cf_id(project_id, "project ID")?;
     let mut params: Vec<(&str, String)> = vec![("pageSize", "30".into())];
     if let Some(m) = mc.map(str::trim).filter(|s| !s.is_empty()) {
         params.push(("gameVersion", m.to_string()));
@@ -440,17 +483,10 @@ async fn list_cf_files(
     }
     if !loaders.is_empty() {
         let wanted: Vec<String> = loaders.iter().map(|l| l.to_lowercase()).collect();
-        let filtered: Vec<CfFile> = files
-            .iter()
-            .filter(|f| {
-                let (fl, _) = extract_loaders(&f.game_versions);
-                fl.is_empty() || fl.iter().any(|l| wanted.contains(l))
-            })
-            .cloned()
-            .collect();
-        if !filtered.is_empty() {
-            files = filtered;
-        }
+        files.retain(|f| {
+            let (fl, _) = extract_loaders(&f.game_versions);
+            fl.is_empty() || fl.iter().any(|l| wanted.contains(l))
+        });
     }
     Ok(files)
 }
@@ -532,6 +568,9 @@ async fn resolve_cf_mods(
                 file.file_name
             )
         })?;
+        if !download_url_allowed(&url) {
+            return Err(anyhow!("Disallowed download URL for CurseForge file '{}'", file.file_name));
+        }
         safe_filename(&file.file_name)?;
         let sha1 = file
             .hashes
@@ -635,7 +674,7 @@ pub async fn install_mod(
             },
         );
     }
-    save_manifest(paths, &inst.id, &manifest);
+    save_manifest(paths, &inst.id, &manifest)?;
     Ok(planned.into_iter().map(|(p, _)| p).collect())
 }
 
@@ -718,21 +757,21 @@ fn extract_cf_overrides(zip_path: &Path, overrides_dir: &str, game_dir: &Path) -
     let prefix = format!("{folder}/");
     let f = std::fs::File::open(zip_path)?;
     let mut zip = zip::ZipArchive::new(f)?;
-    if zip.len() > MAX_ARCHIVE_ENTRIES_SAFE(zip.len(), MAX_ENTRIES)? {
+    if zip.len() > MAX_ENTRIES {
         return Err(anyhow!("archive contains too many entries"));
     }
     let mut count = 0;
     let mut expanded = 0u64;
     for i in 0..zip.len() {
-        let mut e = zip.by_index(i)?;
+        let e = zip.by_index(i)?;
         let name = e.name().to_string();
         let Some(rest) = name.strip_prefix(&prefix) else { continue };
         if e.is_dir() || rest.is_empty() {
             continue;
         }
         let Some(rel) = safe_rel(rest) else { continue };
-        expanded = expanded.saturating_add(e.size());
-        if expanded > MAX_OUTPUT {
+        let remaining = MAX_OUTPUT.saturating_sub(expanded);
+        if remaining == 0 {
             return Err(anyhow!("archive expands beyond the 8 GiB safety limit"));
         }
         let out = game_dir.join(rel);
@@ -740,19 +779,17 @@ fn extract_cf_overrides(zip_path: &Path, overrides_dir: &str, game_dir: &Path) -
             std::fs::create_dir_all(p)?;
         }
         let mut w = std::fs::File::create(&out)?;
-        std::io::copy(&mut e, &mut w)?;
+        let copied = std::io::copy(&mut e.take(remaining.saturating_add(1)), &mut w)?;
+        expanded = expanded
+            .checked_add(copied)
+            .ok_or_else(|| anyhow!("archive expands beyond the 8 GiB safety limit"))?;
+        if expanded > MAX_OUTPUT {
+            let _ = std::fs::remove_file(&out);
+            return Err(anyhow!("archive expands beyond the 8 GiB safety limit"));
+        }
         count += 1;
     }
     Ok(count)
-}
-
-#[allow(non_snake_case)]
-fn MAX_ARCHIVE_ENTRIES_SAFE(len: usize, max: usize) -> Result<usize> {
-    if len > max {
-        Err(anyhow!("archive contains too many entries"))
-    } else {
-        Ok(len)
-    }
 }
 
 async fn get_cf_files_batch(key: &str, file_ids: &[u64]) -> Result<Vec<CfFile>> {
@@ -777,11 +814,15 @@ pub async fn install_zip_file(
     let manifest: CfManifest = tokio::task::spawn_blocking(move || -> Result<CfManifest> {
         let f = std::fs::File::open(&pack_path).context("opening CurseForge modpack zip")?;
         let mut zip = zip::ZipArchive::new(f).context("the file is not a valid zip archive")?;
-        let mut entry = zip
+        let entry = zip
             .by_name("manifest.json")
             .map_err(|_| anyhow!("This is not a CurseForge modpack: manifest.json is missing"))?;
+        const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
         let mut s = String::new();
-        entry.read_to_string(&mut s)?;
+        entry.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut s)?;
+        if s.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(anyhow!("manifest.json exceeds 8 MiB safety limit"));
+        }
         Ok(serde_json::from_str(&s).context("manifest.json is damaged")?)
     })
     .await??;
@@ -848,6 +889,12 @@ async fn fill_cf_pack(
             if let Some(cf_file) = by_id.remove(&mf.file_id) {
                 safe_filename(&cf_file.file_name)?;
                 if let Some(url) = cf_file.download_url.clone().filter(|u| !u.is_empty()) {
+                    if !download_url_allowed(&url) {
+                        return Err(anyhow!(
+                            "Disallowed download URL for CurseForge file '{}'",
+                            cf_file.file_name
+                        ));
+                    }
                     let sha1 = cf_file
                         .hashes
                         .iter()
@@ -890,7 +937,7 @@ async fn fill_cf_pack(
                     );
                 }
             }
-            save_manifest(&store.paths, &inst.id, &mod_manifest);
+            save_manifest(&store.paths, &inst.id, &mod_manifest)?;
         }
     }
 
@@ -902,7 +949,7 @@ async fn fill_cf_pack(
 
     if !blocked_mods.is_empty() {
         let note_file = store.paths.instance_dir(&inst.id).join("manual-downloads.txt");
-        let _ = std::fs::write(&note_file, blocked_mods.join("\n"));
+        let _ = crate::paths::atomic_write(&note_file, blocked_mods.join("\n").as_bytes());
         inst.notes = format!(
             "{} mod(s) block third-party downloads — see manual-downloads.txt in the instance folder.",
             blocked_mods.len()
@@ -922,9 +969,10 @@ pub async fn install_modpack(
     sink: &dyn EventSink,
 ) -> Result<Instance> {
     let key = resolve_api_key(Some(store))?;
-    let id = project_id.strip_prefix("cf:").unwrap_or(project_id);
+    let id = validate_cf_id(project_id, "project ID")?;
     let file = match version_id.filter(|v| !v.is_empty()) {
         Some(vid) => {
+            let vid = validate_cf_id(vid, "file ID")?;
             let env: CfEnvelope<CfFile> =
                 cf_get(&key, &format!("/mods/{id}/files/{vid}"), &[]).await?;
             env.data
@@ -939,10 +987,16 @@ pub async fn install_modpack(
     let url = file.download_url.clone().filter(|u| !u.is_empty()).ok_or_else(|| {
         anyhow!("CurseForge disabled direct download for this modpack file; download the .zip manually and use Import file.")
     })?;
+    if !download_url_allowed(&url) {
+        return Err(anyhow!(
+            "Disallowed download URL for CurseForge modpack '{}'",
+            file.file_name
+        ));
+    }
     let proj = get_project(store, id).await.ok();
     let tmp_dir = store.paths.root.join("downloads");
     tokio::fs::create_dir_all(&tmp_dir).await?;
-    let dest = tmp_dir.join(safe_filename(&file.file_name)?);
+    let dest = crate::paths::unique_tmp_path(&tmp_dir.join(safe_filename(&file.file_name)?), "zip");
     let sha1 = file
         .hashes
         .iter()

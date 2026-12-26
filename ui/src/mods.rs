@@ -9,11 +9,13 @@ use solocraft_core::clientmod;
 use solocraft_core::models::Instance;
 use solocraft_core::modrinth::{self, ModEntry, ModUpdate, PlannedMod, SearchHit, SearchQuery, SearchResult};
 use solocraft_core::Engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 const SORTS: [&str; 5] = ["relevance", "downloads", "follows", "newest", "updated"];
 const PAGE: u32 = 30;
+const MAX_ICONS: usize = 200;
+const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -56,6 +58,7 @@ struct Search {
     sort: String,
     curse: bool,
     hits: Vec<SearchHit>,
+    total_hits: u32,
     loading: bool,
     searched: bool,
     gen: u32,
@@ -72,6 +75,7 @@ pub struct State {
     updates: Option<Vec<ModUpdate>>,
     search: Search,
     icons: HashMap<String, Handle>,
+    icon_order: VecDeque<String>,
     client_installed: bool,
     client_ok: bool,
     client_reason: String,
@@ -105,6 +109,10 @@ impl State {
         self.note.take()
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     pub fn new(engine: &Arc<Engine>, id: &str) -> Option<(Self, Task<Msg>)> {
         let inst = engine.store.get_instance(id).ok()?;
         let mut s = State {
@@ -118,6 +126,7 @@ impl State {
             updates: None,
             search: Search { sort: "relevance".into(), ..Default::default() },
             icons: HashMap::new(),
+            icon_order: VecDeque::new(),
             client_installed: false,
             client_ok: false,
             client_reason: String::new(),
@@ -154,15 +163,38 @@ impl State {
         false
     }
 
+    fn cache_icon(&mut self, key: String, bytes: Vec<u8>) {
+        if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+            return;
+        }
+        if self.icons.contains_key(&key) {
+            return;
+        }
+        while self.icons.len() >= MAX_ICONS {
+            if let Some(oldest) = self.icon_order.pop_front() {
+                self.icons.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.icon_order.push_back(key.clone());
+        self.icons.insert(key, Handle::from_bytes(bytes));
+    }
+
     fn fetch_icons(&self, list: Vec<(String, String)>) -> Task<Msg> {
+        let mut seen = HashSet::new();
         let tasks: Vec<Task<Msg>> = list
             .into_iter()
-            .filter(|(k, _)| !self.icons.contains_key(k))
+            .filter(|(k, _)| !self.icons.contains_key(k) && seen.insert(k.clone()))
             .map(|(k, url)| {
                 Task::perform(
                     async move {
                         let r = solocraft_core::download::client().get(&url).send().await.ok()?;
-                        r.bytes().await.ok().map(|b| b.to_vec())
+                        if r.content_length().is_some_and(|n| n > MAX_ICON_BYTES as u64) {
+                            return None;
+                        }
+                        let b = r.bytes().await.ok()?;
+                        (b.len() <= MAX_ICON_BYTES).then(|| b.to_vec())
                     },
                     move |b| Msg::Icon(k.clone(), b),
                 )
@@ -215,7 +247,7 @@ impl State {
             },
             Msg::Filter(f) => self.filter = f,
             Msg::Toggle(file, on) => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 if let Err(e) = modrinth::set_mod_enabled(engine.paths(), &self.id, &file, on) {
@@ -224,7 +256,7 @@ impl State {
                 return self.load_mods(engine);
             }
             Msg::Remove(file) => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 match modrinth::remove_mod(engine.paths(), &self.id, &file) {
@@ -234,6 +266,9 @@ impl State {
                 return self.load_mods(engine);
             }
             Msg::CheckUpdates => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
                 self.busy = Some("Checking for updates…".into());
                 let paths = engine.paths().clone();
@@ -250,7 +285,7 @@ impl State {
                 }
             }
             Msg::UpdateOne(u) => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -293,10 +328,16 @@ impl State {
             Msg::Provider(c) => {
                 self.search.curse = c;
                 self.search.hits.clear();
+                self.search.total_hits = 0;
                 return self.do_search(engine, false);
             }
             Msg::Search => return self.do_search(engine, false),
-            Msg::More => return self.do_search(engine, true),
+            Msg::More => {
+                if self.search.loading {
+                    return Task::none();
+                }
+                return self.do_search(engine, true);
+            }
             Msg::Hits(g, append, r) => {
                 if g != self.search.gen {
                     return Task::none();
@@ -305,6 +346,7 @@ impl State {
                 match r {
                     Ok(res) => {
                         let ic: Vec<(String, String)> = res.hits.iter().filter_map(|h| h.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (h.project_id.clone(), u))).collect();
+                        self.search.total_hits = res.total_hits;
                         if append { self.search.hits.extend(res.hits) } else { self.search.hits = res.hits }
                         return self.fetch_icons(ic);
                     }
@@ -312,7 +354,7 @@ impl State {
                 }
             }
             Msg::InstallMod(pid) => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -335,11 +377,11 @@ impl State {
                 return self.load_mods(engine);
             }
             Msg::Icon(k, Some(b)) => {
-                self.icons.insert(k, Handle::from_bytes(b));
+                self.cache_icon(k, b);
             }
             Msg::Icon(_, None) => {}
             Msg::ClientInstall => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -349,7 +391,7 @@ impl State {
                 return Task::perform(async move { clientmod::install(&paths, &inst, &*sink).await.map_err(ops::err) }, Msg::ClientDone);
             }
             Msg::ClientRemove => {
-                if self.guard_running(engine) {
+                if self.busy.is_some() || self.guard_running(engine) {
                     return Task::none();
                 }
                 self.note = Some(match clientmod::remove(engine.paths(), &self.id) {
@@ -388,26 +430,35 @@ impl State {
 
     pub fn view<'a>(&'a self) -> Element<'a, Msg> {
         let nmods = self.mods.as_ref().map(|m| m.len()).unwrap_or(0);
+        let idle = self.busy.is_none();
 
         // header
-        let head = container(row![text(format!("Mods · {}", self.name)).size(14).font(theme::bold()), Space::new().width(Fill), button({ let i: Element<'static, Msg> = icons::icon("x", 13.0, theme::MUTED).into(); i }).padding([6, 9]).style(theme::ghost_btn).on_press(Msg::Close)].align_y(iced::Center))
-            .padding([12, 16])
-            .width(Fill)
-            .style(theme::console_head);
+        let head = container(
+            row![
+                text(format!("Mods · {}", self.name)).size(14).font(theme::bold()).width(Fill),
+                button({ let i: Element<'static, Msg> = icons::icon("x", 13.0, theme::MUTED).into(); i }).padding([6, 9]).style(theme::ghost_btn).on_press_maybe(idle.then_some(Msg::Close)),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+        )
+        .padding([12, 16])
+        .width(Fill)
+        .style(theme::console_head);
 
         // SM Craft Client banner
         let banner_btn: Element<Msg> = if self.client_installed {
-            button(text("Remove").size(12.5).font(theme::bold())).padding([8, 18]).style(theme::plain_btn).on_press(Msg::ClientRemove).into()
+            button(text("Remove").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([8, 18]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::ClientRemove)).into()
         } else if self.client_ok {
-            button(text("Install").size(12.5).font(theme::bold())).padding([8, 18]).style(theme::btn_primary).on_press(Msg::ClientInstall).into()
+            button(text("Install").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([8, 18]).style(theme::btn_primary).on_press_maybe(idle.then_some(Msg::ClientInstall)).into()
         } else {
             Space::new().into()
         };
-        let msg = if !self.client_installed && !self.client_ok && !self.client_reason.is_empty() { self.client_reason.clone() } else { "– in-game menu (Right Shift): FPS, CPS, keystrokes, coordinates, armor, potion effects and more, movable on screen.".to_string() };
+        let has_client_err = !self.client_installed && !self.client_ok && !self.client_reason.is_empty();
+        let msg = if has_client_err { self.client_reason.clone() } else { "In-game menu (Right Shift): FPS, CPS, keystrokes, coordinates, armor, potion effects and more, movable on screen.".to_string() };
         let banner = container(
             row![
-                text_span_client(&msg, !(!self.client_installed && !self.client_ok && !self.client_reason.is_empty())),
-                banner_btn
+                text_span_client(&msg, !has_client_err),
+                banner_btn,
             ]
             .spacing(14)
             .align_y(iced::Center),
@@ -419,10 +470,10 @@ impl State {
         // tabs
         let tab = |label: String, t: Tab| {
             let on = self.tab == t;
-            let b = button(text(label).size(13).font(theme::bold()).color(if on { theme::CYAN } else { theme::MUTED })).padding([9, 14]).style(theme::ghost_btn).on_press(Msg::Tab(t));
+            let b = button(text(label).size(13).font(theme::bold()).color(if on { theme::CYAN } else { theme::MUTED }).wrapping(iced::widget::text::Wrapping::None)).padding([9, 14]).style(theme::ghost_btn).on_press(Msg::Tab(t));
             column![b, container(Space::new()).width(Fill).height(2).style(move |_| container::Style { background: Some(iced::Background::Color(if on { theme::CYAN } else { Color::TRANSPARENT })), ..Default::default() })].width(iced::Length::Shrink)
         };
-        let tabs = row![tab(format!("Installed ({nmods})"), Tab::Installed), tab("Browse Mods".into(), Tab::Browse), Space::new().width(Fill), container(text(format!("{} · {}", self.mc, self.loader)).size(12.5).color(theme::MUTED)).padding([0, 4])].spacing(6).align_y(iced::Center);
+        let tabs = row![tab(format!("Installed ({nmods})"), Tab::Installed), tab("Browse Mods".into(), Tab::Browse), Space::new().width(Fill), container(text(format!("{} · {}", self.mc, self.loader)).size(12.5).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).padding([0, 4])].spacing(6).align_y(iced::Center);
 
         let body: Element<Msg> = match self.tab {
             Tab::Installed => self.installed_view(),
@@ -434,20 +485,27 @@ impl State {
             status = status.push(text(b).size(12).color(theme::WARN));
         }
         let foot = row![
-            button(row![{ let i: Element<'static, Msg> = icons::icon("folder", 13.0, theme::BONE).into(); i }, text("Open mods folder").size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenFolder),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("folder", 13.0, theme::BONE).into(); i }, text("Open mods folder").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenFolder),
             container(status).width(Fill).padding([0, 12]),
-            button(text("Close").size(12.5).font(theme::bold())).padding([8, 18]).style(theme::plain_btn).on_press(Msg::Close),
+            button(text("Close").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([8, 18]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::Close)),
         ]
         .align_y(iced::Center);
 
-        container(column![head, container(column![banner, tabs, body].spacing(10)).padding([12, 16]).height(Fill), container(foot).padding([10, 16])]).width(860).height(640).style(theme::panel).into()
+        container(column![head, container(column![banner, tabs, body].spacing(10)).padding([12, 16]).height(Fill), container(foot).padding([10, 16])])
+            .width(Fill)
+            .height(Fill)
+            .max_width(860)
+            .max_height(640)
+            .style(theme::panel)
+            .into()
     }
 
     fn installed_view<'a>(&'a self) -> Element<'a, Msg> {
+        let idle = self.busy.is_none();
         let tools = row![
             container(row![{ let i: Element<'static, Msg> = icons::icon("search", 13.0, theme::MUTED).into(); i }, text_input("Filter installed mods", &self.filter).on_input(Msg::Filter).padding([8, 4]).size(13).style(|t, s| { let mut st = theme::search_input(t, s); st.border.width = 0.0; st.background = iced::Background::Color(Color::TRANSPARENT); st })].spacing(8).align_y(iced::Center)).padding([0, 12]).width(Fill).style(theme::gb_box),
-            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Check for updates").size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::plain_btn).on_press(Msg::CheckUpdates),
-            button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, Color::WHITE).into(); i }, text(if self.busy.is_some() { "Working…" } else { "FPS Booster" }).size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press_maybe((self.busy.is_none()).then_some(Msg::InstallFps)),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Check for updates").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::CheckUpdates)),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, theme::on_accent()).into(); i }, text(if idle { "FPS Booster" } else { "Working…" }).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press_maybe(idle.then_some(Msg::InstallFps)),
         ]
         .spacing(8)
         .align_y(iced::Center);
@@ -457,34 +515,42 @@ impl State {
             Some(m) if m.is_empty() => container(text("No mods yet. Open Browse Mods to add some, or press FPS Booster.").size(13).color(theme::MUTED)).padding(20).into(),
             Some(m) => {
                 let f = self.filter.trim().to_lowercase();
-                let mut col = column![].spacing(0);
-                for e in m.iter().filter(|e| f.is_empty() || e.title.to_lowercase().contains(&f) || e.filename.to_lowercase().contains(&f)) {
-                    let mut name = row![text(&e.title).size(13.5).font(theme::bold())].spacing(6).align_y(iced::Center);
-                    if !e.explicit {
-                        name = name.push(container(text("dependency").size(10.5).color(theme::CYAN)).padding([1, 7]).style(theme::chip_accent));
+                let filtered: Vec<&ModEntry> = m.iter().filter(|e| f.is_empty() || e.title.to_lowercase().contains(&f) || e.filename.to_lowercase().contains(&f)).collect();
+                if filtered.is_empty() {
+                    container(text(format!("No installed mods match \"{}\".", self.filter.trim())).size(13).color(theme::MUTED)).padding(20).into()
+                } else {
+                    let mut col = column![].spacing(0);
+                    for e in filtered {
+                        let mut name_items: Vec<Element<'a, Msg>> = vec![text(&e.title).size(13.5).font(theme::bold()).into()];
+                        if !e.explicit {
+                            name_items.push(container(text("dependency").size(10.5).color(theme::CYAN).wrapping(iced::widget::text::Wrapping::None)).padding([1, 7]).style(theme::chip_accent).into());
+                        }
+                        let up = self.updates.as_ref().and_then(|u| u.iter().find(|u| u.filename == e.filename));
+                        if let Some(u) = up {
+                            name_items.push(button(text(format!("Update to {}", u.to_version)).size(10.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([1, 7]).style(theme::mini_btn).on_press_maybe(idle.then(|| Msg::UpdateOne(u.clone()))).into());
+                        }
+                        let name = iced::widget::Row::with_children(name_items).spacing(6).align_y(iced::Center).wrap().vertical_spacing(4.0);
+                        let sub = match &e.version_number {
+                            Some(v) => format!("{v} · {} · {}", e.filename, size_text(e.size)),
+                            None => format!("{} · {}", e.filename, size_text(e.size)),
+                        };
+                        let file = e.filename.clone();
+                        let file2 = e.filename.clone();
+                        let tog = toggler(e.enabled).size(20);
+                        let tog = if idle { tog.on_toggle(move |on| Msg::Toggle(file.clone(), on)) } else { tog };
+                        let r = row![
+                            self.icon_box(&e.filename, &e.title, 40.0),
+                            column![name, text(sub).size(12).color(theme::MUTED)].spacing(3).width(Fill),
+                            tog,
+                            button({ let i: Element<'static, Msg> = icons::icon("trash", 14.0, theme::MUTED).into(); i }).padding([7, 9]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::Remove(file2))),
+                        ]
+                        .spacing(12)
+                        .align_y(iced::Center);
+                        col = col.push(container(r).padding([9, 8]).width(Fill));
+                        col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
                     }
-                    let up = self.updates.as_ref().and_then(|u| u.iter().find(|u| u.filename == e.filename));
-                    if let Some(u) = up {
-                        name = name.push(button(text(format!("Update to {}", u.to_version)).size(10.5).font(theme::bold())).padding([1, 7]).style(theme::mini_btn).on_press(Msg::UpdateOne(u.clone())));
-                    }
-                    let sub = match &e.version_number {
-                        Some(v) => format!("{v} · {} · {}", e.filename, size_text(e.size)),
-                        None => format!("{} · {}", e.filename, size_text(e.size)),
-                    };
-                    let file = e.filename.clone();
-                    let file2 = e.filename.clone();
-                    let r = row![
-                        self.icon_box(&e.filename, &e.title, 40.0),
-                        column![name, text(sub).size(12).color(theme::MUTED)].spacing(3).width(Fill),
-                        toggler(e.enabled).size(20).on_toggle(move |on| Msg::Toggle(file.clone(), on)),
-                        button({ let i: Element<'static, Msg> = icons::icon("trash", 14.0, theme::MUTED).into(); i }).padding([7, 9]).style(theme::plain_btn).on_press(Msg::Remove(file2)),
-                    ]
-                    .spacing(12)
-                    .align_y(iced::Center);
-                    col = col.push(container(r).padding([9, 8]).width(Fill).style(|_| container::Style { border: iced::Border { color: Color::from_rgba(1.0, 1.0, 1.0, 0.05), width: 0.0, radius: 0.0.into() }, ..Default::default() }));
-                    col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+                    scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill).into()
                 }
-                scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill).into()
             }
         };
         column![tools, container(list).width(Fill).height(Fill).style(theme::console_box)].spacing(10).height(Fill).into()
@@ -492,13 +558,14 @@ impl State {
 
     fn browse_view<'a>(&'a self) -> Element<'a, Msg> {
         let s = &self.search;
-        let pill = |label: &'a str, on: bool, m: Msg| button(text(label).size(11.5).font(theme::bold())).padding([5, 12]).style(theme::gchip(on)).on_press(m);
+        let idle = self.busy.is_none();
+        let pill = |label: &'a str, on: bool, m: Msg| button(text(label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([5, 12]).style(theme::gchip(on)).on_press(m);
         let ph = format!("Search {} mods for {} ({})", if s.curse { "CurseForge" } else { "Modrinth" }, self.mc, self.loader);
         let tools = row![
             pill("Modrinth", !s.curse, Msg::Provider(false)),
             pill("CurseForge", s.curse, Msg::Provider(true)),
             container(row![{ let i: Element<'static, Msg> = icons::icon("search", 13.0, theme::MUTED).into(); i }, text_input(&ph, &s.query).on_input(Msg::Query).on_submit(Msg::Search).padding([8, 4]).size(13).style(|t, st| { let mut x = theme::search_input(t, st); x.border.width = 0.0; x.background = iced::Background::Color(Color::TRANSPARENT); x })].spacing(8).align_y(iced::Center)).padding([0, 12]).width(Fill).style(theme::gb_box),
-            pick_list(SORTS.iter().map(|x| x.to_string()).collect::<Vec<_>>(), Some(s.sort.clone()), Msg::Sort).text_size(12).padding([8, 10]).width(130),
+            pick_list(SORTS.iter().map(|x| x.to_string()).collect::<Vec<_>>(), Some(s.sort.clone()), Msg::Sort).text_size(12).padding([8, 10]).width(130).style(theme::pick),
         ]
         .spacing(8)
         .align_y(iced::Center);
@@ -512,12 +579,23 @@ impl State {
             let mut col = column![].spacing(0);
             for h in &s.hits {
                 let inst = have.contains(&h.project_id.as_str());
-                let b = button(text(if inst { "Installed" } else { "Install" }).size(12).font(theme::bold())).padding([6, 14]).style(if inst { theme::plain_btn } else { theme::btn_primary });
-                let b = if inst || self.busy.is_some() { b } else { b.on_press(Msg::InstallMod(h.project_id.clone())) };
+                let b = button(text(if inst { "Installed" } else { "Install" }).size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                    .padding([6, 14])
+                    .width(86)
+                    .style(if inst { theme::plain_btn } else { theme::btn_primary });
+                let b = b.on_press_maybe((!inst && idle).then(|| Msg::InstallMod(h.project_id.clone())));
+                let desc = truncate_desc(&h.description, 120);
+                let title_row = iced::widget::Row::with_children(vec![
+                    text(&h.title).size(13.5).font(theme::bold()).into(),
+                    text(format!("by {}", h.author)).size(12.5).color(theme::MUTED).into(),
+                ])
+                .spacing(5)
+                .wrap()
+                .vertical_spacing(2.0);
                 let r = row![
                     self.icon_box(&h.project_id, &h.title, 40.0),
-                    column![row![text(&h.title).size(13.5).font(theme::bold()), text(format!("by {}", h.author)).size(12.5).color(theme::MUTED)].spacing(5), text(h.description.chars().take(120).collect::<String>()).size(12).color(theme::MUTED)].spacing(3).width(Fill),
-                    row![{ let i: Element<'static, Msg> = icons::icon("download", 12.0, theme::MUTED).into(); i }, text(short(h.downloads)).size(12).color(theme::MUTED)].spacing(4).align_y(iced::Center),
+                    column![title_row, text(desc).size(12).color(theme::MUTED)].spacing(3).width(Fill),
+                    row![{ let i: Element<'static, Msg> = icons::icon("download", 12.0, theme::MUTED).into(); i }, text(short(h.downloads)).size(12).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)].spacing(4).width(58).align_y(iced::Center),
                     b,
                 ]
                 .spacing(12)
@@ -525,18 +603,46 @@ impl State {
                 col = col.push(container(r).padding([9, 8]).width(Fill));
                 col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
             }
-            col = col.push(container(button(text(if s.loading { "Loading…" } else { "Load more" }).size(12.5).font(theme::bold())).padding([8, 18]).style(theme::plain_btn).on_press(Msg::More)).center_x(Fill).padding(10));
+            if s.hits.len() < s.total_hits as usize || s.loading {
+                col = col.push(
+                    container(
+                        button(text(if s.loading { "Loading…" } else { "Load more" }).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                            .padding([8, 18])
+                            .style(theme::plain_btn)
+                            .on_press_maybe((!s.loading).then_some(Msg::More)),
+                    )
+                    .center_x(Fill)
+                    .padding(10),
+                );
+            }
             scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill).into()
         };
         column![tools, container(list).width(Fill).height(Fill).style(theme::console_box)].spacing(10).height(Fill).into()
     }
 }
 
-/// "SM Craft Client" in bold followed by the description (the old banner is one paragraph).
+fn truncate_desc(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// "SM Craft Client" in bold above/beside its description.
 fn text_span_client<'a>(msg: &str, with_name: bool) -> Element<'a, Msg> {
     if with_name {
-        row![text("SM Craft Client").size(13).font(theme::bold()), text(msg.to_string()).size(13).color(theme::BONE)].spacing(5).width(Fill).wrap().into()
+        column![
+            text("SM Craft Client").size(13).font(theme::bold()).color(theme::BONE),
+            text(msg.to_string()).size(12.5).color(theme::MUTED),
+        ]
+        .spacing(2)
+        .width(Fill)
+        .into()
     } else {
-        text(msg.to_string()).size(13).color(theme::WARN).width(Fill).into()
+        text(msg.to_string()).size(12.5).color(theme::WARN).width(Fill).into()
     }
 }

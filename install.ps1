@@ -5,8 +5,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Repo = $env:SOLOCRAFT_REPO
-if (-not $Repo) { $Repo = "solomarch/sm-craft" }
+$Repo = if ($env:SOLOCRAFT_REPO) { $env:SOLOCRAFT_REPO } elseif ($env:SMCRAFT_REPO) { $env:SMCRAFT_REPO } else { "solomarch/sm-craft" }
 $Headers = @{ "User-Agent" = "solocraft-installer" }
 
 if ($args -contains "--uninstall" -or $args -contains "-Uninstall" -or $env:SOLOCRAFT_UNINSTALL -eq "1") {
@@ -81,10 +80,24 @@ if ($jars.Count -gt 0) {
     Get-ChildItem -Path $clientDir -Filter "solocraft-client-*.jar" -ErrorAction SilentlyContinue | Where-Object { -not $keep.ContainsKey($_.Name) } | Remove-Item -Force -ErrorAction SilentlyContinue
     $latest121 = Get-ChildItem -Path $clientDir -Filter "solocraft-client-1.21.x-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
     $instRoot = Join-Path $env:APPDATA "SoloCraft\instances"
-    if ($latest121 -and (Test-Path $instRoot)) {
+    if (Test-Path $instRoot) {
         Get-ChildItem -Path $instRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
             $m = Join-Path $_.FullName ".minecraft\mods\solocraft-client.jar"
-            if (Test-Path $m) { Copy-Item -Path $latest121.FullName -Destination $m -Force -ErrorAction SilentlyContinue }
+            $metaPath = Join-Path $_.FullName "instance.json"
+            if (-not (Test-Path $m) -or -not (Test-Path $metaPath)) { return }
+            try {
+                $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
+                $mcVer = if ($meta.mcVersion) { [string]$meta.mcVersion } elseif ($meta.mc_version) { [string]$meta.mc_version } else { "" }
+                if (-not $mcVer) { return }
+                $srcJar = if ($mcVer -like "1.21*") {
+                    $latest121
+                } else {
+                    Get-ChildItem -Path $clientDir -Filter "solocraft-client-$mcVer-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+                }
+                if ($srcJar) {
+                    Copy-Item -Path $srcJar.FullName -Destination $m -Force -ErrorAction SilentlyContinue
+                }
+            } catch {}
         }
     }
     Write-Host "SM Craft Client mod files: $($jars.Count) Minecraft versions available ($updated new or updated)."

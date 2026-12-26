@@ -16,8 +16,14 @@ if ($apps.Count -eq 0) {
     foreach ($a in $apps) {
         Write-Host "Removing $($a.DisplayName) ..." -ForegroundColor Cyan
         $cmd = $a.UninstallString.Trim()
-        if ($cmd -match '^"([^"]+)"') { $exe = $Matches[1] } else { $exe = $cmd -replace '\s+/.*$', '' }
-        if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList "/S" -Wait }
+        if ($cmd -match '^"([^"]+)"') {
+            $exe = $Matches[1]
+        } elseif ($cmd -match '^(.+?\.exe)(?:\s|$)') {
+            $exe = $Matches[1].Trim()
+        } else {
+            $exe = $cmd -replace '\s+/.*$', ''
+        }
+        if ($exe -and (Test-Path -LiteralPath $exe)) { Start-Process -FilePath $exe -ArgumentList "/S" -Wait }
         Write-Host "Removed." -ForegroundColor Green
     }
 }

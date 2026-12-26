@@ -68,4 +68,13 @@ public final class Compat {
     public static float tickDelta(MinecraftClient mc, net.minecraft.client.render.Camera cam) {
         return mc != null ? mc.getTickDelta() : 1.0f;
     }
+
+    public static List<String> enabledPackIds(MinecraftClient mc) {
+        if (mc == null || mc.getResourcePackManager() == null) return List.of();
+        try {
+            return List.copyOf(mc.getResourcePackManager().getEnabledNames());
+        } catch (Throwable ignored) {
+            return List.of();
+        }
+    }
 }

@@ -5,6 +5,8 @@
 set -u
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 pkill -x solocraft-launcher >/dev/null 2>&1 || true
+pkill -x smcraft-ui >/dev/null 2>&1 || true
+pkill -f "SM-Craft-Launcher\.AppImage" >/dev/null 2>&1 || true
 rm -rf "$DATA_HOME/solocraft-launcher"
 rm -f "$HOME/.local/bin/solocraft" "$DATA_HOME/applications/solocraft-launcher.desktop"
 echo "SM Craft removed."

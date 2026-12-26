@@ -55,6 +55,8 @@ impl Default for Instance {
 pub struct Settings {
     pub theme: String,
     pub accent: String,
+    /// Separate color for the faded opposite-corner glassmorphism rim & sheen glow
+    pub glass_glow: String,
     pub background_image: Option<String>,
     pub background_blur: u32,
     pub grid_density: String,
@@ -63,6 +65,8 @@ pub struct Settings {
     pub default_min_ram_mb: u32,
     pub default_max_ram_mb: u32,
     pub close_on_launch: bool,
+    /// Terminate all running game instances when the launcher closes
+    pub close_games_on_exit: bool,
     /// Azure application (client) ID used for Microsoft sign-in
     pub ms_client_id: String,
     /// Optional CurseForge Core API key (from console.curseforge.com)
@@ -80,6 +84,7 @@ impl Default for Settings {
         Settings {
             theme: "sm-night".into(),
             accent: "#4ade80".into(),
+            glass_glow: "#ffffff".into(),
             background_image: None,
             background_blur: 12,
             grid_density: "comfortable".into(),
@@ -92,6 +97,7 @@ impl Default for Settings {
             default_min_ram_mb: 512,
             default_max_ram_mb: 4096,
             close_on_launch: false,
+            close_games_on_exit: false,
             ms_client_id: String::new(),
             curseforge_api_key: String::new(),
             auto_update: true,

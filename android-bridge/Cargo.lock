@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "solocraft-android-bridge"
-version = "1.7.7"
+version = "1.7.8"
 dependencies = [
  "jni",
  "once_cell",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "solocraft-core"
-version = "1.7.7"
+version = "1.7.9"
 dependencies = [
  "anyhow",
  "chrono",

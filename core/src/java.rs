@@ -294,7 +294,7 @@ pub async fn detect_installs(paths: &Paths) -> Vec<JavaInstall> {
         }
     }
     if let Ok(bytes) = serde_json::to_vec(&fresh) {
-        let _ = std::fs::write(cache_file(paths), bytes);
+        let _ = crate::paths::atomic_write(&cache_file(paths), &bytes);
     }
 
     let mut list: Vec<JavaInstall> = results.into_iter().map(|(_, _, j)| j).collect();
@@ -343,14 +343,21 @@ pub async fn resolve_java(
     install_temurin(paths, major, sink, task).await
 }
 
+const MAX_JAVA_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_JAVA_ENTRIES: usize = 50_000;
+
 fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
+    use std::io::Read;
     let f = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(f)?;
+    if zip.len() > MAX_JAVA_ENTRIES {
+        return Err(anyhow!("Java archive contains too many entries"));
+    }
+    let mut extracted: u64 = 0;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
-        let rel = match entry.enclosed_name() {
-            Some(p) => p.to_path_buf(),
-            None => continue,
+        let entry = zip.by_index(i)?;
+        let Some(rel) = crate::paths::safe_rel(entry.name()) else {
+            continue;
         };
         let out = dest.join(rel);
         if entry.is_dir() {
@@ -361,7 +368,14 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
             std::fs::create_dir_all(p)?;
         }
         let mut w = std::fs::File::create(&out)?;
-        std::io::copy(&mut entry, &mut w)?;
+        let remaining = MAX_JAVA_UNPACKED.saturating_sub(extracted);
+        let written = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut w)?;
+        extracted = extracted
+            .checked_add(written)
+            .ok_or_else(|| anyhow!("Java archive exceeds the 2 GiB safety limit"))?;
+        if extracted > MAX_JAVA_UNPACKED {
+            return Err(anyhow!("Java archive exceeds the 2 GiB safety limit"));
+        }
         #[cfg(unix)]
         if out.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("bin") {
             use std::os::unix::fs::PermissionsExt;
@@ -371,12 +385,98 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn link_stays_inside(entry_rel: &Path, target: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut depth: usize = entry_rel
+        .parent()
+        .map(|p| p.components().count())
+        .unwrap_or(0);
+    for c in target.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn extract_targz(archive: &Path, dest: &Path) -> Result<()> {
+    use std::io::Read;
     let f = std::fs::File::open(archive)?;
     let gz = flate2::read::GzDecoder::new(f);
     let mut tar = tar::Archive::new(gz);
-    tar.unpack(dest)?;
+    let mut entries = 0usize;
+    let mut extracted: u64 = 0;
+    for entry in tar.entries()? {
+        entries += 1;
+        if entries > MAX_JAVA_ENTRIES {
+            return Err(anyhow!("Java archive contains too many entries"));
+        }
+        let entry = entry?;
+        let raw_path = entry.path()?.to_string_lossy().to_string();
+        let Some(rel) = crate::paths::safe_rel(&raw_path) else {
+            continue;
+        };
+        let out = dest.join(&rel);
+        let etype = entry.header().entry_type();
+        if etype.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else if etype.is_file() {
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            #[cfg(unix)]
+            let mode = entry.header().mode().ok();
+            let mut w = std::fs::File::create(&out)?;
+            let remaining = MAX_JAVA_UNPACKED.saturating_sub(extracted);
+            let written = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut w)?;
+            extracted = extracted
+                .checked_add(written)
+                .ok_or_else(|| anyhow!("Java archive exceeds the 2 GiB safety limit"))?;
+            if extracted > MAX_JAVA_UNPACKED {
+                return Err(anyhow!("Java archive exceeds the 2 GiB safety limit"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let is_bin = out.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("bin");
+                if is_bin {
+                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
+                } else if let Some(m) = mode {
+                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(m & 0o777));
+                }
+            }
+        } else if etype.is_symlink() {
+            #[cfg(unix)]
+            if let Some(target) = entry.link_name()? {
+                if link_stays_inside(&rel, target.as_ref()) {
+                    if let Some(p) = out.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    let _ = std::fs::remove_file(&out);
+                    std::os::unix::fs::symlink(target, &out)?;
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+struct ArchiveGuard(PathBuf);
+impl Drop for ArchiveGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Downloads a portable Eclipse Temurin JRE (SHA-256 verified) into the
@@ -423,8 +523,13 @@ pub async fn install_temurin(
         .get("name")
         .and_then(|x| x.as_str())
         .ok_or_else(|| anyhow!("Adoptium response had no file name"))?;
+    let safe_name = crate::paths::safe_filename(name)
+        .ok_or_else(|| anyhow!("Adoptium returned an invalid file name"))?;
+    let lower_name = safe_name.to_ascii_lowercase();
+    let is_zip = lower_name.ends_with(".zip");
 
-    let archive = paths.java_dir().join("downloads").join(name);
+    let archive = crate::paths::unique_tmp_path(&paths.java_dir().join("downloads").join(&safe_name), "dl");
+    let _archive_guard = ArchiveGuard(archive.clone());
     let mut t = DlTask::new(link, archive.clone());
     t.sha256 = pkg.get("checksum").and_then(|x| x.as_str()).map(|s| s.to_string());
     t.size = pkg.get("size").and_then(|x| x.as_u64());
@@ -452,15 +557,13 @@ pub async fn install_temurin(
             std::fs::remove_dir_all(&d)?;
         }
         std::fs::create_dir_all(&d)?;
-        let name = a.to_string_lossy().to_lowercase();
-        if name.ends_with(".zip") {
+        if is_zip {
             extract_zip(&a, &d)
         } else {
             extract_targz(&a, &d)
         }
     })
     .await??;
-    let _ = tokio::fs::remove_file(&archive).await;
 
     let exe = find_java_exes(&dest, 5)
         .into_iter()

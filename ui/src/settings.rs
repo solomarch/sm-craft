@@ -21,11 +21,11 @@ pub enum Msg {
     Verify(String),
     Verified(Res<String>),
     MsBegin,
-    MsCode(Res<DeviceCode>),
+    MsCode(u64, Res<DeviceCode>),
     MsOpenPage,
     MsCopyCode,
     MsCancel,
-    MsDone(Res<AccountStore>),
+    MsDone(u64, Res<AccountStore>),
     Rescan,
     JavaList(Vec<JavaInstall>),
     /// handled by the app shell (needs an event sink for download progress)
@@ -34,11 +34,14 @@ pub enum Msg {
     MinRam(String),
     MaxRam(String),
     CloseOnLaunch(bool),
+    CloseGamesOnExit(bool),
     CfKey(String),
     MsId(String),
     SaveSettings,
     OpenData,
     Grid(String),
+    Accent(String),
+    GlassGlow(String),
     Lite(bool),
     CpuPct(u8),
     HighPrio(bool),
@@ -205,13 +208,17 @@ pub struct State {
     offline: String,
     ms: Ms,
     ms_cancel: Arc<AtomicBool>,
+    ms_gen: u64,
     min_ram: String,
     max_ram: String,
     close_on_launch: bool,
+    close_games_on_exit: bool,
     cf_key: String,
     ms_id: String,
     verifying: Option<String>,
     grid: String,
+    accent: String,
+    glass_glow: String,
     lite: bool,
     cpu_pct: u8,
     high_prio: bool,
@@ -256,13 +263,17 @@ impl State {
             offline: String::new(),
             ms: Ms::Idle,
             ms_cancel: Arc::new(AtomicBool::new(false)),
+            ms_gen: 0,
             min_ram: s.default_min_ram_mb.to_string(),
             max_ram: s.default_max_ram_mb.to_string(),
             close_on_launch: s.close_on_launch,
+            close_games_on_exit: s.close_games_on_exit,
             cf_key: s.curseforge_api_key.clone(),
             ms_id: s.ms_client_id.clone(),
             verifying: None,
             grid: s.grid_density.clone(),
+            accent: if theme::parse_hex(&s.accent).is_some() { s.accent.clone() } else { "#38bdf8".into() },
+            glass_glow: if theme::parse_hex(&s.glass_glow).is_some() { s.glass_glow.clone() } else { "#ffffff".into() },
             lite: s.lite_mode,
             cpu_pct: s.cpu_cores_pct.clamp(10, 100),
             high_prio: s.game_high_priority,
@@ -327,7 +338,9 @@ impl State {
             Msg::RemoveAccount(id) => {
                 if let Some(acc) = self.accounts.accounts.iter().find(|a| a.id == id).cloned() {
                     if acc.kind == "microsoft" {
-                        msauth::forget(&engine.store, &id);
+                        if let Err(e) = msauth::forget(&engine.store, &id) {
+                            self.note = Some(Err(ops::err(e)));
+                        }
                     }
                 }
                 if let Err(e) = engine.store.remove_account(&id) {
@@ -336,6 +349,9 @@ impl State {
                 self.accounts = engine.store.load_accounts();
             }
             Msg::Verify(id) => {
+                if self.verifying.is_some() {
+                    return Task::none();
+                }
                 let Some(acc) = self.accounts.accounts.iter().find(|a| a.id == id).cloned() else { return Task::none() };
                 if acc.kind != "microsoft" {
                     self.note = Some(Err("Only Microsoft accounts can be verified".into()));
@@ -357,33 +373,42 @@ impl State {
                 self.note = Some(r);
             }
             Msg::MsBegin => {
+                // Cancel any prior in-flight login and isolate the new attempt with a fresh flag and generation.
+                self.ms_cancel.store(true, Ordering::SeqCst);
+                self.ms_gen = self.ms_gen.wrapping_add(1);
+                let gen = self.ms_gen;
+                self.ms_cancel = Arc::new(AtomicBool::new(false));
                 self.ms = Ms::Starting;
                 self.note = None;
-                self.ms_cancel.store(false, Ordering::SeqCst);
                 let cid = msauth::effective_client_id(&engine.store);
-                return Task::perform(async move { msauth::begin_device_login(&cid).await.map_err(ops::err) }, Msg::MsCode);
+                return Task::perform(async move { msauth::begin_device_login(&cid).await.map_err(ops::err) }, move |r| Msg::MsCode(gen, r));
             }
-            Msg::MsCode(r) => match r {
-                Ok(dc) => {
-                    let cid = msauth::effective_client_id(&engine.store);
-                    let cancel = self.ms_cancel.clone();
-                    let eng = engine.clone();
-                    self.ms = Ms::Waiting(dc.clone());
-                    return Task::perform(
-                        async move {
-                            let tokens = msauth::poll_device_login(&cid, &dc, &cancel).await.map_err(ops::err)?;
-                            let session = msauth::minecraft_session(&tokens.access).await.map_err(ops::err)?;
-                            msauth::save_login(&eng.store, &tokens, &session).map_err(ops::err)?;
-                            Ok(eng.store.load_accounts())
-                        },
-                        Msg::MsDone,
-                    );
+            Msg::MsCode(gen, r) => {
+                if gen != self.ms_gen {
+                    return Task::none();
                 }
-                Err(e) => {
-                    self.ms = Ms::Idle;
-                    self.note = Some(Err(e));
+                match r {
+                    Ok(dc) => {
+                        let cid = msauth::effective_client_id(&engine.store);
+                        let cancel = self.ms_cancel.clone();
+                        let eng = engine.clone();
+                        self.ms = Ms::Waiting(dc.clone());
+                        return Task::perform(
+                            async move {
+                                let tokens = msauth::poll_device_login(&cid, &dc, &cancel).await.map_err(ops::err)?;
+                                let session = msauth::minecraft_session(&tokens.access).await.map_err(ops::err)?;
+                                msauth::save_login(&eng.store, &tokens, &session).map_err(ops::err)?;
+                                Ok(eng.store.load_accounts())
+                            },
+                            move |res| Msg::MsDone(gen, res),
+                        );
+                    }
+                    Err(e) => {
+                        self.ms = Ms::Idle;
+                        self.note = Some(Err(e));
+                    }
                 }
-            },
+            }
             Msg::MsOpenPage => {
                 if let Ms::Waiting(dc) = &self.ms {
                     let ok = ["https://www.microsoft.com/", "https://microsoft.com/", "https://login.live.com/", "https://login.microsoftonline.com/", "https://aka.ms/"]
@@ -403,9 +428,13 @@ impl State {
             }
             Msg::MsCancel => {
                 self.ms_cancel.store(true, Ordering::SeqCst);
+                self.ms_gen = self.ms_gen.wrapping_add(1);
                 self.ms = Ms::Idle;
             }
-            Msg::MsDone(r) => {
+            Msg::MsDone(gen, r) => {
+                if gen != self.ms_gen {
+                    return Task::none();
+                }
                 self.ms = Ms::Idle;
                 match r {
                     Ok(a) => {
@@ -445,6 +474,14 @@ impl State {
             Msg::MinRam(v) => self.min_ram = v,
             Msg::MaxRam(v) => self.max_ram = v,
             Msg::CloseOnLaunch(v) => self.close_on_launch = v,
+            Msg::CloseGamesOnExit(v) => {
+                self.close_games_on_exit = v;
+                let mut s = engine.store.load_settings();
+                s.close_games_on_exit = v;
+                if let Err(e) = engine.store.save_settings(&s) {
+                    self.note = Some(Err(ops::err(e)));
+                }
+            }
             Msg::CfKey(v) => self.cf_key = v,
             Msg::MsId(v) => self.ms_id = v,
             Msg::SaveSettings => {
@@ -460,6 +497,7 @@ impl State {
                 s.default_min_ram_mb = min;
                 s.default_max_ram_mb = max;
                 s.close_on_launch = self.close_on_launch;
+                s.close_games_on_exit = self.close_games_on_exit;
                 s.curseforge_api_key = self.cf_key.trim().to_string();
                 s.ms_client_id = self.ms_id.trim().to_string();
                 self.note = Some(match engine.store.save_settings(&s) {
@@ -475,6 +513,22 @@ impl State {
             Msg::Grid(g) => {
                 self.grid = g.clone();
                 self.save_with(engine, |s| s.grid_density = g);
+            }
+            Msg::Accent(hex) => {
+                self.accent = hex.clone();
+                if theme::set_accent(&hex) {
+                    let clean = if hex.trim().starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
+                    self.accent = clean.clone();
+                    self.save_with(engine, |s| s.accent = clean);
+                }
+            }
+            Msg::GlassGlow(hex) => {
+                self.glass_glow = hex.clone();
+                if theme::set_glass_glow(&hex) {
+                    let clean = if hex.trim().starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
+                    self.glass_glow = clean.clone();
+                    self.save_with(engine, |s| s.glass_glow = clean);
+                }
             }
             Msg::Lite(v) => {
                 self.lite = v;
@@ -510,17 +564,33 @@ impl State {
             }
             Msg::Usage(u) => self.usage = Some(u),
             Msg::Drives(d) => self.drives = d,
-            Msg::ToggleChange => self.changing = !self.changing,
-            Msg::StorePath(p) => self.spath = p,
+            Msg::ToggleChange => {
+                if !self.smoving {
+                    self.changing = !self.changing;
+                }
+            }
+            Msg::StorePath(p) => {
+                if !self.smoving {
+                    self.spath = p;
+                }
+            }
             Msg::StoreBrowse => {
+                if self.smoving {
+                    return Task::none();
+                }
                 return Task::perform(async { rfd::AsyncFileDialog::new().set_title("Choose where SM Craft stores its data").pick_folder().await.map(|f| f.path().to_path_buf()) }, Msg::StorePicked);
             }
             Msg::StorePicked(p) => {
-                if let Some(p) = p {
-                    self.spath = p.display().to_string();
+                if !self.smoving {
+                    if let Some(p) = p {
+                        self.spath = p.display().to_string();
+                    }
                 }
             }
             Msg::StoreMove => {
+                if self.smoving {
+                    return Task::none();
+                }
                 if !engine.running_ids().is_empty() {
                     self.note = Some(Err("Close the running game first".into()));
                     return Task::none();
@@ -671,7 +741,11 @@ impl State {
         if self.spath.trim().is_empty() {
             None
         } else if !target.is_absolute() {
-            Some("Choose a full folder path such as /mnt/games/SoloCraft".to_string())
+            Some(if cfg!(windows) {
+                "Choose a full folder path such as D:\\SMCraft".to_string()
+            } else {
+                "Choose a full folder path such as /mnt/games/SoloCraft".to_string()
+            })
         } else if target == *old {
             Some("That is already the current location".to_string())
         } else if target.starts_with(old) || old.starts_with(&target) {
@@ -683,72 +757,60 @@ impl State {
         }
     }
 
-    /// Java page, ported 1:1 from the old JavaPage.tsx.
-    pub fn java_view<'a>(&'a self, run: &'a crate::Run) -> Element<'a, Msg> {
-        let heading = |t: &'static str| text(t).size(15).font(theme::bold());
-        let how = container(
-            column![
-                heading("How Java works here"),
-                text("Each instance picks the Java its Minecraft version needs. If none is installed, SM Craft downloads a portable Eclipse Temurin into its own folder, so nothing changes on your system. You can also pre-install one below.")
-                    .size(13.5)
-                    .color(theme::MUTED),
-            ]
-            .spacing(8),
-        )
-        .padding(16)
-        .width(Fill)
-        .style(theme::panel);
-
+    /// Java runtimes card, embedded inside Settings.
+    fn java_card<'a>(&'a self, run: &'a crate::Run) -> Element<'a, Msg> {
+        let heading = |t: &'static str| text(t).size(13).font(theme::bold()).color(theme::MUTED);
         let mut choices: Vec<Element<'a, Msg>> = Vec::with_capacity(4);
         for m in [8u32, 17, 21, 25] {
             let installed = self.java.iter().any(|j| j.major == m && j.managed);
             let label = format!("Java {}{}", m, if installed { " (installed)" } else { "" });
             let ic: Element<Msg> = icons::icon("download", 14.0, theme::MUTED).into();
-            let b = button(row![ic, text(label).size(13).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::secondary);
+            let b = button(row![ic, text(label).size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([7, 13]).style(theme::secondary);
             choices.push(if self.java_busy || installed { b } else { b.on_press(Msg::InstallJava(m)) }.into());
         }
-        let mut dl = column![heading("Download Java"), iced::widget::Row::with_children(choices).spacing(8).wrap().vertical_spacing(8.0)].spacing(12);
-        if let Some(p) = run.progress.as_ref().filter(|p| self.java_busy && p.task == "java") {
-            let frac = if p.total > 0 { p.current as f32 / p.total as f32 } else { 0.0 };
-            dl = dl.push(text(&p.stage).size(12.5).color(theme::MUTED));
-            dl = dl.push(iced::widget::progress_bar(0.0..=1.0, frac).girth(6));
-        } else if let Some(n) = &self.java_note {
-            dl = dl.push(text(n).size(12.5).color(theme::MUTED));
-        }
-        let dl = container(dl).padding(16).width(Fill).style(theme::panel);
-
         let rescan_ic: Element<Msg> = icons::icon("refresh", 14.0, theme::MUTED).into();
-        let rescan = button(row![rescan_ic, text(if self.java_busy { "Scanning…" } else { "Rescan" }).size(13).font(theme::bold())].spacing(7).align_y(iced::Center))
-            .padding([8, 14])
+        let rescan = button(row![rescan_ic, text(if self.java_busy { "Scanning…" } else { "Rescan" }).size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center))
+            .padding([7, 13])
             .style(theme::secondary);
         let rescan = if self.java_busy { rescan } else { rescan.on_press(Msg::Rescan) };
-        let mut list = column![row![heading("Detected Java installs"), Space::new().width(Fill), rescan].align_y(iced::Center)].spacing(10);
-        if self.java.is_empty() && !self.java_busy {
-            list = list.push(container(text("No Java found. It will be downloaded automatically when you launch.").size(13).color(theme::MUTED)).padding(14).center_x(Fill));
+        let mut col = column![
+            row![heading("Download Java"), Space::new().width(Fill), rescan].align_y(iced::Center),
+            iced::widget::Row::with_children(choices).spacing(8).wrap().vertical_spacing(8.0),
+        ]
+        .spacing(10);
+        if let Some(p) = run.progress.as_ref().filter(|p| self.java_busy && p.task == "java") {
+            let frac = if p.total > 0 { p.current as f32 / p.total as f32 } else { 0.0 };
+            col = col.push(text(&p.stage).size(12).color(theme::MUTED));
+            col = col.push(iced::widget::progress_bar(0.0..=1.0, frac).girth(6));
+        } else if let Some(n) = &self.java_note {
+            col = col.push(text(n).size(12).color(theme::MUTED));
         }
-        for (k, j) in self.java.iter().enumerate() {
-            if k > 0 {
-                list = list.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+        if !self.java.is_empty() {
+            col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+            for (k, j) in self.java.iter().enumerate() {
+                if k > 0 {
+                    col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+                }
+                let mut head = row![text(format!("Java {}", j.major)).size(13.5).font(theme::bold()), text(format!("· {}", j.version)).size(13).color(theme::MUTED)].spacing(6).align_y(iced::Center);
+                if j.managed {
+                    head = head.push(container(text("SM Craft").size(11).font(theme::bold()).color(theme::CYAN)).padding([2, 7]).style(theme::chip_accent));
+                }
+                if !j.arch.contains("64") {
+                    head = head.push(container(text("32-bit").size(11).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::chip));
+                }
+                let vendor = if j.vendor.is_empty() { "Unknown vendor" } else { j.vendor.as_str() };
+                col = col.push(column![head, text(format!("{} · {}", vendor, j.path)).size(11.5).color(theme::MUTED)].spacing(2));
             }
-            let mut head = row![text(format!("Java {}", j.major)).size(14).font(theme::bold()), text(format!("· {}", j.version)).size(14).color(theme::MUTED)].spacing(6).align_y(iced::Center);
-            if j.managed {
-                head = head.push(container(text("SM Craft").size(11).font(theme::bold()).color(theme::CYAN)).padding([2, 7]).style(theme::chip_accent));
-            }
-            if !j.arch.contains("64") {
-                head = head.push(container(text("32-bit").size(11).font(theme::bold()).color(theme::MUTED)).padding([2, 7]).style(theme::chip));
-            }
-            let vendor = if j.vendor.is_empty() { "Unknown vendor" } else { j.vendor.as_str() };
-            list = list.push(column![head, text(format!("{} · {}", vendor, j.path)).size(12).color(theme::MUTED)].spacing(3));
+        } else if !self.java_busy {
+            col = col.push(text("No Java found").size(12.5).color(theme::MUTED));
         }
-        let list = container(list).padding(16).width(Fill).style(theme::panel);
-
-        scrollable(container(column![how, dl, list].spacing(14).max_width(1360)).center_x(Fill).padding(iced::Padding { right: 14.0, ..Default::default() })).into()
+        col.into()
     }
 
-    /// Settings page, ported 1:1 from SettingsPage.tsx + Storage.tsx (see the video).
-    pub fn view<'a>(&'a self, engine: &'a Engine, _run: &'a crate::Run) -> Element<'a, Msg> {
+    /// Settings page (includes embedded Java Runtimes).
+    pub fn view<'a>(&'a self, engine: &'a Engine, run: &'a crate::Run) -> Element<'a, Msg> {
         fn card<'a>(title: &'a str, body: Element<'a, Msg>) -> Element<'a, Msg> {
-            container(column![text(title).size(14).font(theme::bold()), body].spacing(10)).padding(16).width(Fill).style(theme::panel).into()
+            theme::glass_frame(column![text(title).size(14).font(theme::bold()), body].spacing(10), 16, 14.0)
         }
         fn ico(n: &'static str, c: iced::Color) -> Element<'static, Msg> {
             icons::icon(n, 14.0, c).into()
@@ -760,7 +822,7 @@ impl State {
         let primary = |label: &'a str, ic: Option<&'static str>, m: Option<Msg>| -> Element<'a, Msg> {
             let mut r = row![].spacing(6).align_y(iced::Center);
             if let Some(i) = ic {
-                r = r.push(ico(i, iced::Color::WHITE));
+                r = r.push(ico(i, theme::on_accent()));
             }
             r = r.push(text(label).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None));
             let b = button(r).padding([8, 14]).style(theme::btn_primary);
@@ -798,7 +860,16 @@ impl State {
             }
         }
         acc = acc.push(Space::new().height(10));
-        acc = acc.push(row![field("Username", &self.offline, Msg::OfflineName, 220.0), primary("Add offline account", Some("plus"), Some(Msg::AddOffline))].spacing(8).align_y(iced::Center));
+        acc = acc.push(
+            iced::widget::Row::with_children(vec![
+                field("Username", &self.offline, Msg::OfflineName, 220.0),
+                primary("Add offline account", Some("plus"), Some(Msg::AddOffline)),
+            ])
+            .spacing(8)
+            .align_y(iced::Center)
+            .wrap()
+            .vertical_spacing(8.0),
+        );
         let ms_body: Element<Msg> = match &self.ms {
             Ms::Idle => primary("Sign in with Microsoft", None, Some(Msg::MsBegin)),
             Ms::Starting => muted("Asking Microsoft for a code…".into()),
@@ -825,26 +896,28 @@ impl State {
         };
         acc = acc.push(Space::new().height(10));
         acc = acc.push(
-            container(column![text("Microsoft account (official)").size(13).font(theme::bold()), muted("Needed for online servers. Sign-in is just a code: SM Craft shows you a code, you type it on the page shown, in any browser (a private window keeps your other logins untouched).".into()), ms_body].spacing(7))
+            container(column![text("Microsoft account").size(13).font(theme::bold()), ms_body].spacing(7))
                 .padding(12)
                 .width(Fill)
                 .style(theme::box2),
         );
-        acc = acc.push(Space::new().height(6));
-        acc = acc.push(muted("Offline accounts cannot join online-mode servers.".into()));
 
         // ── Storage
         let total: u64 = self.usage.as_ref().map(|u| u.iter().map(|x| x.bytes).sum()).unwrap_or(0);
         let fmt = |b: u64| -> String {
             if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else if b >= 1 << 20 { format!("{} MB", b >> 20) } else { format!("{} KB", b >> 10) }
         };
-        let mut st = column![row![
-            column![muted("Games, mods, Java and assets are stored in".into()), text(engine.paths().root.display().to_string()).size(13.5).font(theme::bold())].spacing(2).width(Fill),
-            muted(format!("Total used: {}", if self.usage.is_some() { fmt(total) } else { "…".into() })),
-            btn(if self.changing { "Cancel" } else { "Change location…" }, Some(Msg::ToggleChange)),
+        let mut st = column![
+            iced::widget::Row::with_children(vec![
+                column![muted("Games, mods, Java and assets are stored in".into()), text(engine.paths().root.display().to_string()).size(13.5).font(theme::bold())].spacing(2).width(Fill).into(),
+                muted(format!("Total used: {}", if self.usage.is_some() { fmt(total) } else { "…".into() })),
+                btn(if self.changing { "Cancel" } else { "Change location…" }, (!self.smoving).then_some(Msg::ToggleChange)),
+            ])
+            .spacing(12)
+            .align_y(iced::Center)
+            .wrap()
+            .vertical_spacing(8.0),
         ]
-        .spacing(14)
-        .align_y(iced::Center)]
         .spacing(10);
         if let Some(u) = &self.usage {
             let chips: Vec<Element<'a, Msg>> = u
@@ -878,9 +951,12 @@ impl State {
                 }
                 let err = self.preview_error(engine);
                 let ok = !self.spath.trim().is_empty() && err.is_none();
+                let spath_ph = if cfg!(windows) { "Folder, for example D:\\SMCraft" } else { "Folder, for example /mnt/games" };
+                let path_in = text_input(spath_ph, &self.spath).style(theme::search_input).padding([8, 11]).size(13).width(Fill);
+                let path_in = if self.smoving { path_in } else { path_in.on_input(Msg::StorePath) };
                 let mut c = column![
                     d,
-                    row![text_input("Folder, for example /mnt/games", &self.spath).style(theme::search_input).padding([8, 11]).size(13).on_input(Msg::StorePath).width(Fill), btn("Browse…", Some(Msg::StoreBrowse))].spacing(8).align_y(iced::Center),
+                    row![path_in, btn("Browse…", (!self.smoving).then_some(Msg::StoreBrowse))].spacing(8).align_y(iced::Center),
                 ]
                 .spacing(8);
                 if let Some(e) = err {
@@ -892,7 +968,7 @@ impl State {
                 c = c.push(primary(if self.smoving { "Moving…" } else { "Move data here" }, None, (ok && !self.smoving).then_some(Msg::StoreMove)));
                 c.into()
             };
-            st = st.push(container(column![muted("Pick a drive or folder. Everything is copied, checked, and only then removed from the old place. Works for external and secondary drives.".into()), body].spacing(8)).padding(12).width(Fill).style(theme::box2));
+            st = st.push(container(body).padding(12).width(Fill).style(theme::box2));
         }
 
         // ── System scan & PC optimization
@@ -908,11 +984,7 @@ impl State {
         let opt_btn = primary(opt_label, Some("bolt"), (!busy_scan).then_some(Msg::OptimizePc));
         let fps_lab_btn = btn("Open FPS Lab", Some(Msg::OpenFpsLab));
         let sys_actions = iced::widget::Row::with_children(vec![scan_btn, opt_btn, fps_lab_btn]).spacing(8).wrap().vertical_spacing(8.0);
-        let mut sys = column![
-            muted("Scans hardware, power profile, heavy RAM apps, free space, and Java; Optimize sets performance power mode, cleans temp files, tunes launcher defaults, and applies FPS Booster to an instance. (Does not scan for viruses.)".into()),
-            sys_actions,
-        ]
-        .spacing(10);
+        let mut sys = column![sys_actions].spacing(10);
         if !self.opt_targets.is_empty() {
             sys = sys.push(
                 iced::widget::Row::with_children(vec![
@@ -967,7 +1039,7 @@ impl State {
                         row![
                             text(&p.name).size(12.5).width(Fill),
                             muted(meta),
-                            btn("Close", Some(Msg::CloseProc(p.pid, p.name.clone()))),
+                            btn("Close", (!busy_scan).then(|| Msg::CloseProc(p.pid, p.name.clone()))),
                         ]
                         .spacing(10)
                         .align_y(iced::Center),
@@ -982,12 +1054,75 @@ impl State {
         }
 
         // ── small cards
+        let swatch_chips: Vec<Element<'a, Msg>> = theme::ACCENT_PRESETS
+            .iter()
+            .map(|(hex, label)| {
+                let on = self.accent.eq_ignore_ascii_case(hex);
+                let col = theme::css_color(hex);
+                button(
+                    row![
+                        container(Space::new()).width(11).height(11).style(theme::dot(col)),
+                        text(*label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Center),
+                )
+                .padding([6, 11])
+                .style(theme::gchip(on))
+                .on_press(Msg::Accent((*hex).to_string()))
+                .into()
+            })
+            .collect();
+        let glow_chips: Vec<Element<'a, Msg>> = theme::GLOW_PRESETS
+            .iter()
+            .map(|(hex, label)| {
+                let on = self.glass_glow.eq_ignore_ascii_case(hex);
+                let col = theme::css_color(hex);
+                button(
+                    row![
+                        container(Space::new()).width(11).height(11).style(theme::dot(col)),
+                        text(*label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Center),
+                )
+                .padding([6, 11])
+                .style(theme::gchip(on))
+                .on_press(Msg::GlassGlow((*hex).to_string()))
+                .into()
+            })
+            .collect();
         let pill = |label: &'a str, on: bool, v: &'a str| button(text(label).size(11.5).font(theme::bold())).padding([5, 12]).style(theme::gchip(on)).on_press(Msg::Grid(v.to_string()));
         let appearance = card(
             "Appearance",
             column![
+                column![
+                    text("Element color").size(12).font(theme::bold()).color(theme::MUTED),
+                    iced::widget::Row::with_children(swatch_chips).spacing(6).wrap().vertical_spacing(6.0),
+                    row![
+                        container(Space::new()).width(24).height(24).style(theme::dot(theme::accent())),
+                        text_input("#38bdf8", &self.accent).style(theme::input).padding([6, 10]).width(130).on_input(Msg::Accent),
+                        text("Hex (#RRGGBB)").size(11.5).color(theme::DIM),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Center),
+                ]
+                .spacing(8),
+                container(Space::new()).width(Fill).height(1).style(theme::hairline),
+                column![
+                    text("Glass rim / corner glow color").size(12).font(theme::bold()).color(theme::MUTED),
+                    iced::widget::Row::with_children(glow_chips).spacing(6).wrap().vertical_spacing(6.0),
+                    row![
+                        container(Space::new()).width(24).height(24).style(theme::dot(theme::glass_glow())),
+                        text_input("#ffffff", &self.glass_glow).style(theme::input).padding([6, 10]).width(130).on_input(Msg::GlassGlow),
+                        text("Hex (#RRGGBB)").size(11.5).color(theme::DIM),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Center),
+                ]
+                .spacing(8),
                 column![text("Grid density").size(12).font(theme::bold()).color(theme::MUTED), row![pill("Comfortable", self.grid == "comfortable", "comfortable"), pill("Compact", self.grid == "compact", "compact")].spacing(6)].spacing(6),
-                column![text("Lite mode").size(12).font(theme::bold()).color(theme::MUTED), row![toggler(self.lite).size(20).on_toggle(Msg::Lite), text("Turns off glass blur & animations for low-end GPUs").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(6),
+                column![text("Lite mode").size(12).font(theme::bold()).color(theme::MUTED), row![toggler(self.lite).size(20).on_toggle(Msg::Lite), text("Disable animations & glow").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(6),
             ]
             .spacing(14)
             .into(),
@@ -1002,11 +1137,10 @@ impl State {
             })
             .collect();
         let cpu_proc = card(
-            "Game Processing (All Versions & Loaders)",
+            "Game Processing",
             column![
-                muted("Allocates host CPU cores & JVM thread pools to Minecraft at launch. Works across every version, loader (Vanilla, Fabric, Forge, NeoForge, Quilt), and modpack without modifying game jars.".into()),
-                column![text("CPU cores allocated to Minecraft").size(12).font(theme::bold()).color(theme::MUTED), iced::widget::Row::with_children(cpu_pills).spacing(6).wrap().vertical_spacing(6.0)].spacing(6),
-                row![toggler(self.high_prio).size(20).on_toggle(Msg::HighPrio), text("Prioritize Minecraft CPU & I/O scheduling over background apps").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
+                column![text("CPU cores").size(12).font(theme::bold()).color(theme::MUTED), iced::widget::Row::with_children(cpu_pills).spacing(6).wrap().vertical_spacing(6.0)].spacing(6),
+                row![toggler(self.high_prio).size(20).on_toggle(Msg::HighPrio), text("High priority").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
             ]
             .spacing(10)
             .into(),
@@ -1037,7 +1171,7 @@ impl State {
         }
         let updates = card(
             "Updates & Publisher",
-            column![row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())], text(upd_msg).size(13), urow, row![toggler(self.auto_upd).size(20).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(8).into(),
+            column![urow, text(upd_msg).size(13), row![toggler(self.auto_upd).size(20).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center), row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())]].spacing(8).into(),
         );
         let data = card("Data", button(row![ico("folder", theme::BONE), text("Open SM Craft data folder").size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenData).into());
 
@@ -1048,13 +1182,14 @@ impl State {
                 iced::widget::Row::with_children(vec![
                     column![text("Default min RAM (MB)").size(12).color(theme::MUTED), field("512", &self.min_ram, Msg::MinRam, 140.0)].spacing(4).into(),
                     column![text("Default max RAM (MB)").size(12).color(theme::MUTED), field("4096", &self.max_ram, Msg::MaxRam, 140.0)].spacing(4).into(),
-                    column![text("CurseForge API key (optional)").size(12).color(theme::MUTED), field("", &self.cf_key, Msg::CfKey, 320.0)].spacing(4).into(),
+                    column![text("CurseForge API key (optional)").size(12).color(theme::MUTED), field("Paste CurseForge API key", &self.cf_key, Msg::CfKey, 320.0)].spacing(4).into(),
                 ])
                 .spacing(12)
                 .wrap()
                 .vertical_spacing(10.0),
-                checkbox(self.close_on_launch).label("Close the launcher when the game starts").on_toggle(Msg::CloseOnLaunch),
-                if msauth::builtin_client_id().trim().is_empty() { column![text("Microsoft app (client) ID").size(12).color(theme::MUTED), field("", &self.ms_id, Msg::MsId, 420.0)].spacing(4) } else { column![] },
+                checkbox(self.close_on_launch).label("Close launcher when game starts").on_toggle(Msg::CloseOnLaunch),
+                checkbox(self.close_games_on_exit).label("Close all running instances when launcher closes").on_toggle(Msg::CloseGamesOnExit),
+                if msauth::builtin_client_id().trim().is_empty() { column![text("Microsoft app (client) ID").size(12).color(theme::MUTED), field("Optional Azure app client ID", &self.ms_id, Msg::MsId, 420.0)].spacing(4) } else { column![] },
                 primary("Save settings", None, Some(Msg::SaveSettings)),
             ]
             .spacing(10)
@@ -1066,11 +1201,11 @@ impl State {
             let (m, stl): (&str, fn(&iced::Theme) -> container::Style) = match n { Ok(m) => (m, theme::diag_info), Err(m) => (m, theme::diag_bad) };
             page = page.push(container(text(m).size(13)).padding([9, 12]).width(Fill).style(stl));
         }
-        page = page.push(card("Accounts", acc.into())).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
+        page = page.push(card("Accounts", acc.into())).push(card("Java Runtimes", self.java_card(run))).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
 
-        let sized = |e: Element<'a, Msg>| -> Element<'a, Msg> { container(e).width(iced::Length::Fixed(372.0)).into() };
-        let small: Vec<Element<'a, Msg>> = vec![sized(appearance), sized(groups), sized(updates), sized(data)];
-        page = page.push(iced::widget::Row::with_children(small).spacing(14).wrap().vertical_spacing(14.0));
+        let small_pair_1 = row![container(appearance).width(Fill), container(groups).width(Fill)].spacing(14);
+        let small_pair_2 = row![container(updates).width(Fill), container(data).width(Fill)].spacing(14);
+        page = page.push(small_pair_1).push(small_pair_2);
         page = page.push(adv);
         scrollable(container(page).width(Fill).padding(iced::Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 })).width(Fill).height(Fill).into()
     }

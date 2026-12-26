@@ -218,7 +218,8 @@ public final class KeybindPanel {
     private static String[] freeCandidates() {
         List<String> l = new ArrayList<>();
         for (char c : "hjklxvbnyuopzcg".toCharArray()) l.add("key.keyboard." + c);
-        for (int i = 1; i <= 12; i++) l.add("key.keyboard.f" + i);
+        // Exclude reserved Minecraft keys: F1 (hide HUD), F2 (screenshot), F3 (debug), F5 (perspective), F11 (fullscreen).
+        for (int i : new int[]{4, 6, 7, 8, 9, 10, 12}) l.add("key.keyboard.f" + i);
         for (int i = 0; i <= 9; i++) l.add("key.keyboard.keypad." + i);
         return l.toArray(new String[0]);
     }
@@ -229,7 +230,9 @@ public final class KeybindPanel {
         pendingKey = null;
         Arrays.fill(prevKeys, true);   // ignore anything already held down
         Arrays.fill(prevMouse, true);
-        for (int c = GLFW.GLFW_KEY_SPACE; c <= GLFW.GLFW_KEY_LAST; c++) prevKeys[c] = Input.keyDown(c);
+        for (int c = GLFW.GLFW_KEY_SPACE; c <= GLFW.GLFW_KEY_LAST; c++) {
+            prevKeys[c] = Input.isValidKey(c) && Input.keyDown(c);
+        }
         for (int b = 0; b < prevMouse.length; b++) prevMouse[b] = Input.mouseDown(b);
         message = "";
     }
@@ -243,6 +246,7 @@ public final class KeybindPanel {
         }
         String chosen = null;
         for (int c = GLFW.GLFW_KEY_SPACE; c <= GLFW.GLFW_KEY_LAST; c++) {
+            if (!Input.isValidKey(c)) continue;
             boolean d = Input.keyDown(c);
             if (d && !prevKeys[c] && c != GLFW.GLFW_KEY_ESCAPE) {
                 if (c == GLFW.GLFW_KEY_DELETE || c == GLFW.GLFW_KEY_BACKSPACE) chosen = UNKNOWN;
@@ -365,7 +369,8 @@ public final class KeybindPanel {
                 int fill = conflict ? 0xFF7F1D1D : users.isEmpty() ? FREE : (base & 0x00FFFFFF) | 0x55000000;
                 boolean sel = key.tk.equals(selected);
                 boolean hov = mx >= kx && mx < kx + kw && my >= cy && my < cy + kh;
-                Hud.round(c, kx, cy, kw, kh, hov ? (fill | 0x22000000) : fill);
+                int hoverFill = conflict ? 0xFF991B1B : users.isEmpty() ? CARD_HOVER : (base & 0x00FFFFFF) | 0x77000000;
+                Hud.round(c, kx, cy, kw, kh, hov ? hoverFill : fill);
                 if (conflict) Gfx.border(c, kx, cy, kw, kh, RED);
                 else if (sel) Gfx.border(c, kx, cy, kw, kh, 0xFFFBBF24);
                 else if (!users.isEmpty()) Gfx.border(c, kx, cy, kw, kh, base);
@@ -480,12 +485,14 @@ public final class KeybindPanel {
             return;
         }
         int cx = bx + 8;
-        int each = (bw - 16 - 8) / 3;
+        int count = Math.max(1, buttons.length);
+        int gap = 4;
+        int each = (bw - 16 - gap * (count - 1)) / count;
         for (int i = 0; i < buttons.length; i++) {
             Hud.glassPanel(c, cx, by + 46, each, 17, i == 0 ? Config.get().accentWithAlpha(0xAA) : CARD, i == 0 ? Config.get().accentColor() : BORDER);
             Gfx.text(c, tr, buttons[i], cx + (each - tr.getWidth(buttons[i])) / 2, by + 51, TEXT, false);
             sink.add(cx, by + 46, each, 17, actions[i]);
-            cx += each + 4;
+            cx += each + gap;
         }
     }
 }

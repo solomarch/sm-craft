@@ -17,6 +17,8 @@ public abstract class BossBarHudMixin {
 
     @Inject(method = "render", at = @At("HEAD"), cancellable = true, require = 0)
     private void solocraft$renderHead(DrawContext context, CallbackInfo ci) {
+        // Clear any stale flag from a prior aborted render so RETURN cannot pop an unpushed stack.
+        PUSHED.remove();
         if (!Features.bossbarTweaksOn) return;
         Config cfg = Config.get();
         if (cfg.hideBossbar) {
@@ -32,9 +34,12 @@ public abstract class BossBarHudMixin {
 
     @Inject(method = "render", at = @At("RETURN"), require = 0)
     private void solocraft$renderReturn(DrawContext context, CallbackInfo ci) {
-        if (Boolean.TRUE.equals(PUSHED.get())) {
-            PUSHED.remove();
-            Gfx.pop(context);
+        Boolean pushed = PUSHED.get();
+        PUSHED.remove();
+        if (Boolean.TRUE.equals(pushed)) {
+            try {
+                Gfx.pop(context);
+            } catch (IllegalStateException ignored) {}
         }
     }
 }

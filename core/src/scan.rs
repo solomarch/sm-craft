@@ -150,10 +150,16 @@ fn infer_from_mods(game: &Path) -> Option<(String, String, String)> {
         let Ok(f) = std::fs::File::open(&p) else { continue };
         let Ok(mut zip) = zip::ZipArchive::new(f) else { continue };
         let fabric_json = {
-            if let Ok(mut entry) = zip.by_name("fabric.mod.json") {
+            if let Ok(entry) = zip.by_name("fabric.mod.json") {
+                const MAX_MOD_JSON: u64 = 1024 * 1024;
                 let mut s = String::new();
-                let _ = std::io::Read::read_to_string(&mut entry, &mut s);
-                Some(s)
+                if std::io::Read::read_to_string(&mut std::io::Read::take(entry, MAX_MOD_JSON + 1), &mut s).is_ok()
+                    && s.len() as u64 <= MAX_MOD_JSON
+                {
+                    Some(s)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -194,8 +200,12 @@ fn infer_from_mods(game: &Path) -> Option<(String, String, String)> {
 }
 
 fn infer_from_logs(game: &Path) -> Option<(String, String, String)> {
-    let log = std::fs::read_to_string(game.join("logs/latest.log")).ok()?;
-    for l in log.lines().take(500) {
+    use std::io::{BufRead, BufReader, Read};
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+    let file = std::fs::File::open(game.join("logs/latest.log")).ok()?;
+    let reader = BufReader::new(file.take(MAX_LOG_BYTES));
+    for line_res in reader.lines().take(500) {
+        let Ok(l) = line_res else { break };
         if let Some(i) = l.find("Loading Minecraft ") {
             let rest = &l[i + "Loading Minecraft ".len()..];
             let mut w = rest.split_whitespace();
@@ -572,6 +582,33 @@ fn gdlauncher_ftb_technic(out: &mut Vec<Found>) {
     }
 }
 
+fn note_matches_key(notes: &str, key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    for line in notes.lines() {
+        let trimmed = line.trim();
+        if trimmed == key {
+            return true;
+        }
+        if let Some(after) = trimmed.strip_prefix("Imported from ") {
+            if let Some((_, rest)) = after.split_once(": ") {
+                if rest == key {
+                    return true;
+                }
+                if let Some(without_tail) = rest.strip_suffix(" files could not be copied, they may have been in use)") {
+                    if let Some((k, count)) = without_tail.rsplit_once(" (") {
+                        if k == key && !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Looks in the known folders of other launchers (a few seconds at most; no full disk search).
 pub fn scan(store: &Store) -> Vec<Found> {
     let mut out = vec![];
@@ -586,7 +623,7 @@ pub fn scan(store: &Store) -> Vec<Found> {
     out.retain(|f| !Path::new(&f.game_dir).starts_with(&mine));
     let existing = store.list_instances();
     for f in &mut out {
-        f.already = existing.iter().any(|i| i.notes.contains(&f.key));
+        f.already = existing.iter().any(|i| note_matches_key(&i.notes, &f.key));
     }
     out
 }
@@ -617,12 +654,43 @@ fn copy_dir(src: &Path, dst: &Path, skipped: &mut u32) {
     }
 }
 
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(c) = std::fs::canonicalize(cur) {
+            let mut out = c;
+            for part in missing.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name() else {
+            return path.to_path_buf();
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return path.to_path_buf();
+        };
+        cur = parent;
+    }
+}
+
 fn copy_item(src_game: &Path, dst_game: &Path, rel: &str, skipped: &mut u32) {
     let from = src_game.join(rel);
     let to = dst_game.join(rel);
-    if from.is_dir() {
+    let Ok(meta) = std::fs::symlink_metadata(&from) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
         copy_dir(&from, &to, skipped);
-    } else if from.is_file() {
+    } else if meta.is_file() {
         if let Some(p) = to.parent() {
             let _ = std::fs::create_dir_all(p);
         }
@@ -641,6 +709,12 @@ pub fn import_found(store: &Store, f: &Found, o: &ImportOpts, sink: &dyn EventSi
     if !src.is_dir() {
         return Err(anyhow!("The folder {} no longer exists", src.display()));
     }
+    let src_canon = canonicalize_best_effort(&src);
+    let instances_canon = canonicalize_best_effort(&store.paths.instances());
+    if instances_canon.starts_with(&src_canon) || src_canon.starts_with(&instances_canon) {
+        return Err(anyhow!("The SM Craft folder overlaps the source folder"));
+    }
+
     let mut settings = store.load_settings();
     if !settings.groups.iter().any(|g| g == "Imported") {
         settings.groups.push("Imported".into());
@@ -650,12 +724,20 @@ pub fn import_found(store: &Store, f: &Found, o: &ImportOpts, sink: &dyn EventSi
     inst.loader = f.loader.clone();
     inst.loader_version = f.loader_version.clone();
     inst.notes = format!("Imported from {}: {}", f.launcher, f.key);
-    store.save_instance(&inst)?;
+    if let Err(e) = store.save_instance(&inst) {
+        let _ = store.delete_instance(&inst.id);
+        return Err(e);
+    }
 
     let dst = store.paths.game_dir(&inst.id);
-    std::fs::create_dir_all(&dst)?;
-    if dst.starts_with(&src) {
+    let dst_canon = canonicalize_best_effort(&dst);
+    if dst_canon.starts_with(&src_canon) {
+        let _ = store.delete_instance(&inst.id);
         return Err(anyhow!("The SM Craft folder is inside the source folder"));
+    }
+    if let Err(e) = std::fs::create_dir_all(&dst) {
+        let _ = store.delete_instance(&inst.id);
+        return Err(e.into());
     }
     let mut items: Vec<&str> = vec![];
     if o.mods {
@@ -743,19 +825,41 @@ mod tests {
         assert_eq!(inst.group, "Imported");
         assert!(inst.notes.contains(&f.key));
         assert!(src.join("options.txt").is_file(), "the original is untouched");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&store.paths.root);
     }
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, val: &Path) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn prism_instance_is_found() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tmp("prism");
         let inst = home.join("instances/Cool");
         std::fs::create_dir_all(inst.join(".minecraft/mods")).unwrap();
         std::fs::write(inst.join("instance.cfg"), "name=Cool Pack\n").unwrap();
         std::fs::write(inst.join("mmc-pack.json"), r#"{"components":[{"uid":"net.minecraft","version":"1.21.4"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.9"}]}"#).unwrap();
-        std::env::set_var("APPDATA", &home);
+        let _env = EnvGuard::set("APPDATA", &home);
         std::fs::rename(home.join("instances"), {
             std::fs::create_dir_all(home.join("PrismLauncher")).unwrap();
             home.join("PrismLauncher/instances")
@@ -765,6 +869,8 @@ mod tests {
         prism_family(&mut out);
         let f = out.iter().find(|f| f.name == "Cool Pack").expect("found");
         assert_eq!((f.mc_version.as_str(), f.loader.as_str(), f.loader_version.as_str()), ("1.21.4", "fabric", "0.16.9"));
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -794,11 +900,12 @@ mod tests {
         .unwrap();
         let (mc2, loader2, lv2) = infer_from_logs(&game).expect("log inferred");
         assert_eq!((mc2.as_str(), loader2.as_str(), lv2.as_str()), ("1.20.1", "quilt", "0.26.0"));
+        let _ = std::fs::remove_dir_all(&game);
     }
 
     #[test]
     fn atlauncher_and_gdlauncher_are_found() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tmp("atl-gd");
         let atl = home.join("ATLauncher/instances/SkyFactory");
         std::fs::create_dir_all(atl.join("mods")).unwrap();
@@ -816,7 +923,7 @@ mod tests {
         )
         .unwrap();
 
-        std::env::set_var("APPDATA", &home);
+        let _env = EnvGuard::set("APPDATA", &home);
         let mut out = vec![];
         atlauncher(&mut out);
         gdlauncher_ftb_technic(&mut out);
@@ -826,5 +933,15 @@ mod tests {
 
         let g = out.iter().find(|f| f.launcher == "GDLauncher" && f.name == "Cobble").expect("GDLauncher found");
         assert_eq!((g.mc_version.as_str(), g.loader.as_str(), g.loader_version.as_str()), ("1.21.1", "neoforge", "21.1.50"));
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn already_imported_key_does_not_substring_match() {
+        let key = "Prism|/tmp/Pack|Pack";
+        assert!(note_matches_key("Imported from Prism: Prism|/tmp/Pack|Pack", key));
+        assert!(note_matches_key("Imported from Prism: Prism|/tmp/Pack|Pack (3 files could not be copied, they may have been in use)", key));
+        assert!(!note_matches_key("Imported from Prism: Prism|/tmp/Pack|Pack2", key));
     }
 }

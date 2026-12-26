@@ -1,30 +1,248 @@
-//! Penumbra look: deep obsidian field, hairline borders, bone text, cyan beacon.
+//! Pure OLED black (#000000) glassmorphism theme with two independent live-customizable colors:
+//! 1. Element / Accent color (`accent()`) — active controls, buttons, dock bar, cursor glow.
+//! 2. Glass Glow / Rim color (`glass_glow()`) — faded opposite-corner rim highlights, diagonal glass sheen, and ambient orb rims.
 use iced::widget::{button, container, text_input};
-use iced::{Background, Border, Color, Theme};
+use iced::{Background, Border, Color, Element, Length, Theme};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-pub const OBSIDIAN: Color = Color::from_rgb(0.031, 0.039, 0.063); // #080a10
-#[allow(dead_code)]
-pub const SURFACE: Color = Color::from_rgb(0.063, 0.075, 0.106); // #10131b
-pub const SURFACE_HI: Color = Color::from_rgb(0.094, 0.110, 0.149); // #181c26
-pub const HAIRLINE: Color = Color::from_rgb(0.133, 0.157, 0.208); // #222835
-pub const BONE: Color = Color::from_rgb(0.953, 0.945, 0.922); // #f3f1eb
-pub const MUTED: Color = Color::from_rgb(0.690, 0.725, 0.800); // #b0b9cc
-pub const DIM: Color = Color::from_rgb(0.467, 0.510, 0.604); // #77829a
-pub const CYAN: Color = Color::from_rgb(0.220, 0.741, 0.973); // #38bdf8
-pub const DANGER: Color = Color::from_rgb(0.957, 0.247, 0.369); // #f43f5e
-pub const WARN: Color = Color::from_rgb(0.984, 0.749, 0.141); // #fbbf24
-pub const OK: Color = Color::from_rgb(0.204, 0.827, 0.600); // #34d399
-pub const BORDER_HI: Color = Color { r: 0.910, g: 0.898, b: 0.863, a: 0.28 };
+/// Quick accent presets for the element/accent color selector.
+pub const ACCENT_PRESETS: [(&str, &str); 8] = [
+    ("#38bdf8", "Cyan"),
+    ("#ffffff", "White"),
+    ("#34d399", "Emerald"),
+    ("#a78bfa", "Violet"),
+    ("#fbbf24", "Amber"),
+    ("#fb7185", "Rose"),
+    ("#60a5fa", "Blue"),
+    ("#f97316", "Orange"),
+];
+
+/// Quick presets for the separate opposite-corner glass glow / rim highlight selector.
+pub const GLOW_PRESETS: [(&str, &str); 8] = [
+    ("#ffffff", "White"),
+    ("#bae6fd", "Ice"),
+    ("#cbd5e1", "Silver"),
+    ("#fecdd3", "Rose"),
+    ("#a7f3d0", "Mint"),
+    ("#ddd6fe", "Violet"),
+    ("#fde68a", "Gold"),
+    ("#67e8f9", "Cyan"),
+];
+
+// Default element accent: crisp Cyan (#38bdf8)
+static ACC_R: AtomicU8 = AtomicU8::new(0x38);
+static ACC_G: AtomicU8 = AtomicU8::new(0xbd);
+static ACC_B: AtomicU8 = AtomicU8::new(0xf8);
+
+// Default glass glow / rim highlight: crisp White (#ffffff)
+static GLOW_R: AtomicU8 = AtomicU8::new(0xff);
+static GLOW_G: AtomicU8 = AtomicU8::new(0xff);
+static GLOW_B: AtomicU8 = AtomicU8::new(0xff);
+
+/// Parses `#RRGGBB` or `RRGGBB`.
+pub fn parse_hex(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+/// Applies a live accent color (`#RRGGBB`). Returns true if parsed cleanly.
+pub fn set_accent(hex: &str) -> bool {
+    if let Some([r, g, b]) = parse_hex(hex) {
+        ACC_R.store(r, Ordering::Relaxed);
+        ACC_G.store(g, Ordering::Relaxed);
+        ACC_B.store(b, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn accent_rgb() -> [u8; 3] {
+    [
+        ACC_R.load(Ordering::Relaxed),
+        ACC_G.load(Ordering::Relaxed),
+        ACC_B.load(Ordering::Relaxed),
+    ]
+}
+
+pub fn accent() -> Color {
+    let [r, g, b] = accent_rgb();
+    Color::from_rgb8(r, g, b)
+}
+
+/// Applies a live glass glow / rim highlight color (`#RRGGBB`). Returns true if parsed cleanly.
+pub fn set_glass_glow(hex: &str) -> bool {
+    if let Some([r, g, b]) = parse_hex(hex) {
+        GLOW_R.store(r, Ordering::Relaxed);
+        GLOW_G.store(g, Ordering::Relaxed);
+        GLOW_B.store(b, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn glass_glow_rgb() -> [u8; 3] {
+    [
+        GLOW_R.load(Ordering::Relaxed),
+        GLOW_G.load(Ordering::Relaxed),
+        GLOW_B.load(Ordering::Relaxed),
+    ]
+}
+
+pub fn glass_glow() -> Color {
+    let [r, g, b] = glass_glow_rgb();
+    Color::from_rgb8(r, g, b)
+}
+
+/// Diagonal glassmorphism fill gradient: darkened bottom-left fading smoothly to a lighter lit tone at top-right.
+pub fn glass_fill_gradient(depth: u8) -> Background {
+    let g = glass_glow();
+    let (dark_base, mid_base, light_base, dark_a, light_a, tint_amt) = match depth {
+        0 => (0.012, 0.045, 0.095, 0.80, 0.62, 0.10),
+        1 => (0.018, 0.062, 0.132, 0.86, 0.66, 0.12),
+        _ => (0.028, 0.082, 0.165, 0.90, 0.72, 0.13),
+    };
+    let dark = Color::from_rgba(dark_base, dark_base, dark_base + 0.004, dark_a);
+    let mid = Color::from_rgba(
+        mid_base + g.r * (tint_amt * 0.35),
+        mid_base + g.g * (tint_amt * 0.35),
+        mid_base + g.b * (tint_amt * 0.35),
+        (dark_a + light_a) * 0.5,
+    );
+    let lit = Color::from_rgba(
+        (light_base + g.r * tint_amt).min(1.0),
+        (light_base + g.g * tint_amt).min(1.0),
+        (light_base + g.b * tint_amt).min(1.0),
+        light_a,
+    );
+    let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_4))
+        .add_stop(0.0, dark)
+        .add_stop(0.52, mid)
+        .add_stop(1.0, lit);
+    Background::Gradient(iced::Gradient::Linear(grad))
+}
+
+/// 1px opposite-corner faded rim gradient (`bottom-left` and `top-right` bright glow fading cleanly to transparent in the middle).
+pub fn glass_rim_bg() -> Background {
+    let g = glass_glow();
+    let bright = Color { a: 0.72, ..g };
+    let soft = Color { a: 0.14, ..g };
+    let fade = Color { a: 0.03, ..g };
+    let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_4))
+        .add_stop(0.0, bright)
+        .add_stop(0.20, soft)
+        .add_stop(0.50, fade)
+        .add_stop(0.80, soft)
+        .add_stop(1.0, bright);
+    Background::Gradient(iced::Gradient::Linear(grad))
+}
+
+/// Wraps content in a genuine dual-corner glowing glassmorphism frame (razor-sharp 1px faded opposite-corner rim + diagonal dark-to-light fill).
+pub fn glass_frame<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    pad: impl Into<iced::Padding>,
+    radius: f32,
+) -> Element<'a, M> {
+    let inner_r = (radius - 1.0).max(1.0);
+    let inner = container(content)
+        .padding(pad)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(glass_fill_gradient(1)),
+            border: Border { radius: inner_r.into(), ..Default::default() },
+            ..Default::default()
+        });
+    container(inner)
+        .padding(1)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(glass_rim_bg()),
+            border: Border { radius: radius.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Same as `glass_frame`, filling both width and height (for sidebars and detail panes).
+pub fn glass_frame_fill<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    pad: impl Into<iced::Padding>,
+    radius: f32,
+) -> Element<'a, M> {
+    let inner_r = (radius - 1.0).max(1.0);
+    let inner = container(content)
+        .padding(pad)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(glass_fill_gradient(1)),
+            border: Border { radius: inner_r.into(), ..Default::default() },
+            ..Default::default()
+        });
+    container(inner)
+        .padding(1)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(glass_rim_bg()),
+            border: Border { radius: radius.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Inverted text color with maximum legibility on top of the solid accent color.
+pub fn on_accent() -> Color {
+    let [r, g, b] = accent_rgb();
+    // Relative perceived luminance (sRGB approximation)
+    let lum = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+    if lum > 130.0 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+
+/// Stepped pure-neutral dark surfaces above true OLED black (`#000000`).
+/// Each nested layer steps cleanly lighter than its parent with zero blue/white frost.
+pub fn glass_level(level: u8, alpha: f32) -> Color {
+    let v = match level {
+        0 => 0.0,   // #000000 pure black canvas
+        1 => 0.043, // #0b0b0b panel / card
+        2 => 0.078, // #141414 nested tile / box
+        3 => 0.118, // #1e1e1e chip / idle control
+        _ => 0.165, // #2a2a2a hover lift
+    };
+    Color::from_rgba(v, v, v, alpha)
+}
+
+pub const PURE_BLACK: Color = Color::BLACK;
+pub const BONE: Color = Color::from_rgb(0.95, 0.95, 0.95);
+pub const MUTED: Color = Color::from_rgb(0.64, 0.64, 0.66);
+pub const DIM: Color = Color::from_rgb(0.42, 0.42, 0.45);
+pub const HAIRLINE: Color = Color::from_rgb(0.145, 0.145, 0.155);
+pub const BORDER_HI: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.24 };
+pub const CYAN: Color = Color::from_rgb(0.220, 0.741, 0.973);
+pub const DANGER: Color = Color::from_rgb(0.957, 0.247, 0.369);
+pub const WARN: Color = Color::from_rgb(0.984, 0.749, 0.141);
+pub const OK: Color = Color::from_rgb(0.204, 0.827, 0.600);
 
 pub fn penumbra() -> Theme {
     Theme::custom(
-        "Penumbra".to_string(),
+        "SM OLED".to_string(),
         iced::theme::Palette {
-            background: OBSIDIAN,
+            background: PURE_BLACK,
             text: BONE,
-            primary: CYAN,
+            primary: accent(),
             success: OK,
-            warning: Color::from_rgb(0.96, 0.78, 0.30),
+            warning: WARN,
             danger: DANGER,
         },
     )
@@ -34,195 +252,221 @@ fn border(color: Color, radius: f32) -> Border {
     Border { color, width: 1.0, radius: radius.into() }
 }
 
-pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.105 };
-pub const INDIGO: Color = Color::from_rgb(0.388, 0.400, 0.945); // #6366f1
-
-fn vgrad(top: Color, bottom: Color) -> Background {
-    Background::Gradient(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, top).add_stop(1.0, bottom)))
-}
-
-/// Diagonal accent gradient (cyan to indigo) used by primary actions.
 pub fn accent_bg() -> Background {
-    Background::Gradient(iced::Gradient::Linear(
-        iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_4 * 3.0)).add_stop(0.0, CYAN).add_stop(1.0, INDIGO),
-    ))
+    Background::Color(accent())
 }
 
-/// A raised glass card: deep gradient with a soft edge.
+/// Layer 1 — diagonal smoky glass panel with crisp subtle rim.
 pub fn panel(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.96), Color::from_rgba(0.047, 0.063, 0.102, 0.98))),
-        border: border(EDGE, 14.0),
+        background: Some(glass_fill_gradient(1)),
+        border: border(Color { a: 0.18, ..glass_glow() }, 14.0),
         ..Default::default()
     }
 }
 
-/// A smaller inner tile inside a card.
+/// Layer 2 — nested glass tile (distinctly lighter diagonal tone).
 pub fn tile(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.045 })),
-        border: border(EDGE, 10.0),
+        background: Some(glass_fill_gradient(2)),
+        border: border(Color { a: 0.14, ..glass_glow() }, 10.0),
         ..Default::default()
     }
 }
 
+/// Layer 3 — subtle pill/chip (distinctly lighter than tile, borderless).
 pub fn chip(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 })),
-        border: border(EDGE, 999.0),
+        background: Some(Background::Color(glass_level(3, 0.95))),
+        border: border(Color::TRANSPARENT, 999.0),
         ..Default::default()
     }
 }
 
 pub fn chip_accent(_: &Theme) -> container::Style {
+    let a = accent();
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.22, 0.74, 0.97, 0.16))),
-        border: border(Color::from_rgba(0.22, 0.74, 0.97, 0.55), 999.0),
-        ..Default::default()
-    }
-}
-
-pub fn bar(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.047, 0.063, 0.102, 0.9))),
-        border: border(EDGE, 12.0),
+        background: Some(Background::Color(Color { a: 0.16, ..a })),
+        border: border(Color { a: 0.42, ..a }, 999.0),
         ..Default::default()
     }
 }
 
 pub fn toast(ok: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| {
-        let c = if ok { Color::from_rgb(0.20, 0.83, 0.60) } else { DANGER };
+        let c = if ok { accent() } else { DANGER };
         container::Style {
-            background: Some(Background::Color(Color::from_rgb(0.055, 0.075, 0.12))),
-            border: Border { color: c, width: 1.0, radius: 10.0.into() },
-            shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+            background: Some(Background::Color(glass_level(2, 0.98))),
+            border: border(Color { a: 0.65, ..c }, 10.0),
             ..Default::default()
         }
     }
 }
 
 pub fn scrim(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))), ..Default::default() }
-}
-
-pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(Background::Color(c)), border: Border { radius: 999.0.into(), ..Default::default() }, ..Default::default() }
-}
-
-/// Banner behind an instance card: a dusk gradient picked from the instance id.
-#[allow(dead_code)]
-pub fn banner_bg(seed: &str) -> impl Fn(&Theme) -> container::Style {
-    let h = seed.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    let (a, b) = match h % 4 {
-        0 => (Color::from_rgb(0.13, 0.09, 0.27), Color::from_rgb(0.86, 0.36, 0.33)), // dusk
-        1 => (Color::from_rgb(0.17, 0.11, 0.07), Color::from_rgb(0.85, 0.62, 0.30)), // desert
-        2 => (Color::from_rgb(0.05, 0.13, 0.25), Color::from_rgb(0.28, 0.62, 0.78)), // ocean
-        _ => (Color::from_rgb(0.07, 0.17, 0.14), Color::from_rgb(0.40, 0.72, 0.45)), // meadow
-    };
-    let dim = |c: Color, k: f32| Color::from_rgb(c.r * k, c.g * k, c.b * k);
-    let (a, b) = (dim(a, 0.8), dim(b, 0.5));
-    move |_| container::Style { background: Some(vgrad(a, b)), border: border(EDGE, 10.0), ..Default::default() }
-}
-
-pub fn rail(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.96), Color::from_rgba(0.047, 0.063, 0.102, 0.98))),
-        border: border(EDGE, 18.0),
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.78))),
         ..Default::default()
     }
 }
 
-/// A dock button: icon over a small label. Active = accent gradient.
+pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        border: Border { radius: 999.0.into(), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// Dock button: clean hover lift; active uses inverted accent tint.
 pub fn dock_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
-        let mut st = button::Style { background: None, text_color: MUTED, border: border(Color::TRANSPARENT, 12.0), ..Default::default() };
+        let a = accent();
+        let hover = matches!(s, button::Status::Hovered);
+        let pressed = matches!(s, button::Status::Pressed);
         if active {
-            st.background = Some(accent_bg());
-            st.text_color = Color::WHITE;
-            st.shadow = iced::Shadow { color: Color::from_rgba(0.22, 0.74, 0.97, 0.35), offset: iced::Vector::new(0.0, 2.0), blur_radius: 14.0 };
-        } else if matches!(s, button::Status::Hovered | button::Status::Pressed) {
-            st.background = Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.07 }));
-            st.text_color = BONE;
+            button::Style {
+                background: Some(Background::Color(Color { a: 0.18, ..a })),
+                text_color: Color::WHITE,
+                border: border(Color::TRANSPARENT, 10.0),
+                ..Default::default()
+            }
+        } else if pressed {
+            button::Style {
+                background: Some(Background::Color(glass_level(3, 1.0))),
+                text_color: Color::WHITE,
+                border: border(Color::TRANSPARENT, 10.0),
+                ..Default::default()
+            }
+        } else if hover {
+            button::Style {
+                background: Some(Background::Color(glass_level(2, 1.0))),
+                text_color: Color::WHITE,
+                border: border(Color { a: 0.25, ..a }, 10.0),
+                ..Default::default()
+            }
+        } else {
+            button::Style {
+                background: None,
+                text_color: MUTED,
+                border: border(Color::TRANSPARENT, 10.0),
+                ..Default::default()
+            }
         }
-        st
     }
 }
 
 pub fn pill_btn(_: &Theme, s: button::Status) -> button::Style {
-    let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
+    let a = accent();
+    let hover = matches!(s, button::Status::Hovered);
+    let pressed = matches!(s, button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: if hover { 0.10 } else { 0.05 } })),
-        text_color: if hover { BONE } else { MUTED },
-        border: border(EDGE, 10.0),
+        background: Some(Background::Color(if pressed { glass_level(4, 1.0) } else if hover { glass_level(3, 1.0) } else { glass_level(2, 0.9) })),
+        text_color: if hover || pressed { Color::WHITE } else { MUTED },
+        border: border(if hover { Color { a: 0.45, ..a } } else { Color::TRANSPARENT }, 10.0),
         ..Default::default()
     }
 }
 
 pub fn banner(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.95, 0.35, 0.40, 0.14))),
-        border: border(Color::from_rgba(0.95, 0.35, 0.40, 0.5), 8.0),
-        ..Default::default()
-    }
-}
-
-pub fn info(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.22, 0.74, 0.97, 0.12))),
-        border: border(Color::from_rgba(0.22, 0.74, 0.97, 0.45), 8.0),
+        background: Some(Background::Color(Color::from_rgba(0.95, 0.25, 0.37, 0.14))),
+        border: border(Color::from_rgba(0.95, 0.25, 0.37, 0.48), 8.0),
         ..Default::default()
     }
 }
 
 fn btn(bg: Color, fg: Color, line: Color, status: button::Status) -> button::Style {
+    let a = accent();
     let bg = match status {
-        button::Status::Hovered => Color { r: (bg.r + 0.05).min(1.0), g: (bg.g + 0.05).min(1.0), b: (bg.b + 0.06).min(1.0), a: bg.a },
-        button::Status::Pressed => Color { r: bg.r * 0.9, g: bg.g * 0.9, b: bg.b * 0.9, a: bg.a },
+        button::Status::Hovered if bg.a == 0.0 => glass_level(2, 1.0),
+        button::Status::Pressed if bg.a == 0.0 => glass_level(3, 1.0),
+        button::Status::Hovered => Color { r: (bg.r + 0.05).min(1.0), g: (bg.g + 0.05).min(1.0), b: (bg.b + 0.05).min(1.0), a: bg.a },
+        button::Status::Pressed => Color { r: bg.r * 0.88, g: bg.g * 0.88, b: bg.b * 0.88, a: bg.a },
         button::Status::Disabled => Color { a: bg.a * 0.45, ..bg },
         _ => bg,
     };
-    let fg = if matches!(status, button::Status::Disabled) { Color { a: 0.5, ..fg } } else { fg };
+    let fg = if matches!(status, button::Status::Disabled) { Color { a: 0.48, ..fg } } else { fg };
+    let line = if matches!(status, button::Status::Hovered) && line.a == 0.0 { Color { a: 0.25, ..a } } else { line };
     button::Style { background: Some(Background::Color(bg)), text_color: fg, border: border(line, 8.0), ..Default::default() }
 }
 
+/// Solid inverted primary button (accent fill + high-contrast black/white ink).
 pub fn primary(_: &Theme, s: button::Status) -> button::Style {
-    let mut st = btn(CYAN, Color::WHITE, Color::TRANSPARENT, s);
-    st.background = Some(accent_bg());
-    if matches!(s, button::Status::Hovered) {
-        st.shadow = iced::Shadow { color: Color::from_rgba(0.22, 0.74, 0.97, 0.45), offset: iced::Vector::new(0.0, 0.0), blur_radius: 16.0 };
+    let a = accent();
+    let fg = on_accent();
+    let off = matches!(s, button::Status::Disabled);
+    let hover = matches!(s, button::Status::Hovered);
+    let pressed = matches!(s, button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if off { Color { a: 0.35, ..a } } else if pressed { Color { a: 0.82, ..a } } else { a })),
+        text_color: if off { Color { a: 0.55, ..fg } } else { fg },
+        border: border(if hover { Color::WHITE } else { Color::TRANSPARENT }, 8.0),
+        shadow: if hover { iced::Shadow { color: Color { a: 0.42, ..a }, offset: iced::Vector::new(0.0, 0.0), blur_radius: 14.0 } } else { iced::Shadow::default() },
+        ..Default::default()
     }
-    if matches!(s, button::Status::Disabled) {
-        st.text_color = Color { a: 0.55, ..Color::WHITE };
-    }
-    st
 }
+
 pub fn secondary(_: &Theme, s: button::Status) -> button::Style {
-    btn(SURFACE_HI, BONE, HAIRLINE, s)
+    btn(glass_level(2, 1.0), BONE, Color::TRANSPARENT, s)
 }
+
 pub fn danger(_: &Theme, s: button::Status) -> button::Style {
-    btn(Color::from_rgba(0.95, 0.35, 0.40, 0.18), DANGER, Color::from_rgba(0.95, 0.35, 0.40, 0.55), s)
+    btn(Color::from_rgba(0.957, 0.247, 0.369, 0.16), DANGER, Color::TRANSPARENT, s)
 }
-/// Left-rail / list row.
+
 pub fn row_btn(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
+        let a = accent();
+        let hover = matches!(s, button::Status::Hovered);
+        let pressed = matches!(s, button::Status::Pressed);
         if active {
-            btn(Color::from_rgba(0.22, 0.74, 0.97, 0.14), CYAN, Color::from_rgba(0.22, 0.74, 0.97, 0.5), s)
+            button::Style {
+                background: Some(Background::Color(Color { a: 0.16, ..a })),
+                text_color: Color::WHITE,
+                border: border(Color { a: 0.40, ..a }, 8.0),
+                ..Default::default()
+            }
+        } else if pressed {
+            button::Style {
+                background: Some(Background::Color(glass_level(3, 1.0))),
+                text_color: Color::WHITE,
+                border: border(Color::TRANSPARENT, 8.0),
+                ..Default::default()
+            }
+        } else if hover {
+            button::Style {
+                background: Some(Background::Color(glass_level(2, 1.0))),
+                text_color: Color::WHITE,
+                border: border(Color { a: 0.22, ..a }, 8.0),
+                ..Default::default()
+            }
         } else {
-            btn(Color::TRANSPARENT, BONE, Color::TRANSPARENT, s)
+            button::Style {
+                background: None,
+                text_color: BONE,
+                border: border(Color::TRANSPARENT, 8.0),
+                ..Default::default()
+            }
         }
     }
 }
 
 pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let a = accent();
     let mut st = text_input::default(theme, status);
-    st.background = Background::Color(OBSIDIAN);
+    let disabled = matches!(status, text_input::Status::Disabled);
+    st.background = Background::Color(if disabled { glass_level(1, 0.5) } else { glass_level(2, 0.92) });
     st.border = border(
-        if matches!(status, text_input::Status::Focused { .. }) { CYAN } else { HAIRLINE },
+        match status {
+            text_input::Status::Focused { .. } => a,
+            text_input::Status::Hovered => BORDER_HI,
+            _ => Color::TRANSPARENT,
+        },
         8.0,
     );
-    st.value = BONE;
-    st.placeholder = MUTED;
+    st.value = if disabled { Color { a: 0.5, ..BONE } } else { BONE };
+    st.placeholder = DIM;
     st
 }
 
@@ -230,46 +474,30 @@ pub fn bold() -> iced::Font {
     iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT }
 }
 
-/// Dark-to-clear wash laid over a hero image so text stays readable.
-#[allow(dead_code)]
-pub fn hero_wash(_: &Theme) -> container::Style {
+// ---- Play page
+
+pub fn scrim_h(_: &Theme) -> container::Style {
     let g = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(0.0, Color::from_rgba(0.03, 0.04, 0.07, 0.94))
-        .add_stop(0.55, Color::from_rgba(0.03, 0.04, 0.07, 0.72))
-        .add_stop(1.0, Color::from_rgba(0.03, 0.04, 0.07, 0.40));
-    container::Style { background: Some(Background::Gradient(iced::Gradient::Linear(g))), border: border(EDGE, 16.0), ..Default::default() }
-}
-
-#[allow(dead_code)]
-pub fn label_caps(_: &Theme) -> container::Style {
-    container::Style::default()
-}
-
-// ---- Play page (ported 1:1 from app.css)
-pub fn hero_frame(_: &Theme) -> container::Style {
+        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.94))
+        .add_stop(0.56, Color::from_rgba(0.0, 0.0, 0.0, 0.58))
+        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.88));
     container::Style {
-        background: Some(vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.94), Color::from_rgba(0.047, 0.063, 0.102, 0.97))),
-        border: border(BORDER_HI, 18.0),
+        background: Some(Background::Gradient(iced::Gradient::Linear(g))),
+        border: Border { radius: 15.0.into(), ..Default::default() },
         ..Default::default()
     }
 }
 
-/// linear-gradient(100deg, .92 -> .54 @56% -> .84)
-pub fn scrim_h(_: &Theme) -> container::Style {
-    let g = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(0.0, Color::from_rgba(0.031, 0.039, 0.063, 0.92))
-        .add_stop(0.56, Color::from_rgba(0.039, 0.055, 0.094, 0.54))
-        .add_stop(1.0, Color::from_rgba(0.031, 0.039, 0.063, 0.84));
-    container::Style { background: Some(Background::Gradient(iced::Gradient::Linear(g))), ..Default::default() }
-}
-
-/// linear-gradient(180deg, white .04 -> clear @28% -> .78)
 pub fn scrim_v(_: &Theme) -> container::Style {
     let g = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.04))
-        .add_stop(0.28, Color::TRANSPARENT)
-        .add_stop(1.0, Color::from_rgba(0.031, 0.039, 0.063, 0.78));
-    container::Style { background: Some(Background::Gradient(iced::Gradient::Linear(g))), ..Default::default() }
+        .add_stop(0.0, Color::TRANSPARENT)
+        .add_stop(0.45, Color::TRANSPARENT)
+        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.84));
+    container::Style {
+        background: Some(Background::Gradient(iced::Gradient::Linear(g))),
+        border: Border { radius: 15.0.into(), ..Default::default() },
+        ..Default::default()
+    }
 }
 
 pub fn pill_live(_: &Theme) -> container::Style {
@@ -278,11 +506,15 @@ pub fn pill_live(_: &Theme) -> container::Style {
 
 pub fn launch_cta(stop: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
+        let a = if stop { DANGER } else { accent() };
+        let fg = if stop { Color::WHITE } else { on_accent() };
         let hover = matches!(s, button::Status::Hovered);
+        let pressed = matches!(s, button::Status::Pressed);
         button::Style {
-            background: Some(if stop { Background::Color(DANGER) } else { accent_bg() }),
-            text_color: Color::WHITE,
-            border: border(Color { r: 0.910, g: 0.898, b: 0.863, a: if hover { 0.6 } else { 0.34 } }, 12.0),
+            background: Some(Background::Color(if pressed { Color { a: 0.84, ..a } } else { a })),
+            text_color: fg,
+            border: border(if hover { Color::WHITE } else { Color::TRANSPARENT }, 10.0),
+            shadow: if hover { iced::Shadow { color: Color { a: 0.45, ..a }, offset: iced::Vector::new(0.0, 0.0), blur_radius: 16.0 } } else { iced::Shadow::default() },
             ..Default::default()
         }
     }
@@ -292,49 +524,60 @@ pub fn dock_pill(_: &Theme, s: button::Status) -> button::Style {
     let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
     let off = matches!(s, button::Status::Disabled);
     button::Style {
-        background: Some(Background::Color(if hover { Color::from_rgba(0.075, 0.094, 0.149, 0.92) } else { Color::from_rgba(0.039, 0.051, 0.086, 0.72) })),
-        text_color: if hover { BONE } else if off { Color { a: 0.45, ..MUTED } } else { MUTED },
-        border: border(if hover { BORDER_HI } else { EDGE }, 8.0),
+        background: Some(Background::Color(if hover { glass_level(3, 0.94) } else { glass_level(2, 0.82) })),
+        text_color: if hover { Color::WHITE } else if off { Color { a: 0.45, ..MUTED } } else { MUTED },
+        border: border(if hover { Color { a: 0.45, ..accent() } } else { Color::TRANSPARENT }, 8.0),
         ..Default::default()
     }
 }
 
-/// Small bordered button on the panel2 fill (Change Skin / Reset).
 pub fn mini_btn(_: &Theme, s: button::Status) -> button::Style {
     let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.055 })),
-        text_color: if hover { BONE } else { MUTED },
-        border: border(if hover { CYAN } else { EDGE }, 6.0),
+        background: Some(Background::Color(if hover { glass_level(3, 0.95) } else { glass_level(2, 0.88) })),
+        text_color: if hover { Color::WHITE } else { MUTED },
+        border: border(if hover { accent() } else { Color::TRANSPARENT }, 6.0),
         ..Default::default()
     }
 }
 
-/// Section-header button ("Manage All").
 pub fn sec_btn(_: &Theme, s: button::Status) -> button::Style {
     let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.94), Color::from_rgba(0.047, 0.063, 0.102, 0.97))),
-        text_color: BONE,
-        border: border(if hover { CYAN } else { EDGE }, 7.0),
+        background: Some(Background::Color(if hover { glass_level(3, 0.94) } else { glass_level(2, 0.88) })),
+        text_color: if hover { Color::WHITE } else { BONE },
+        border: border(if hover { accent() } else { Color::TRANSPARENT }, 7.0),
         ..Default::default()
     }
 }
 
 pub fn avatar_card(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.043, 0.055, 0.094, 0.88))), border: border(EDGE, 14.0), ..Default::default() }
+    container::Style {
+        background: Some(Background::Color(glass_level(2, 0.86))),
+        border: border(Color::TRANSPARENT, 12.0),
+        ..Default::default()
+    }
 }
 
 pub fn stat_tile(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.055 })), border: border(EDGE, 8.0), ..Default::default() }
+    container::Style {
+        background: Some(Background::Color(glass_level(3, 0.92))),
+        border: border(Color::TRANSPARENT, 8.0),
+        ..Default::default()
+    }
 }
 
 pub fn tag_chip(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.055, 0.075, 0.125, 0.86))), border: border(EDGE, 6.0), ..Default::default() }
+    container::Style {
+        background: Some(Background::Color(glass_level(3, 0.90))),
+        border: border(Color::TRANSPARENT, 6.0),
+        ..Default::default()
+    }
 }
 
 pub fn kind_badge(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.22, 0.74, 0.97, 0.18))), border: border(Color::TRANSPARENT, 4.0), ..Default::default() }
+    let a = accent();
+    container::Style { background: Some(Background::Color(Color { a: 0.18, ..a })), border: border(Color::TRANSPARENT, 4.0), ..Default::default() }
 }
 
 pub fn live_badge(_: &Theme) -> container::Style {
@@ -342,127 +585,141 @@ pub fn live_badge(_: &Theme) -> container::Style {
 }
 
 pub fn prof_play(_: &Theme, s: button::Status) -> button::Style {
+    let a = accent();
+    let fg = on_accent();
     let hover = matches!(s, button::Status::Hovered);
-    button::Style { background: Some(Background::Color(if hover { Color::from_rgb(0.33, 0.78, 0.98) } else { CYAN })), text_color: Color::WHITE, border: border(Color::TRANSPARENT, 9.0), ..Default::default() }
+    button::Style {
+        background: Some(Background::Color(a)),
+        text_color: fg,
+        border: border(if hover { Color::WHITE } else { Color::TRANSPARENT }, 9.0),
+        shadow: if hover { iced::Shadow { color: Color { a: 0.42, ..a }, offset: iced::Vector::new(0.0, 0.0), blur_radius: 12.0 } } else { iced::Shadow::default() },
+        ..Default::default()
+    }
 }
 
 pub fn card_border(sel: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
+        let a = accent();
         let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: None,
             text_color: BONE,
-            border: border(if sel { CYAN } else if hover { BORDER_HI } else { EDGE }, 14.0),
+            border: border(if sel { a } else if hover { Color { a: 0.45, ..a } } else { Color::TRANSPARENT }, 14.0),
             ..Default::default()
         }
     }
 }
 
 pub fn add_card(_: &Theme, s: button::Status) -> button::Style {
+    let a = accent();
     let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: None,
-        text_color: if hover { CYAN } else { MUTED },
-        border: Border { color: if hover { CYAN } else { BORDER_HI }, width: 1.5, radius: 12.0.into() },
+        background: Some(Background::Color(if hover { glass_level(2, 0.85) } else { glass_level(1, 0.6) })),
+        text_color: if hover { a } else { MUTED },
+        border: Border { color: if hover { a } else { Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
         ..Default::default()
     }
 }
 
 pub fn hairline(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(EDGE)), ..Default::default() }
+    container::Style { background: Some(Background::Color(HAIRLINE)), ..Default::default() }
 }
 
 pub fn pick(theme: &Theme, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
     let mut st = iced::widget::pick_list::default(theme, status);
-    st.background = Background::Color(Color::from_rgb(0.055, 0.075, 0.125)); // --panel-solid #0e1320
+    st.background = Background::Color(glass_level(2, 0.96));
     st.text_color = BONE;
     st.placeholder_color = MUTED;
     st.handle_color = MUTED;
-    st.border = border(if matches!(status, iced::widget::pick_list::Status::Hovered | iced::widget::pick_list::Status::Opened { .. }) { BORDER_HI } else { EDGE }, 10.0);
+    st.border = border(if matches!(status, iced::widget::pick_list::Status::Hovered | iced::widget::pick_list::Status::Opened { .. }) { accent() } else { Color::TRANSPARENT }, 8.0);
     st
 }
 
-/// Flat panel-coloured veil that stands in for CSS `opacity` on a background image.
 pub fn dim(a: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.055, 0.075, 0.125, a))), ..Default::default() }
+    move |_| container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, a))), ..Default::default() }
 }
 
-// ---- Instances page (ported from app.css: .btn .gchip .view-btn .pill .tile .details .console)
-fn white(a: f32) -> Color {
-    Color { r: 1.0, g: 1.0, b: 1.0, a }
-}
-
-/// `.btn`
 pub fn plain_btn(_: &Theme, s: button::Status) -> button::Style {
-    let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
+    let a = accent();
     let off = matches!(s, button::Status::Disabled);
+    let hover = matches!(s, button::Status::Hovered);
     let k = if off { 0.45 } else { 1.0 };
-    let (a, b) = if hover { (0.20, 0.09) } else { (0.13, 0.05) };
+    let bg = match s {
+        button::Status::Hovered => glass_level(4, 1.0),
+        button::Status::Pressed => glass_level(2, 1.0),
+        _ => glass_level(3, 0.92 * k),
+    };
     button::Style {
-        background: Some(vgrad(white(a * k), white(b * k))),
-        text_color: Color { a: k, ..BONE },
-        border: border(if hover { BORDER_HI } else { EDGE }, 10.0),
+        background: Some(Background::Color(bg)),
+        text_color: Color { a: k, ..if hover { Color::WHITE } else { BONE } },
+        border: border(if hover { Color { a: 0.45, ..a } } else { Color::TRANSPARENT }, 8.0),
         ..Default::default()
     }
 }
 
-/// `.btn.ghost`
 pub fn ghost_btn(_: &Theme, s: button::Status) -> button::Style {
-    let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
+    let off = matches!(s, button::Status::Disabled);
+    let hover = matches!(s, button::Status::Hovered);
+    let pressed = matches!(s, button::Status::Pressed);
     button::Style {
-        background: if hover { Some(Background::Color(white(0.055))) } else { None },
-        text_color: if hover { BONE } else { MUTED },
-        border: border(if hover { EDGE } else { Color::TRANSPARENT }, 10.0),
+        background: if pressed { Some(Background::Color(glass_level(3, 1.0))) } else if hover { Some(Background::Color(glass_level(2, 1.0))) } else { None },
+        text_color: if off { Color { a: 0.42, ..MUTED } } else if hover || pressed { Color::WHITE } else { MUTED },
+        border: border(Color::TRANSPARENT, 8.0),
         ..Default::default()
     }
 }
 
-/// `.btn.primary` / `.btn.danger` with the real 10px radius
 pub fn btn_primary(_: &Theme, s: button::Status) -> button::Style {
-    let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    let off = matches!(s, button::Status::Disabled);
-    button::Style {
-        background: Some(accent_bg()),
-        text_color: Color { a: if off { 0.45 } else { 1.0 }, ..Color::WHITE },
-        border: border(Color { r: 0.910, g: 0.898, b: 0.863, a: if hover { 0.56 } else { 0.32 } }, 10.0),
-        ..Default::default()
-    }
+    primary(&penumbra(), s)
 }
 
 pub fn btn_danger(_: &Theme, s: button::Status) -> button::Style {
     let off = matches!(s, button::Status::Disabled);
+    let a = if off { 0.4 } else if matches!(s, button::Status::Pressed) { 0.85 } else { 1.0 };
     button::Style {
-        background: Some(Background::Color(Color { a: if off { 0.45 } else { 1.0 }, ..DANGER })),
-        text_color: Color { a: if off { 0.45 } else { 1.0 }, ..Color::WHITE },
-        border: border(DANGER, 10.0),
+        background: Some(Background::Color(Color { a, ..DANGER })),
+        text_color: Color { a: if off { 0.5 } else { 1.0 }, ..Color::WHITE },
+        border: border(if matches!(s, button::Status::Hovered) { Color::WHITE } else { Color::TRANSPARENT }, 8.0),
         ..Default::default()
     }
 }
 
-/// `.gchip`
 pub fn gchip(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
-        let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
+        let a = accent();
+        let fg_on = on_accent();
+        let off = matches!(s, button::Status::Disabled);
+        let hover = matches!(s, button::Status::Hovered);
+        let pressed = matches!(s, button::Status::Pressed);
+        let k = if off { 0.5 } else { 1.0 };
+        let bg = if on {
+            Background::Color(Color { a: k, ..a })
+        } else if pressed {
+            Background::Color(glass_level(4, 1.0))
+        } else if hover {
+            Background::Color(glass_level(4, 0.96))
+        } else {
+            Background::Color(glass_level(3, 0.88 * k))
+        };
         button::Style {
-            background: Some(if on { Background::Color(Color::from_rgba(0.22 * 0.16 + 0.055 * 0.84, 0.74 * 0.16 + 0.075 * 0.84, 0.97 * 0.16 + 0.125 * 0.84, 1.0)) } else { vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.94), Color::from_rgba(0.047, 0.063, 0.102, 0.97)) }),
-            text_color: if on || hover { BONE } else { MUTED },
-            border: border(if on { Color { r: 0.910, g: 0.898, b: 0.863, a: 0.36 } } else if hover { BORDER_HI } else { EDGE }, 10.0),
+            background: Some(bg),
+            text_color: if on { Color { a: k, ..fg_on } } else { Color { a: k, ..if hover || pressed { Color::WHITE } else { MUTED } } },
+            border: border(if !on && hover { Color { a: 0.40, ..a } } else { Color::TRANSPARENT }, 8.0),
             ..Default::default()
         }
     }
 }
 
-/// `.view-btn`
 pub fn view_btn(on: bool, left: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let r = 10.0;
+        let r = 8.0;
         button::Style {
-            background: Some(Background::Color(if on { white(0.11) } else { Color::from_rgba(0.06, 0.08, 0.13, 0.95) })),
-            text_color: if on || hover { BONE } else { MUTED },
+            background: Some(Background::Color(if on { accent() } else if hover { glass_level(3, 1.0) } else { glass_level(2, 0.9) })),
+            text_color: if on { on_accent() } else if hover { Color::WHITE } else { MUTED },
             border: Border {
-                color: EDGE,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: if left { iced::border::Radius { top_left: r, bottom_left: r, top_right: 0.0, bottom_right: 0.0 } } else { iced::border::Radius { top_left: 0.0, bottom_left: 0.0, top_right: r, bottom_right: r } },
             },
             ..Default::default()
@@ -470,31 +727,30 @@ pub fn view_btn(on: bool, left: bool) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
-/// `.pill` (+ .warn / .error when on)
 pub fn pill(kind: &'static str, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
+        let off = matches!(s, button::Status::Disabled);
         let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let (txt, bd) = match (on, kind) {
-            (true, "warn") => (WARN, WARN),
-            (true, "error") => (DANGER, DANGER),
-            (true, _) => (BONE, Color { r: 0.910, g: 0.898, b: 0.863, a: 0.36 }),
-            _ => (if hover { BONE } else { MUTED }, if hover { BORDER_HI } else { EDGE }),
+        let k = if off { 0.45 } else { 1.0 };
+        let (bg, txt) = match (on, kind) {
+            (true, "warn") => (WARN, Color::BLACK),
+            (true, "error") => (DANGER, Color::WHITE),
+            (true, _) => (accent(), on_accent()),
+            _ => (if hover { glass_level(3, 1.0) } else { glass_level(2, 0.9) }, if hover { Color::WHITE } else { MUTED }),
         };
         button::Style {
-            background: Some(Background::Color(if on && kind == "info" { Color::from_rgba(0.22 * 0.18 + 0.047 * 0.82, 0.74 * 0.18 + 0.063 * 0.82, 0.97 * 0.18 + 0.102 * 0.82, 0.95) } else if hover { white(0.11) } else { white(0.055) })),
-            text_color: txt,
-            border: border(bd, 999.0),
+            background: Some(Background::Color(Color { a: bg.a * k, ..bg })),
+            text_color: Color { a: k, ..txt },
+            border: border(Color::TRANSPARENT, 999.0),
             ..Default::default()
         }
     }
 }
 
-/// `.ico` colour swatch behind the initials
 pub fn ico(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(Background::Color(c)), text_color: Some(Color::WHITE), border: border(Color::TRANSPARENT, 10.0), ..Default::default() }
 }
 
-/// First `#rrggbb` in a CSS-ish string, else the default green.
 pub fn css_color(s: &str) -> Color {
     s.find('#')
         .and_then(|i| s.get(i + 1..i + 7))
@@ -503,93 +759,86 @@ pub fn css_color(s: &str) -> Color {
         .unwrap_or(Color::from_rgb(0.18, 0.42, 0.27))
 }
 
-/// `.tile-group`
 pub fn group_tag(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.024, 0.039, 0.078, 0.68))), text_color: Some(Color::WHITE), border: border(white(0.14), 6.0), ..Default::default() }
+    container::Style { background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))), text_color: Some(Color::WHITE), border: border(Color::TRANSPARENT, 6.0), ..Default::default() }
 }
 
-/// green running dot (`.dot`)
 pub fn run_dot(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(OK)), border: Border { color: Color::from_rgb(0.055, 0.075, 0.125), width: 2.0, radius: 99.0.into() }, ..Default::default() }
+    container::Style { background: Some(Background::Color(OK)), border: Border { color: PURE_BLACK, width: 2.0, radius: 99.0.into() }, ..Default::default() }
 }
 
-/// `.instance-summary`, `.srv-mini-card`, `.status`, `.console .head`
 pub fn box2(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(white(0.055))), border: border(EDGE, 10.0), ..Default::default() }
+    container::Style { background: Some(glass_fill_gradient(2)), border: border(Color { a: 0.12, ..glass_glow() }, 10.0), ..Default::default() }
 }
 
 pub fn confirm_box(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.957 * 0.12 + 0.07, 0.247 * 0.12 + 0.08, 0.369 * 0.12 + 0.11, 1.0))), border: border(Color::from_rgba(0.957, 0.247, 0.369, 0.45), 10.0), ..Default::default() }
+    container::Style { background: Some(Background::Color(Color::from_rgba(0.957, 0.247, 0.369, 0.14))), border: border(Color::from_rgba(0.957, 0.247, 0.369, 0.48), 10.0), ..Default::default() }
 }
 
 pub fn diag_bad(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.957 * 0.14 + 0.07, 0.247 * 0.14 + 0.08, 0.369 * 0.14 + 0.11, 1.0))), text_color: Some(Color::from_rgb(0.996, 0.792, 0.792)), ..Default::default() }
+    container::Style { background: Some(Background::Color(Color::from_rgba(0.957, 0.247, 0.369, 0.16))), text_color: Some(Color::from_rgb(0.996, 0.792, 0.792)), border: border(Color::TRANSPARENT, 8.0), ..Default::default() }
 }
 
 pub fn console_head(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgb(0.09, 0.105, 0.145))), ..Default::default() }
+    container::Style { background: Some(Background::Color(glass_level(2, 0.96))), ..Default::default() }
 }
 
 pub fn srv_badge(online: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(if online { Color::from_rgb(0.204 * 0.22 + 0.055 * 0.78, 0.827 * 0.22 + 0.075 * 0.78, 0.6 * 0.22 + 0.125 * 0.78) } else { white(0.055) })),
+        background: Some(Background::Color(if online { Color { a: 0.20, ..OK } } else { glass_level(3, 0.9) })),
         border: border(Color::TRANSPARENT, 10.0),
         ..Default::default()
     }
 }
 
 pub fn vline(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(EDGE)), ..Default::default() }
+    container::Style { background: Some(Background::Color(HAIRLINE)), ..Default::default() }
 }
 
 pub fn console_box(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(vgrad(Color::from_rgba(0.075, 0.094, 0.149, 0.94), Color::from_rgba(0.047, 0.063, 0.102, 0.97))),
-        border: border(EDGE, 14.0),
+        background: Some(Background::Color(glass_level(1, 0.96))),
+        border: border(Color::TRANSPARENT, 12.0),
         ..Default::default()
     }
 }
 
 pub fn search_input(theme: &Theme, status: iced::widget::text_input::Status) -> iced::widget::text_input::Style {
-    let mut s = input(theme, status);
-    s.background = Background::Color(Color::from_rgba(0.024, 0.031, 0.055, 0.78));
-    s
+    input(theme, status)
 }
 
-/// `.tier` card of the FPS Booster: accent border + tint when selected.
 pub fn tier(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
+        let a = accent();
         let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let (bg, bc) = if on {
-            (Color::from_rgba(0.22, 0.74, 0.97, 0.13), CYAN)
-        } else if hover {
-            (white(0.11), BORDER_HI)
-        } else {
-            (white(0.055), EDGE)
-        };
         button::Style {
-            background: Some(Background::Color(bg)),
+            background: Some(Background::Color(if on { Color { a: 0.18, ..a } } else if hover { glass_level(3, 1.0) } else { glass_level(2, 0.92) })),
             text_color: BONE,
-            border: Border { color: bc, width: 1.0, radius: 10.0.into() },
+            border: border(if on { a } else if hover { Color { a: 0.35, ..a } } else { Color::TRANSPARENT }, 10.0),
             ..Default::default()
         }
     }
 }
 
-/// `.ram-slider`: accent filled rail and a white handle.
-pub fn slider(_: &Theme, _: iced::widget::slider::Status) -> iced::widget::slider::Style {
+pub fn slider(_: &Theme, status: iced::widget::slider::Status) -> iced::widget::slider::Style {
+    let a = accent();
+    let active = matches!(status, iced::widget::slider::Status::Hovered | iced::widget::slider::Status::Dragged);
     iced::widget::slider::Style {
-        rail: iced::widget::slider::Rail { backgrounds: (Background::Color(CYAN), Background::Color(white(0.1))), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
-        handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Circle { radius: 9.0 }, background: Background::Color(Color::WHITE), border_width: 0.0, border_color: Color::TRANSPARENT },
+        rail: iced::widget::slider::Rail { backgrounds: (Background::Color(a), Background::Color(glass_level(3, 1.0))), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
+        handle: iced::widget::slider::Handle {
+            shape: iced::widget::slider::HandleShape::Circle { radius: if active { 10.0 } else { 9.0 } },
+            background: Background::Color(if active { a } else { Color::WHITE }),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
     }
 }
 
-/// `.ram-gb-box`
 pub fn gb_box(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgb(0.055, 0.075, 0.125))), border: border(EDGE, 10.0), ..Default::default() }
+    container::Style { background: Some(Background::Color(glass_level(3, 0.96))), border: border(Color::TRANSPARENT, 10.0), ..Default::default() }
 }
 
-/// `.fps-diag`: accent-tinted info strip.
 pub fn diag_info(_: &Theme) -> container::Style {
-    container::Style { background: Some(Background::Color(Color::from_rgba(0.22, 0.74, 0.97, 0.09))), border: border(Color::from_rgba(0.22, 0.74, 0.97, 0.35), 10.0), ..Default::default() }
+    let a = accent();
+    container::Style { background: Some(Background::Color(Color { a: 0.12, ..a })), border: border(Color { a: 0.36, ..a }, 8.0), ..Default::default() }
 }

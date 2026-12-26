@@ -4,31 +4,40 @@ use crate::ops::{self, Res};
 use crate::{icons, theme};
 use iced::widget::image::Handle;
 use iced::widget::{button, checkbox, column, container, image, pick_list, row, scrollable, text, text_input, Space};
-use iced::{Color, Element, Fill, Length, Task};
+use iced::{Element, Fill, Task};
 use solocraft_core::modrinth::{self, SearchHit, SearchQuery, SearchResult};
 use solocraft_core::scan::{self, Found, ImportOpts};
 use solocraft_core::Engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+const MAX_ICONS: usize = 200;
+const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
+
 /// The common pop-up frame: title + close button, body, footer.
 pub fn frame<'a, M: Clone + 'static>(title: &'a str, on_close: M, body: Element<'a, M>, footer: Element<'a, M>, width: f32, height: f32) -> Element<'a, M> {
+    frame_closable(title, Some(on_close), body, footer, width, height)
+}
+
+/// Same as `frame`, but disables the close button when `on_close` is `None` (e.g. mid-install).
+pub fn frame_closable<'a, M: Clone + 'static>(title: &'a str, on_close: Option<M>, body: Element<'a, M>, footer: Element<'a, M>, width: f32, height: f32) -> Element<'a, M> {
     let head = row![
-        text(title).size(14).font(theme::bold()),
-        Space::new().width(Fill),
-        button(Element::<'static, M>::from(icons::icon("x", 13.0, theme::MUTED))).padding([5, 8]).style(theme::ghost_btn).on_press(on_close)
+        text(title).size(14).font(theme::bold()).width(Fill),
+        button(Element::<'static, M>::from(icons::icon("x", 13.0, theme::MUTED))).padding([5, 8]).style(theme::ghost_btn).on_press_maybe(on_close)
     ]
     .align_y(iced::Center);
     container(column![container(head).padding([12, 16]).width(Fill).style(theme::console_head), container(body).padding([10, 16]).width(Fill).height(Fill), container(footer).padding([10, 16]).width(Fill)])
-        .width(width)
-        .height(height)
+        .width(Fill)
+        .height(Fill)
+        .max_width(width)
+        .max_height(height)
         .style(theme::panel)
         .into()
 }
 
 fn btn<'a, M: Clone + 'static>(label: &'a str, icon: Option<&'static str>, m: Option<M>, style: fn(&iced::Theme, button::Status) -> button::Style) -> Element<'a, M> {
-    let c = if style as *const () as usize == theme::btn_primary as *const () as usize { Color::WHITE } else { theme::BONE };
+    let c = if style as *const () as usize == theme::btn_primary as *const () as usize { theme::on_accent() } else { theme::BONE };
     let mut r = row![].spacing(6).align_y(iced::Center);
     if let Some(i) = icon {
         let ic: Element<'static, M> = icons::icon(i, 13.0, c).into();
@@ -65,11 +74,17 @@ pub enum FMsg {
 pub enum FOut {
     None,
     Close,
-    /// Something was imported: reload the list.
+    /// Something was imported and errors remain: reload the list while keeping the dialog open.
     Reload(String),
+    /// All chosen instances imported cleanly: reload the list and close the dialog.
+    ReloadDone(String),
 }
 
 impl FoundState {
+    pub fn is_busy(&self) -> bool {
+        self.importing
+    }
+
     pub fn open(engine: &Arc<Engine>) -> (Self, Task<FMsg>) {
         let mut s = FoundState { items: vec![], sel: vec![], scanning: false, importing: false, note: None };
         let t = s.scan(engine);
@@ -85,7 +100,12 @@ impl FoundState {
 
     pub fn update(&mut self, engine: &Arc<Engine>, m: FMsg) -> (Task<FMsg>, FOut) {
         match m {
-            FMsg::Scan => return (self.scan(engine), FOut::None),
+            FMsg::Scan => {
+                if self.scanning || self.importing {
+                    return (Task::none(), FOut::None);
+                }
+                return (self.scan(engine), FOut::None);
+            }
             FMsg::Scanned(v) => {
                 self.scanning = false;
                 self.sel = v.iter().map(|f| !f.already && !f.mc_version.is_empty()).collect();
@@ -126,25 +146,34 @@ impl FoundState {
                 let ok: Vec<String> = rs.iter().filter_map(|r| r.as_ref().ok().cloned()).collect();
                 let bad: Vec<String> = rs.iter().filter_map(|r| r.as_ref().err().cloned()).collect();
                 if bad.is_empty() {
-                    return (Task::none(), FOut::Reload(format!("Imported {}", ok.join(", "))));
+                    if ok.is_empty() {
+                        self.note = Some(Err("No instances were imported".into()));
+                        return (Task::none(), FOut::None);
+                    }
+                    return (Task::none(), FOut::ReloadDone(format!("Imported {}", ok.join(", "))));
                 }
                 self.note = Some(Err(bad.join(" · ")));
                 if !ok.is_empty() {
                     return (self.scan(engine), FOut::Reload(format!("Imported {}", ok.join(", "))));
                 }
             }
-            FMsg::Close => return (Task::none(), FOut::Close),
+            FMsg::Close => {
+                if self.importing {
+                    return (Task::none(), FOut::None);
+                }
+                return (Task::none(), FOut::Close);
+            }
         }
         (Task::none(), FOut::None)
     }
 
     pub fn view<'a>(&'a self) -> Element<'a, FMsg> {
-        let mut body = column![text("Pick what to bring into SM Craft. Your original launchers are never changed.").size(11.5).color(theme::MUTED)].spacing(10);
+        let mut body = column![].spacing(10);
         if self.scanning {
             body = body.push(container(text("Looking for other launchers…").size(12)).padding(12).width(Fill).style(theme::box2));
         } else if self.items.is_empty() {
             body = body.push(
-                container(column![text("No instances from other launchers were found in the usual places.").size(12).font(theme::bold()), text("Checked: Minecraft Launcher, Prism / PolyMC / MultiMC, and Modrinth App.").size(12).font(theme::bold())].spacing(3))
+                container(column![text("No instances from other launchers were found in the usual places.").size(12).font(theme::bold()), text("Checked: Minecraft Launcher, Prism / PolyMC / MultiMC, and Modrinth App.").size(11.5).color(theme::MUTED)].spacing(3))
                     .padding(12)
                     .width(Fill)
                     .style(theme::box2),
@@ -167,21 +196,21 @@ impl FoundState {
             }
             body = body.push(scrollable(l).height(Fill));
         }
+        body = body.push(text("Pick what to bring into SM Craft. Your original launchers are never changed.").size(11.5).color(theme::MUTED));
         if let Some(n) = &self.note {
             body = body.push(text(match n { Ok(s) | Err(s) => s.clone() }).size(12).color(if n.is_ok() { theme::OK } else { theme::DANGER }));
         }
         let any = self.sel.iter().any(|s| *s);
         let go = if self.importing { "Importing…" } else { "Import instances" };
         let footer = row![
-            text("Files are copied. Accounts are not: sign in once in SM Craft.").size(11).color(theme::MUTED),
-            Space::new().width(Fill),
+            text("Files are copied. Accounts are not: sign in once in SM Craft.").size(11).color(theme::MUTED).width(Fill),
             btn("Scan again", Some("refresh"), (!self.scanning && !self.importing).then_some(FMsg::Scan), theme::plain_btn),
-            btn("Cancel", None, Some(FMsg::Close), theme::plain_btn),
+            btn("Cancel", None, (!self.importing).then_some(FMsg::Close), theme::plain_btn),
             btn(go, None, (any && !self.importing).then_some(FMsg::Import), theme::btn_primary),
         ]
         .spacing(8)
         .align_y(iced::Center);
-        frame("Found on this PC", FMsg::Close, body.into(), footer.into(), 660.0, 460.0)
+        frame_closable("Found on this PC", (!self.importing).then_some(FMsg::Close), body.into(), footer.into(), 660.0, 460.0)
     }
 }
 
@@ -200,6 +229,7 @@ pub struct Packs {
     sort: String,
     hits: Vec<SearchHit>,
     icons: HashMap<String, Handle>,
+    icon_order: VecDeque<String>,
     loading: bool,
     searched: bool,
     installing: Option<String>,
@@ -209,7 +239,7 @@ pub struct Packs {
 
 impl Default for Packs {
     fn default() -> Self {
-        Packs { curse: false, query: String::new(), mc: String::new(), loader: "fabric".into(), cats: vec![], sort: "relevance".into(), hits: vec![], icons: HashMap::new(), loading: false, searched: false, installing: None, note: None, gen: 0 }
+        Packs { curse: false, query: String::new(), mc: String::new(), loader: "fabric".into(), cats: vec![], sort: "relevance".into(), hits: vec![], icons: HashMap::new(), icon_order: VecDeque::new(), loading: false, searched: false, installing: None, note: None, gen: 0 }
     }
 }
 
@@ -234,6 +264,10 @@ pub enum POut {
 }
 
 impl Packs {
+    pub fn is_busy(&self) -> bool {
+        self.installing.is_some()
+    }
+
     pub fn start(&mut self, engine: &Arc<Engine>) -> Task<PMsg> {
         if self.searched {
             Task::none()
@@ -300,15 +334,21 @@ impl Packs {
                 self.loading = false;
                 match r {
                     Ok(x) => {
+                        let mut seen = HashSet::new();
                         let tasks: Vec<Task<PMsg>> = x
                             .hits
                             .iter()
                             .filter_map(|h| h.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (h.project_id.clone(), u)))
+                            .filter(|(pid, _)| !self.icons.contains_key(pid) && seen.insert(pid.clone()))
                             .map(|(pid, url)| {
                                 Task::perform(
                                     async move {
                                         let r = solocraft_core::download::client().get(&url).send().await.ok()?;
-                                        r.bytes().await.ok().map(|b| b.to_vec())
+                                        if r.content_length().is_some_and(|n| n > MAX_ICON_BYTES as u64) {
+                                            return None;
+                                        }
+                                        let b = r.bytes().await.ok()?;
+                                        (b.len() <= MAX_ICON_BYTES).then(|| b.to_vec())
                                     },
                                     move |b| PMsg::Icon(pid.clone(), b),
                                 )
@@ -324,7 +364,17 @@ impl Packs {
                 }
             }
             PMsg::Icon(pid, Some(b)) => {
-                self.icons.insert(pid, Handle::from_bytes(b));
+                if !b.is_empty() && b.len() <= MAX_ICON_BYTES && !self.icons.contains_key(&pid) {
+                    while self.icons.len() >= MAX_ICONS {
+                        if let Some(oldest) = self.icon_order.pop_front() {
+                            self.icons.remove(&oldest);
+                        } else {
+                            break;
+                        }
+                    }
+                    self.icon_order.push_back(pid.clone());
+                    self.icons.insert(pid, Handle::from_bytes(b));
+                }
             }
             PMsg::Icon(_, None) => {}
             PMsg::Install(pid, title) => {
@@ -361,39 +411,50 @@ impl Packs {
     }
 
     pub fn view<'a>(&'a self) -> Element<'a, PMsg> {
-        let pill = |label: &'a str, on: bool, m: PMsg| button(text(label).size(11.5).font(theme::bold())).padding([4, 11]).style(theme::gchip(on)).on_press(m);
-        let sort = pick_list(SORTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Some(self.sort.clone()), PMsg::Sort).text_size(12).padding([6, 9]).width(130);
-        let top = row![
-            pill("Modrinth", !self.curse, PMsg::Provider(false)),
-            pill("CurseForge", self.curse, PMsg::Provider(true)),
-            row![icons::icon("search", 13.0, theme::MUTED), text_input(if self.curse { "Search CurseForge modpacks" } else { "Search Modrinth modpacks" }, &self.query).style(theme::search_input).padding([6, 8]).size(12.5).on_input(PMsg::Query).on_submit(PMsg::Search).width(Fill)].spacing(6).align_y(iced::Center).width(Fill),
-            sort,
-            text_input("MC version", &self.mc).style(theme::search_input).padding([6, 8]).size(12.5).on_input(PMsg::Mc).on_submit(PMsg::Search).width(110),
-        ]
+        let pill = |label: &'a str, on: bool, m: PMsg| button(text(label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 11]).style(theme::gchip(on)).on_press(m);
+        let sort = pick_list(SORTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Some(self.sort.clone()), PMsg::Sort).text_size(12).padding([6, 9]).width(130).style(theme::pick);
+        let top = iced::widget::Row::with_children(vec![
+            pill("Modrinth", !self.curse, PMsg::Provider(false)).into(),
+            pill("CurseForge", self.curse, PMsg::Provider(true)).into(),
+            row![icons::icon("search", 13.0, theme::MUTED), text_input(if self.curse { "Search CurseForge modpacks" } else { "Search Modrinth modpacks" }, &self.query).style(theme::search_input).padding([6, 8]).size(12.5).on_input(PMsg::Query).on_submit(PMsg::Search).width(Fill)].spacing(6).align_y(iced::Center).width(Fill).into(),
+            sort.into(),
+            text_input("MC version", &self.mc).style(theme::search_input).padding([6, 8]).size(12.5).on_input(PMsg::Mc).on_submit(PMsg::Search).width(110).into(),
+        ])
         .spacing(6)
-        .align_y(iced::Center);
-        let mut lrow = row![].spacing(6);
-        for l in LOADERS {
-            let label = match l { "fabric" => "Fabric", "quilt" => "Quilt", "forge" => "Forge", "neoforge" => "NeoForge", _ => "Any loader" };
-            lrow = lrow.push(pill(label, self.loader == l, PMsg::Loader(l.to_string())));
-        }
+        .align_y(iced::Center)
+        .wrap()
+        .vertical_spacing(6.0);
+        let lrow = iced::widget::Row::with_children(
+            LOADERS
+                .iter()
+                .map(|l| {
+                    let label = match *l { "fabric" => "Fabric", "quilt" => "Quilt", "forge" => "Forge", "neoforge" => "NeoForge", _ => "Any loader" };
+                    pill(label, self.loader == *l, PMsg::Loader((*l).to_string())).into()
+                })
+                .collect::<Vec<_>>(),
+        )
+        .spacing(6)
+        .wrap()
+        .vertical_spacing(6.0);
         let mut head = column![top, lrow].spacing(8);
         if !self.curse {
-            let mut c = row![].spacing(6);
-            let mut c2 = row![].spacing(6);
-            for (i, k) in CATS.iter().enumerate() {
-                let b = pill(k, self.cats.iter().any(|x| x == k), PMsg::Cat(k.to_string()));
-                if i < 5 { c = c.push(b) } else { c2 = c2.push(b) }
-            }
-            head = head.push(column![c, c2].spacing(6));
+            let crows = iced::widget::Row::with_children(
+                CATS.iter().map(|k| pill(k, self.cats.iter().any(|x| x == k), PMsg::Cat((*k).to_string())).into()).collect::<Vec<_>>(),
+            )
+            .spacing(6)
+            .wrap()
+            .vertical_spacing(6.0);
+            head = head.push(crows);
         }
 
         let list: Element<PMsg> = if self.loading {
             container(text("Searching…").size(12.5).color(theme::MUTED)).center_x(Fill).padding(40).into()
-        } else if let Some(Err(e)) = &self.note {
-            container(text(e).size(12.5).color(theme::DANGER)).padding(14).into()
         } else if self.hits.is_empty() {
-            container(text("No modpacks found.").size(12.5).color(theme::MUTED)).center_x(Fill).padding(40).into()
+            if let Some(Err(e)) = &self.note {
+                container(text(e).size(12.5).color(theme::DANGER)).padding(14).into()
+            } else {
+                container(text("No modpacks found.").size(12.5).color(theme::MUTED)).center_x(Fill).padding(40).into()
+            }
         } else {
             let mut l = column![].spacing(2);
             for h in &self.hits {
@@ -401,26 +462,40 @@ impl Packs {
                     Some(hd) => image(hd.clone()).width(36).height(36).into(),
                     None => container(Space::new()).width(36).height(36).style(theme::tile).into(),
                 };
-                let mut tags = row![].spacing(4);
-                for t in h.categories.iter().take(6) {
-                    tags = tags.push(container(text(t.clone()).size(10)).padding([1, 6]).style(theme::tag_chip));
-                }
+                let tags = iced::widget::Row::with_children(
+                    h.categories.iter().take(6).map(|t| container(text(t.clone()).size(10).wrapping(iced::widget::text::Wrapping::None)).padding([1, 6]).style(theme::tag_chip).into()).collect::<Vec<_>>(),
+                )
+                .spacing(4)
+                .wrap()
+                .vertical_spacing(4.0);
                 let busy = self.installing.is_some();
-                let info = column![
-                    row![text(&h.title).size(12.5).font(theme::bold()), text(format!("by {}", h.author)).size(11.5).color(theme::MUTED)].spacing(5),
-                    text(h.description.chars().take(110).collect::<String>()).size(11).color(theme::MUTED),
-                    tags
-                ]
-                .spacing(3)
-                .width(Fill);
-                let b = button(row![ico, info, text(format!("⤓ {}", short(h.downloads))).size(11).color(theme::MUTED)].spacing(10).align_y(iced::Center)).width(Fill).padding([7, 8]).style(theme::row_btn(false));
-                l = l.push(if busy { b } else { b.on_press(PMsg::Install(h.project_id.clone(), h.title.clone())) });
+                let desc = if h.description.chars().count() > 110 {
+                    let mut d: String = h.description.chars().take(109).collect();
+                    d.push('…');
+                    d
+                } else {
+                    h.description.clone()
+                };
+                let title_row = iced::widget::Row::with_children(vec![
+                    text(&h.title).size(12.5).font(theme::bold()).into(),
+                    text(format!("by {}", h.author)).size(11.5).color(theme::MUTED).into(),
+                ])
+                .spacing(5)
+                .wrap()
+                .vertical_spacing(2.0);
+                let info = column![title_row, text(desc).size(11).color(theme::MUTED), tags].spacing(3).width(Fill);
+                let b = button(row![ico, info, text(format!("⤓ {}", short(h.downloads))).size(11).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)].spacing(10).align_y(iced::Center)).width(Fill).padding([7, 8]).style(theme::row_btn(false));
+                l = l.push(b.on_press_maybe((!busy).then(|| PMsg::Install(h.project_id.clone(), h.title.clone()))));
             }
             scrollable(container(l).padding(iced::Padding { right: 8.0, ..Default::default() })).height(Fill).into()
         };
         let mut col = column![head, container(list).width(Fill).height(Fill).style(theme::console_box)].spacing(8);
         if let Some(t) = &self.installing {
             col = col.push(text(format!("Installing {t}…")).size(12).color(theme::WARN));
+        } else if !self.hits.is_empty() {
+            if let Some(Err(e)) = &self.note {
+                col = col.push(text(e).size(12).color(theme::DANGER));
+            }
         }
         col.height(Fill).into()
     }
@@ -451,15 +526,32 @@ pub enum IMsg {
 }
 
 impl ImportTab {
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn dropped(&mut self, p: PathBuf) {
-        self.path = p.display().to_string();
+        if !self.busy {
+            self.path = p.display().to_string();
+        }
     }
 
     pub fn update(&mut self, engine: &Arc<Engine>, group: &str, m: IMsg) -> (Task<IMsg>, Option<String>) {
         match m {
-            IMsg::Path(p) => self.path = p,
-            IMsg::Name(n) => self.name = n,
+            IMsg::Path(p) => {
+                if !self.busy {
+                    self.path = p;
+                }
+            }
+            IMsg::Name(n) => {
+                if !self.busy {
+                    self.name = n;
+                }
+            }
             IMsg::Browse => {
+                if self.busy {
+                    return (Task::none(), None);
+                }
                 return (
                     Task::perform(
                         async {
@@ -471,11 +563,16 @@ impl ImportTab {
                 )
             }
             IMsg::Picked(p) => {
-                if let Some(p) = p {
-                    self.path = p.display().to_string();
+                if !self.busy {
+                    if let Some(p) = p {
+                        self.path = p.display().to_string();
+                    }
                 }
             }
             IMsg::Go => {
+                if self.busy {
+                    return (Task::none(), None);
+                }
                 let p = PathBuf::from(self.path.trim().trim_matches('"'));
                 if !p.is_file() {
                     self.note = Some(Err("That file does not exist".into()));
@@ -510,9 +607,14 @@ impl ImportTab {
 
     pub fn view<'a>(&'a self) -> Element<'a, IMsg> {
         let lab = |s: &'a str| text(s).size(12).font(theme::bold()).width(110);
+        let ph = if cfg!(windows) { "C:\\Users\\you\\Downloads\\pack.mrpack" } else { "/home/you/Downloads/pack.mrpack" };
+        let path_in = text_input(ph, &self.path).style(theme::search_input).padding([7, 10]).size(12.5).width(Fill);
+        let path_in = if self.busy { path_in } else { path_in.on_input(IMsg::Path).on_submit(IMsg::Go) };
+        let name_in = text_input("Leave empty to use the pack's own name", &self.name).style(theme::search_input).padding([7, 10]).size(12.5).width(Fill);
+        let name_in = if self.busy { name_in } else { name_in.on_input(IMsg::Name) };
         let mut c = column![
-            row![lab("Modpack file"), text_input("/home/you/Downloads/pack.mrpack", &self.path).style(theme::search_input).padding([7, 10]).size(12.5).on_input(IMsg::Path).on_submit(IMsg::Go).width(Fill), btn("Browse…", Some("folder"), Some(IMsg::Browse), theme::plain_btn)].spacing(10).align_y(iced::Center),
-            row![lab("Name (optional)"), text_input("Leave empty to use the pack's own name", &self.name).style(theme::search_input).padding([7, 10]).size(12.5).on_input(IMsg::Name).width(Fill)].spacing(10).align_y(iced::Center),
+            row![lab("Modpack file"), path_in, btn("Browse…", Some("folder"), (!self.busy).then_some(IMsg::Browse), theme::plain_btn)].spacing(10).align_y(iced::Center),
+            row![lab("Name (optional)"), name_in].spacing(10).align_y(iced::Center),
             row![btn(if self.busy { "Importing…" } else { "Import" }, Some("download"), (!self.busy && !self.path.trim().is_empty()).then_some(IMsg::Go), theme::btn_primary)],
         ]
         .spacing(10);
@@ -524,12 +626,11 @@ impl ImportTab {
             text("Works with:").size(12),
             container(column![
                 li("Modrinth modpacks (.mrpack, or a .zip with the same layout) — Fabric, Quilt, Forge, NeoForge"),
-                li("CurseForge modpack exports (.zip with manifest.json) — uses CurseForge API key from Settings)"),
+                li("CurseForge modpack exports (.zip with manifest.json) — uses CurseForge API key from Settings"),
                 li("Prism / MultiMC / PolyMC instance exports (.zip)"),
             ].spacing(3)).padding([0, 14]),
-            text("Every download is verified against its checksum, and a failed import removes the half-made instance.").size(12),
+            text("Every download is verified against its checksum, and a failed import removes the half-made instance.").size(12).color(theme::MUTED),
         ].spacing(6));
-        let _ = Length::Fill;
         c.into()
     }
 }

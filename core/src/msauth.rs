@@ -14,9 +14,13 @@ use crate::models::Account;
 use crate::store::Store;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static SECRETS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 struct Endpoints {
     device: String,
@@ -28,16 +32,20 @@ struct Endpoints {
 }
 
 fn endpoints() -> Endpoints {
-    // SOLOCRAFT_AUTH_TEST_BASE lets the automated tests talk to a local fake server.
+    // SOLOCRAFT_AUTH_TEST_BASE lets the automated tests talk to a local fake server,
+    // strictly restricted to loopback HTTP hosts so tokens can never be redirected externally.
     if let Ok(b) = std::env::var("SOLOCRAFT_AUTH_TEST_BASE") {
-        return Endpoints {
-            device: format!("{b}/devicecode"),
-            token: format!("{b}/token"),
-            xbl: format!("{b}/xbl"),
-            xsts: format!("{b}/xsts"),
-            mc_login: format!("{b}/mc/login"),
-            profile: format!("{b}/mc/profile"),
-        };
+        let b = b.trim().trim_end_matches('/');
+        if crate::paths::url_matches_host(b, &[], true) {
+            return Endpoints {
+                device: format!("{b}/devicecode"),
+                token: format!("{b}/token"),
+                xbl: format!("{b}/xbl"),
+                xsts: format!("{b}/xsts"),
+                mc_login: format!("{b}/mc/login"),
+                profile: format!("{b}/mc/profile"),
+            };
+        }
     }
     Endpoints {
         device: "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode".into(),
@@ -160,16 +168,21 @@ fn short(s: &str) -> String {
 pub async fn poll_device_login(client_id: &str, dc: &DeviceCode, cancel: &AtomicBool) -> Result<MsTokens> {
     let cid = require_client_id(client_id)?;
     let ep = endpoints();
-    let deadline = now() + dc.expires_in;
-    let mut interval = dc.interval.max(1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(dc.expires_in);
+    let mut interval = dc.interval.clamp(1, 30);
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(anyhow!("Sign-in cancelled"));
         }
-        if now() >= deadline {
+        let now_inst = tokio::time::Instant::now();
+        if now_inst >= deadline {
             return Err(anyhow!("The sign-in code expired. Start again."));
         }
-        tokio::time::sleep(Duration::from_secs(interval)).await;
+        let sleep_for = Duration::from_secs(interval).min(deadline.saturating_duration_since(now_inst));
+        tokio::time::sleep(sleep_for).await;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(anyhow!("Sign-in cancelled"));
+        }
         let r = client()
             .post(&ep.token)
             .form(&[
@@ -180,22 +193,27 @@ pub async fn poll_device_login(client_id: &str, dc: &DeviceCode, cancel: &Atomic
             .send()
             .await
             .context("reaching Microsoft")?;
-        let t: TokenRaw = r.json().await.context("unexpected reply from Microsoft")?;
-        if let (Some(a), Some(rf)) = (t.access_token, t.refresh_token) {
-            return Ok(MsTokens { access: a, refresh: rf });
+        let status = r.status();
+        let text = r.text().await.context("reading reply from Microsoft")?;
+        let t: TokenRaw = serde_json::from_str(&text)
+            .map_err(|_| anyhow!("unexpected reply from Microsoft ({status}): {}", short(&text)))?;
+        if status.is_success() {
+            if let (Some(a), Some(rf)) = (t.access_token, t.refresh_token) {
+                return Ok(MsTokens { access: a, refresh: rf });
+            }
         }
         match t.error.as_deref() {
             Some("authorization_pending") => {}
-            Some("slow_down") => interval += 5,
+            Some("slow_down") => interval = (interval + 5).min(30),
             Some("authorization_declined") => return Err(anyhow!("Sign-in was declined")),
             Some("expired_token") => return Err(anyhow!("The sign-in code expired. Start again.")),
             Some(e) => {
                 return Err(anyhow!(
-                    "Microsoft sign-in failed: {e} {}",
+                    "Microsoft sign-in failed ({status}): {e} {}",
                     t.error_description.map(|d| short(&d)).unwrap_or_default()
                 ))
             }
-            None => return Err(anyhow!("Microsoft sign-in failed")),
+            None => return Err(anyhow!("Microsoft sign-in failed ({status}): {}", short(&text))),
         }
     }
 }
@@ -214,7 +232,23 @@ pub async fn refresh_ms(client_id: &str, refresh_token: &str) -> Result<MsTokens
         .send()
         .await
         .context("reaching Microsoft")?;
-    let t: TokenRaw = r.json().await.context("unexpected reply from Microsoft")?;
+    let status = r.status();
+    let text = r.text().await.context("reading reply from Microsoft")?;
+    if !status.is_success() {
+        if let Ok(t) = serde_json::from_str::<TokenRaw>(&text) {
+            if let Some(e) = t.error {
+                return Err(anyhow!(
+                    "Your Microsoft sign-in expired ({e}). Sign in again in Settings → Accounts."
+                ));
+            }
+        }
+        return Err(anyhow!(
+            "Microsoft token refresh failed ({status}): {}",
+            short(&text)
+        ));
+    }
+    let t: TokenRaw = serde_json::from_str(&text)
+        .map_err(|_| anyhow!("unexpected reply from Microsoft ({status}): {}", short(&text)))?;
     match (t.access_token, t.refresh_token) {
         (Some(a), Some(rf)) => Ok(MsTokens { access: a, refresh: rf }),
         _ => Err(anyhow!("Your Microsoft sign-in expired. Sign in again in Settings → Accounts.")),
@@ -331,31 +365,19 @@ fn load_secrets(store: &Store) -> HashMap<String, Secret> {
 }
 
 fn save_secrets(store: &Store, m: &HashMap<String, Secret>) -> Result<()> {
-    std::fs::create_dir_all(&store.paths.root)?;
     let path = secrets_path(store);
-    let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(m)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
-        std::io::Write::write_all(&mut f, &bytes)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&tmp, bytes)?;
-    #[cfg(windows)]
-    if path.exists() { std::fs::remove_file(&path)?; }
-    std::fs::rename(&tmp, &path)?;
+    crate::paths::atomic_write_private(&path, &bytes)?;
     Ok(())
 }
 
-pub fn forget(store: &Store, account_id: &str) {
+pub fn forget(store: &Store, account_id: &str) -> Result<()> {
+    let _g = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut m = load_secrets(store);
     if m.remove(account_id).is_some() {
-        let _ = save_secrets(store, &m);
+        save_secrets(store, &m)?;
     }
+    Ok(())
 }
 
 /// Stores the result of a successful sign-in and returns the account.
@@ -378,6 +400,7 @@ pub fn save_login(store: &Store, ms: &MsTokens, s: &McSession) -> Result<Account
         accounts.active = Some(acc.id.clone());
     }
     store.save_accounts(&accounts)?;
+    let _g = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut m = load_secrets(store);
     m.insert(
         acc.id.clone(),

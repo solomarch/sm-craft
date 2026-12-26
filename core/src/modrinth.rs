@@ -15,7 +15,21 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+fn modrinth_api_is_loopback_http() -> bool {
+    std::env::var("MODRINTH_API").is_ok_and(|v| {
+        v.to_ascii_lowercase().starts_with("http://")
+            && crate::paths::url_matches_host(&v, &[], true)
+    })
+}
+
+fn validate_inst_id(id: &str) -> Result<()> {
+    if !crate::paths::is_valid_segment(id) {
+        return Err(anyhow!("Invalid instance ID"));
+    }
+    Ok(())
+}
 
 fn api() -> String {
     std::env::var("MODRINTH_API").unwrap_or_else(|_| "https://api.modrinth.com/v2".into())
@@ -307,10 +321,11 @@ pub(crate) fn load_manifest(paths: &Paths, id: &str) -> ModManifest {
         .unwrap_or_default()
 }
 
-pub(crate) fn save_manifest(paths: &Paths, id: &str, m: &ModManifest) {
-    if let Ok(b) = serde_json::to_vec_pretty(m) {
-        let _ = std::fs::write(manifest_path(paths, id), b);
-    }
+pub(crate) fn save_manifest(paths: &Paths, id: &str, m: &ModManifest) -> Result<()> {
+    validate_inst_id(id)?;
+    let b = serde_json::to_vec_pretty(m)?;
+    crate::paths::atomic_write(&manifest_path(paths, id), &b)
+        .with_context(|| format!("saving mod manifest for {id}"))
 }
 
 pub(crate) fn mods_dir(paths: &Paths, id: &str) -> PathBuf {
@@ -319,11 +334,26 @@ pub(crate) fn mods_dir(paths: &Paths, id: &str) -> PathBuf {
 
 /// A file name that is safe to create inside the mods folder.
 pub(crate) fn safe_filename(name: &str) -> Result<String> {
-    let n = name.trim();
-    if n.is_empty() || n.contains('/') || n.contains('\\') || n == "." || n == ".." || n.contains(':') {
-        return Err(anyhow!("Unsafe file name in download: {name}"));
+    crate::paths::safe_filename(name).ok_or_else(|| anyhow!("Unsafe file name in download: {name}"))
+}
+
+fn move_to_backup(src: &Path, backup_dir: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(backup_dir)?;
+    let mut dest = backup_dir.join(name);
+    if dest.exists() {
+        let mut n = 1u32;
+        loop {
+            let cand = backup_dir.join(format!("{name}.bak{n}"));
+            if !cand.exists() {
+                dest = cand;
+                break;
+            }
+            n = n.saturating_add(1);
+        }
     }
-    Ok(n.to_string())
+    std::fs::rename(src, &dest)
+        .with_context(|| format!("backing up {} to {}", src.display(), dest.display()))?;
+    Ok(dest)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +375,7 @@ pub struct ModEntry {
 /// ones the user dropped in by hand or that came with a modpack) get their
 /// real name, icon and version; the result is remembered for next time.
 pub async fn list_mods(paths: &Paths, inst_id: &str) -> Result<Vec<ModEntry>> {
+    validate_inst_id(inst_id)?;
     let dir = mods_dir(paths, inst_id);
     let scan_dir = dir.clone();
     let files: Vec<(String, bool, u64, String)> = tokio::task::spawn_blocking(move || {
@@ -401,7 +432,7 @@ pub async fn list_mods(paths: &Paths, inst_id: &str) -> Result<Vec<ModEntry>> {
                     },
                 );
             }
-            save_manifest(paths, inst_id, &manifest);
+            save_manifest(paths, inst_id, &manifest)?;
         }
     }
 
@@ -413,7 +444,12 @@ pub async fn list_mods(paths: &Paths, inst_id: &str) -> Result<Vec<ModEntry>> {
                 title: rec
                     .map(|r| r.title.clone())
                     .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| name.trim_end_matches(".disabled").trim_end_matches(".jar").to_string()),
+                    .unwrap_or_else(|| {
+                        name.strip_suffix(".jar.disabled")
+                            .or_else(|| name.strip_suffix(".jar"))
+                            .unwrap_or(&name)
+                            .to_string()
+                    }),
                 project_id: rec.map(|r| r.project_id.clone()),
                 version_id: rec.map(|r| r.version_id.clone()),
                 version_number: rec.map(|r| r.version_number.clone()),
@@ -431,13 +467,21 @@ pub async fn list_mods(paths: &Paths, inst_id: &str) -> Result<Vec<ModEntry>> {
 }
 
 pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bool) -> Result<()> {
+    validate_inst_id(inst_id)?;
     let name = safe_filename(filename)?;
+    if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
+        return Err(anyhow!("Only .jar mod files can be toggled: {name}"));
+    }
     let dir = mods_dir(paths, inst_id);
-    let (from, to) = if enabled {
-        (dir.join(&name), dir.join(name.trim_end_matches(".disabled")))
+    let to_name = if enabled {
+        name.strip_suffix(".disabled").unwrap_or(&name).to_string()
+    } else if name.ends_with(".disabled") {
+        name.clone()
     } else {
-        (dir.join(&name), dir.join(format!("{name}.disabled")))
+        format!("{name}.disabled")
     };
+    let from = dir.join(&name);
+    let to = dir.join(&to_name);
     if from == to {
         return Ok(());
     }
@@ -446,6 +490,7 @@ pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bo
 }
 
 pub fn remove_mod(paths: &Paths, inst_id: &str, filename: &str) -> Result<()> {
+    validate_inst_id(inst_id)?;
     let name = safe_filename(filename)?;
     let p = mods_dir(paths, inst_id).join(&name);
     if p.is_file() {
@@ -474,15 +519,26 @@ async fn resolve(
     let mut seen: HashSet<String> = already.clone();
     // (project id, optional pinned version id, is dependency)
     let mut queue: Vec<(String, Option<String>, bool)> = vec![(project_id.to_string(), None, false)];
+    let mut prefetched: HashMap<String, Version> = HashMap::new();
     let mut wanted_ids: Vec<String> = vec![];
     while let Some((pid, pinned, is_dep)) = queue.pop() {
         if !seen.insert(pid.clone()) {
             continue;
         }
         let version = if let Some(vid) = pinned {
-            match get_version(&vid).await {
-                Ok(v) => v,
-                Err(_) => {
+            let fetched = match prefetched.remove(&vid) {
+                Some(v) => Ok(v),
+                None => get_version(&vid).await,
+            };
+            let compatible = fetched.ok().filter(|v| {
+                let mc_ok = v.game_versions.is_empty() || v.game_versions.iter().any(|g| g == mc);
+                let loader_ok = v.loaders.is_empty()
+                    || v.loaders.iter().any(|l| filter.contains(&l.as_str()));
+                mc_ok && loader_ok
+            });
+            match compatible {
+                Some(v) => v,
+                None => {
                     let vs = list_versions(&pid, &filter, Some(mc)).await?;
                     match pick_best(&vs) {
                         Some(v) => v.clone(),
@@ -529,7 +585,9 @@ async fn resolve(
                     queue.push((dp.clone(), d.version_id.clone(), true));
                 } else if let Some(dv) = &d.version_id {
                     let v = get_version(dv).await?;
-                    queue.push((v.project_id.clone(), Some(dv.clone()), true));
+                    let vpid = v.project_id.clone();
+                    prefetched.insert(dv.clone(), v);
+                    queue.push((vpid, Some(dv.clone()), true));
                 }
             }
         }
@@ -602,59 +660,76 @@ fn fps_mod_titles(slug: &str) -> &'static [&'static str] {
 
 fn jar_matches_prefix(filename: &str, prefix: &str) -> bool {
     let lower = filename.to_ascii_lowercase();
-    let stem = lower.trim_end_matches(".disabled").trim_end_matches(".jar");
+    let stem = lower
+        .strip_suffix(".jar.disabled")
+        .or_else(|| lower.strip_suffix(".jar"))
+        .unwrap_or(&lower);
     stem == prefix
         || stem.starts_with(&format!("{prefix}-"))
         || stem.starts_with(&format!("{prefix}_"))
         || stem.starts_with(&format!("{prefix}+"))
 }
 
-pub(crate) fn has_fps_mod_installed(paths: &Paths, inst_id: &str, slug: &str) -> bool {
+struct InstalledModsScan {
+    jar_names: Vec<String>,
+    titles: HashSet<String>,
+    project_ids: HashSet<String>,
+}
+
+fn scan_installed_mods(paths: &Paths, inst_id: &str) -> InstalledModsScan {
     let dir = mods_dir(paths, inst_id);
-    let prefixes = fps_mod_prefixes(slug);
-    let titles = fps_mod_titles(slug);
     let m = load_manifest(paths, inst_id);
+    let mut jar_names = Vec::new();
+    let mut titles = HashSet::new();
+    let mut project_ids = HashSet::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
             let name = e.file_name().to_string_lossy().to_string();
             if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
                 continue;
             }
-            if prefixes.iter().any(|p| jar_matches_prefix(&name, p)) {
-                return true;
-            }
-            if let Ok(h) = file_sha1(&e.path()) {
+            jar_names.push(name);
+            if let Ok(h) = file_sha1(&p) {
                 if let Some(rec) = m.mods.get(&h) {
+                    project_ids.insert(rec.project_id.clone());
                     let t = rec.title.trim().to_ascii_lowercase();
-                    if titles.contains(&t.as_str()) {
-                        return true;
+                    if !t.is_empty() {
+                        titles.insert(t);
                     }
                 }
             }
         }
     }
-    false
+    InstalledModsScan { jar_names, titles, project_ids }
+}
+
+fn fps_mod_in_scan(scan: &InstalledModsScan, slug: &str) -> bool {
+    let prefixes = fps_mod_prefixes(slug);
+    let titles = fps_mod_titles(slug);
+    if scan.jar_names.iter().any(|name| prefixes.iter().any(|p| jar_matches_prefix(name, p))) {
+        return true;
+    }
+    titles.iter().any(|t| scan.titles.contains(*t))
+}
+
+#[cfg(test)]
+pub(crate) fn has_fps_mod_installed(paths: &Paths, inst_id: &str, slug: &str) -> bool {
+    let scan = scan_installed_mods(paths, inst_id);
+    fps_mod_in_scan(&scan, slug)
 }
 
 pub(crate) fn installed_project_ids(paths: &Paths, inst_id: &str) -> HashSet<String> {
-    let dir = mods_dir(paths, inst_id);
-    let m = load_manifest(paths, inst_id);
-    let mut present: HashSet<String> = HashSet::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            if let Ok(h) = file_sha1(&e.path()) {
-                if let Some(r) = m.mods.get(&h) {
-                    present.insert(r.project_id.clone());
-                }
-            }
-        }
-    }
-    present
+    scan_installed_mods(paths, inst_id).project_ids
 }
 
 /// What would be installed for a mod (the mod plus every required dependency
 /// that is not already present). Used for the confirmation list in the UI.
 pub async fn plan_mod_install(paths: &Paths, inst: &Instance, project_id: &str) -> Result<Vec<PlannedMod>> {
+    validate_inst_id(&inst.id)?;
     let have = installed_project_ids(paths, &inst.id);
     Ok(resolve(project_id, &inst.mc_version, &inst.loader, &have)
         .await?
@@ -702,7 +777,7 @@ async fn install_planned(
             },
         );
     }
-    save_manifest(paths, inst_id, &manifest);
+    save_manifest(paths, inst_id, &manifest)?;
     Ok(planned.into_iter().map(|(p, _)| p).collect())
 }
 
@@ -712,6 +787,7 @@ pub async fn install_mod(
     project_id: &str,
     sink: &dyn EventSink,
 ) -> Result<Vec<PlannedMod>> {
+    validate_inst_id(&inst.id)?;
     let have = installed_project_ids(paths, &inst.id);
     let r = resolve(project_id, &inst.mc_version, &inst.loader, &have).await?;
     install_planned(paths, &inst.id, r.planned, sink, &inst.id).await
@@ -730,17 +806,19 @@ pub async fn install_fps_stack(
     inst: &Instance,
     sink: &dyn EventSink,
 ) -> Result<FpsReport> {
+    validate_inst_id(&inst.id)?;
     if loader_filter(&inst.loader).is_empty() {
         return Err(anyhow!("The FPS pack needs Fabric, Quilt, Forge, or NeoForge"));
     }
-    let mut have = installed_project_ids(paths, &inst.id);
+    let scan = scan_installed_mods(paths, &inst.id);
+    let mut have = scan.project_ids.clone();
     let dir = mods_dir(paths, &inst.id);
     let mut all: Vec<(PlannedMod, VFile)> = vec![];
     let mut skipped = vec![];
     let mut seen_files: HashSet<String> = HashSet::new();
     let forge_family = matches!(inst.loader.as_str(), "forge" | "neoforge");
     for slug in FPS_STACK {
-        if has_fps_mod_installed(paths, &inst.id, slug) {
+        if fps_mod_in_scan(&scan, slug) {
             continue;
         }
         let res = match resolve(slug, &inst.mc_version, &inst.loader, &have).await {
@@ -836,27 +914,44 @@ pub async fn update_mod(
     to_version_id: &str,
     sink: &dyn EventSink,
 ) -> Result<()> {
+    validate_inst_id(&inst.id)?;
     let old = safe_filename(filename)?;
+    let was_disabled = old.ends_with(".jar.disabled");
     let v = get_version(to_version_id).await?;
     let f = v.primary_file().ok_or_else(|| anyhow!("That version has no file"))?.clone();
-    let new_name = safe_filename(&f.filename)?;
+    let base_new = safe_filename(&f.filename)?;
+    let new_name = if was_disabled && !base_new.ends_with(".disabled") {
+        format!("{base_new}.disabled")
+    } else {
+        base_new
+    };
     let dir = mods_dir(paths, &inst.id);
+    let dest = dir.join(&new_name);
+    let staged = crate::paths::unique_tmp_path(&dest, "part");
     emit_progress(sink, &inst.id, "Updating mod", 0, 1);
     download_file(
-        &DlTask::new(f.url.clone(), dir.join(&new_name))
+        &DlTask::new(f.url.clone(), staged.clone())
             .with_sha1(f.hashes.sha1.clone())
             .with_sha512(f.hashes.sha512.clone())
             .with_size(Some(f.size).filter(|s| *s > 0)),
     )
     .await?;
-    if old != new_name {
-        let backup = paths.instance_dir(&inst.id).join("mods-backup");
-        std::fs::create_dir_all(&backup)?;
-        let src = dir.join(&old);
-        if src.is_file() {
-            std::fs::rename(&src, backup.join(&old))?;
+
+    let backup = paths.instance_dir(&inst.id).join("mods-backup");
+    let src = dir.join(&old);
+    let backed_up = if src.is_file() {
+        Some(move_to_backup(&src, &backup, &old)?)
+    } else {
+        None
+    };
+    if let Err(e) = std::fs::rename(&staged, &dest) {
+        let _ = std::fs::remove_file(&staged);
+        if let Some(bak) = backed_up {
+            let _ = std::fs::rename(&bak, &src);
         }
+        return Err(e.into());
     }
+
     let titles = get_projects(&[v.project_id.clone()]).await;
     let mut manifest = load_manifest(paths, &inst.id);
     let was_explicit = manifest
@@ -868,7 +963,7 @@ pub async fn update_mod(
     manifest.mods.retain(|_, r| r.project_id != v.project_id);
     let hash = match &f.hashes.sha1 {
         Some(h) => h.clone(),
-        None => file_sha1(&dir.join(&new_name))?,
+        None => file_sha1(&dest)?,
     };
     manifest.mods.insert(
         hash,
@@ -881,7 +976,7 @@ pub async fn update_mod(
             explicit: was_explicit,
         },
     );
-    save_manifest(paths, &inst.id, &manifest);
+    save_manifest(paths, &inst.id, &manifest)?;
     emit_progress(sink, &inst.id, "Updating mod", 1, 1);
     Ok(())
 }
@@ -923,38 +1018,20 @@ struct PackEnv {
 
 /// Relative path that stays inside the game folder, or None.
 pub fn safe_rel(p: &str) -> Option<PathBuf> {
-    let norm = p.replace('\\', "/");
-    if norm.is_empty() || norm.starts_with('/') || norm.contains(':') {
-        return None;
-    }
-    let path = PathBuf::from(&norm);
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::Normal(x) => out.push(x),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    crate::paths::safe_rel(p)
 }
 
-fn host_allowed(url: &str) -> bool {
+pub(crate) fn host_allowed(url: &str) -> bool {
     // The mrpack spec limits download hosts; local test servers are allowed
-    // only when MODRINTH_API points at one.
+    // only when MODRINTH_API points at a loopback HTTP server.
     const OK: [&str; 5] = [
-        "https://cdn.modrinth.com/",
-        "https://github.com/",
-        "https://raw.githubusercontent.com/",
-        "https://gitlab.com/",
-        "https://edge.forgecdn.net/",
+        "cdn.modrinth.com",
+        "github.com",
+        "raw.githubusercontent.com",
+        "gitlab.com",
+        "edge.forgecdn.net",
     ];
-    OK.iter().any(|h| url.starts_with(h))
-        || (std::env::var("MODRINTH_API").is_ok() && url.starts_with("http://127.0.0.1"))
+    crate::paths::url_matches_host(url, &OK, modrinth_api_is_loopback_http())
 }
 
 pub(crate) fn extract_overrides(zip_path: &Path, game_dir: &Path) -> Result<usize> {
@@ -968,21 +1045,30 @@ pub(crate) fn extract_overrides(zip_path: &Path, game_dir: &Path) -> Result<usiz
     // overrides first, then client-overrides so they win
     for prefix in ["overrides/", "client-overrides/"] {
         for i in 0..zip.len() {
-            let mut e = zip.by_index(i)?;
+            let e = zip.by_index(i)?;
             let name = e.name().to_string();
             let Some(rest) = name.strip_prefix(prefix) else { continue };
             if e.is_dir() || rest.is_empty() {
                 continue;
             }
             let Some(rel) = safe_rel(rest) else { continue };
-            expanded = expanded.saturating_add(e.size());
-            if expanded > MAX_OUTPUT { return Err(anyhow!("archive expands beyond the 8 GiB safety limit")); }
+            let remaining = MAX_OUTPUT.saturating_sub(expanded);
+            if remaining == 0 {
+                return Err(anyhow!("archive expands beyond the 8 GiB safety limit"));
+            }
             let out = game_dir.join(rel);
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
             let mut w = std::fs::File::create(&out)?;
-            std::io::copy(&mut e, &mut w)?;
+            let copied = std::io::copy(&mut e.take(remaining.saturating_add(1)), &mut w)?;
+            expanded = expanded
+                .checked_add(copied)
+                .ok_or_else(|| anyhow!("archive expands beyond the 8 GiB safety limit"))?;
+            if expanded > MAX_OUTPUT {
+                let _ = std::fs::remove_file(&out);
+                return Err(anyhow!("archive expands beyond the 8 GiB safety limit"));
+            }
             count += 1;
         }
     }
@@ -1003,11 +1089,15 @@ pub async fn install_mrpack_file(
     let index: PackIndex = tokio::task::spawn_blocking(move || -> Result<PackIndex> {
         let f = std::fs::File::open(&pack_path).context("opening the modpack file")?;
         let mut zip = zip::ZipArchive::new(f).context("the file is not a valid .mrpack (zip)")?;
-        let mut entry = zip
+        let entry = zip
             .by_name("modrinth.index.json")
             .map_err(|_| anyhow!("This is not a Modrinth modpack: modrinth.index.json is missing"))?;
+        const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
         let mut s = String::new();
-        entry.read_to_string(&mut s)?;
+        entry.take(MAX_INDEX_BYTES + 1).read_to_string(&mut s)?;
+        if s.len() as u64 > MAX_INDEX_BYTES {
+            return Err(anyhow!("modrinth.index.json exceeds 8 MiB safety limit"));
+        }
         Ok(serde_json::from_str(&s).context("modrinth.index.json is damaged")?)
     })
     .await??;
@@ -1113,10 +1203,13 @@ pub async fn install_modpack(
         .or_else(|| version.primary_file())
         .ok_or_else(|| anyhow!("This modpack version has no file"))?
         .clone();
+    if !host_allowed(&file.url) {
+        return Err(anyhow!("Disallowed download host for modpack: {}", file.url));
+    }
     let proj = get_project(project_id).await.ok();
     let tmp_dir = store.paths.root.join("downloads");
     tokio::fs::create_dir_all(&tmp_dir).await?;
-    let dest = tmp_dir.join(safe_filename(&file.filename)?);
+    let dest = crate::paths::unique_tmp_path(&tmp_dir.join(safe_filename(&file.filename)?), "mrpack");
     emit_progress(sink, project_id, "Downloading modpack", 0, 0);
     download_file(
         &DlTask::new(file.url.clone(), dest.clone())
@@ -1183,6 +1276,7 @@ pub async fn plan_version_migration(
     target_mc: &str,
     target_loader: &str,
 ) -> Result<VersionMigrationPlan> {
+    validate_inst_id(inst_id)?;
     let installed = list_mods(&store.paths, inst_id).await?;
     let filter = loader_filter(target_loader);
     let mut compatible = Vec::new();
@@ -1286,6 +1380,7 @@ pub async fn apply_version_migration(
     plan: &VersionMigrationPlan,
     sink: &dyn EventSink,
 ) -> Result<()> {
+    validate_inst_id(inst_id)?;
     let dir = mods_dir(paths, inst_id);
     let backup = paths.instance_dir(inst_id).join("mods-backup");
     tokio::fs::create_dir_all(&dir).await?;
@@ -1300,17 +1395,18 @@ pub async fn apply_version_migration(
         if let Ok(old_name) = safe_filename(&inc.filename) {
             let src = dir.join(&old_name);
             if src.is_file() {
-                if let Ok(h) = file_sha1(&src) {
+                let old_hash = file_sha1(&src).ok();
+                move_to_backup(&src, &backup, &old_name)?;
+                if let Some(h) = old_hash {
                     manifest.mods.remove(&h);
                 }
-                let _ = std::fs::rename(&src, backup.join(&old_name));
             }
         }
         done += 1;
         emit_progress(sink, inst_id, "Migrating mods", done, total);
     }
 
-    // 2. Download compatible target versions and back up old jars
+    // 2. Download compatible target versions to a staging path, back up old jars, then swap in
     for cm in &plan.compatible {
         let old_name = safe_filename(&cm.filename)?;
         let base_new = safe_filename(&cm.to_filename)?;
@@ -1321,28 +1417,52 @@ pub async fn apply_version_migration(
         };
 
         let src_old = dir.join(&old_name);
-        if src_old.is_file() {
-            if let Ok(h) = file_sha1(&src_old) {
-                manifest.mods.remove(&h);
-            }
-        }
+        let old_hash = if src_old.is_file() {
+            file_sha1(&src_old).ok()
+        } else {
+            None
+        };
 
-        // Skip re-download if the exact same jar is already in place
+        // Skip re-download only if the exact same jar AND verified hash are already in place
         let dest = dir.join(&target_name);
-        let already_exact = old_name == target_name && dest.is_file();
+        let hash_matches = if let Some(want_sha512) = cm.sha512.as_deref().filter(|s| !s.is_empty()) {
+            crate::download::file_sha512(&dest)
+                .map(|h| h.eq_ignore_ascii_case(want_sha512))
+                .unwrap_or(false)
+        } else if let Some(want_sha1) = cm.sha1.as_deref().filter(|s| !s.is_empty()) {
+            file_sha1(&dest)
+                .map(|h| h.eq_ignore_ascii_case(want_sha1))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let already_exact = old_name == target_name && dest.is_file() && hash_matches;
         if !already_exact {
+            let staged = crate::paths::unique_tmp_path(&dest, "part");
             download_file(
-                &DlTask::new(cm.url.clone(), dest.clone())
+                &DlTask::new(cm.url.clone(), staged.clone())
                     .with_sha1(cm.sha1.clone())
                     .with_sha512(cm.sha512.clone())
                     .with_size(Some(cm.size).filter(|s| *s > 0)),
             )
             .await?;
-            if old_name != target_name && src_old.is_file() {
-                let _ = std::fs::rename(&src_old, backup.join(&old_name));
+            let backed_up = if src_old.is_file() {
+                Some(move_to_backup(&src_old, &backup, &old_name)?)
+            } else {
+                None
+            };
+            if let Err(e) = std::fs::rename(&staged, &dest) {
+                let _ = std::fs::remove_file(&staged);
+                if let Some(bak) = backed_up {
+                    let _ = std::fs::rename(&bak, &src_old);
+                }
+                return Err(e.into());
             }
         }
 
+        if let Some(h) = old_hash {
+            manifest.mods.remove(&h);
+        }
         manifest.mods.retain(|_, r| r.project_id != cm.project_id);
         let hash = match &cm.sha1 {
             Some(h) if !h.is_empty() => h.clone(),
@@ -1363,7 +1483,7 @@ pub async fn apply_version_migration(
         emit_progress(sink, inst_id, "Migrating mods", done, total);
     }
 
-    save_manifest(paths, inst_id, &manifest);
+    save_manifest(paths, inst_id, &manifest)?;
     Ok(())
 }
 

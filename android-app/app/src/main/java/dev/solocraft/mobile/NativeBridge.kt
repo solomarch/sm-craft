@@ -118,22 +118,24 @@ object NativeBridge {
         return obj
     }
 
+    private fun parseInstanceObj(o: JSONObject): InstanceItem = InstanceItem(
+        id = o.optString("id"),
+        name = o.optString("name"),
+        mcVersion = o.optString("mcVersion"),
+        loader = o.optString("loader", "vanilla"),
+        loaderVersion = o.optString("loaderVersion"),
+        group = o.optString("group"),
+        icon = o.optString("icon", "#1e3a5f"),
+        maxRamMb = o.optInt("maxRamMb", 2048),
+        playTimeSecs = o.optLong("playTimeSecs", 0),
+    )
+
+    fun parseInstance(raw: String): InstanceItem =
+        parseInstanceObj(unwrap(raw).getJSONObject("data"))
+
     fun parseInstances(raw: String): List<InstanceItem> {
         val arr = unwrap(raw).getJSONArray("data")
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            InstanceItem(
-                id = o.optString("id"),
-                name = o.optString("name"),
-                mcVersion = o.optString("mcVersion"),
-                loader = o.optString("loader", "vanilla"),
-                loaderVersion = o.optString("loaderVersion"),
-                group = o.optString("group"),
-                icon = o.optString("icon", "#1e3a5f"),
-                maxRamMb = o.optInt("maxRamMb", 2048),
-                playTimeSecs = o.optLong("playTimeSecs", 0),
-            )
-        }
+        return List(arr.length()) { i -> parseInstanceObj(arr.getJSONObject(i)) }
     }
 
     fun parseVersions(raw: String): List<String> {

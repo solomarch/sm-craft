@@ -14,12 +14,39 @@ static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
         .user_agent("SM-Craft-Launcher/1.0")
         .connect_timeout(std::time::Duration::from_secs(12))
         .read_timeout(std::time::Duration::from_secs(25))
+        .timeout(std::time::Duration::from_secs(15 * 60))
         .build()
         .expect("http client")
 });
 
 pub fn client() -> &'static reqwest::Client {
     &CLIENT
+}
+
+/// Builds a client whose redirects must satisfy `crate::paths::url_matches_host`.
+pub fn client_with_redirect_check(
+    allowed_hosts: Vec<String>,
+    allow_loopback_http: bool,
+) -> Result<reqwest::Client> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error(anyhow!("too many redirects"));
+        }
+        let host_refs: Vec<&str> = allowed_hosts.iter().map(|s| s.as_str()).collect();
+        if crate::paths::url_matches_host(attempt.url().as_str(), &host_refs, allow_loopback_http) {
+            attempt.follow()
+        } else {
+            let bad_url = attempt.url().to_string();
+            attempt.error(anyhow!("redirect to disallowed host: {bad_url}"))
+        }
+    });
+    Ok(reqwest::Client::builder()
+        .user_agent("SM-Craft-Launcher/1.0")
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .read_timeout(std::time::Duration::from_secs(25))
+        .timeout(std::time::Duration::from_secs(15 * 60))
+        .redirect(policy)
+        .build()?)
 }
 
 #[derive(Clone, Debug)]
@@ -61,9 +88,9 @@ impl DlTask {
     }
 }
 
-pub fn file_sha1(path: &Path) -> Result<String> {
+fn hash_file<D: Digest>(path: &Path) -> Result<String> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = Sha1::new();
+    let mut h = D::new();
     let mut buf = [0u8; 65536];
     loop {
         let n = f.read(&mut buf)?;
@@ -73,34 +100,18 @@ pub fn file_sha1(path: &Path) -> Result<String> {
         h.update(&buf[..n]);
     }
     Ok(hex::encode(h.finalize()))
+}
+
+pub fn file_sha1(path: &Path) -> Result<String> {
+    hash_file::<Sha1>(path)
 }
 
 pub fn file_sha256(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
+    hash_file::<Sha256>(path)
 }
 
 pub fn file_sha512(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha512::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
+    hash_file::<Sha512>(path)
 }
 
 /// A cached file is accepted only when every supplied integrity check matches.
@@ -158,63 +169,60 @@ async fn try_download(task: &DlTask, cb: Option<ByteCb>) -> Result<()> {
     if total > MAX_DOWNLOAD_BYTES || task.size.is_some_and(|sz| sz > MAX_DOWNLOAD_BYTES) {
         return Err(anyhow!("download exceeds the 8 GiB safety limit"));
     }
-    let part = PathBuf::from(format!("{}.part", task.dest.display()));
-    let mut file = tokio::fs::File::create(&part).await?;
-    let mut stream = resp.bytes_stream();
-    let mut done: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        let next = done.saturating_add(chunk.len() as u64);
-        if next > task.size.unwrap_or(MAX_DOWNLOAD_BYTES) {
-            drop(file);
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(anyhow!("download exceeded its allowed size"));
+    let part = crate::paths::unique_tmp_path(&task.dest, "part");
+    let res = async {
+        let mut file = tokio::fs::File::create(&part).await?;
+        let mut stream = resp.bytes_stream();
+        let mut done: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            let next = done.saturating_add(chunk.len() as u64);
+            if next > task.size.unwrap_or(MAX_DOWNLOAD_BYTES) {
+                return Err(anyhow!("download exceeded its allowed size"));
+            }
+            file.write_all(&chunk).await?;
+            done = next;
+            if let Some(cb) = &cb {
+                cb(done, total);
+            }
         }
-        file.write_all(&chunk).await?;
-        done = next;
-        if let Some(cb) = &cb {
-            cb(done, total);
-        }
-    }
-    file.flush().await?;
-    drop(file);
+        file.flush().await?;
+        drop(file);
 
-    if let Some(sz) = task.size {
-        if done != sz {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(anyhow!("size mismatch: expected {sz}, got {done}"));
+        if let Some(sz) = task.size {
+            if done != sz {
+                return Err(anyhow!("size mismatch: expected {sz}, got {done}"));
+            }
         }
-    }
-    if let Some(want) = &task.sha1 {
-        let p = part.clone();
-        let got = tokio::task::spawn_blocking(move || file_sha1(&p)).await??;
-        if !got.eq_ignore_ascii_case(want) {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(anyhow!("SHA-1 mismatch: expected {want}, got {got}"));
+        if let Some(want) = &task.sha1 {
+            let p = part.clone();
+            let got = tokio::task::spawn_blocking(move || file_sha1(&p)).await??;
+            if !got.eq_ignore_ascii_case(want) {
+                return Err(anyhow!("SHA-1 mismatch: expected {want}, got {got}"));
+            }
         }
-    }
-    if let Some(want) = &task.sha256 {
-        let p = part.clone();
-        let got = tokio::task::spawn_blocking(move || file_sha256(&p)).await??;
-        if !got.eq_ignore_ascii_case(want) {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(anyhow!("SHA-256 mismatch: expected {want}, got {got}"));
+        if let Some(want) = &task.sha256 {
+            let p = part.clone();
+            let got = tokio::task::spawn_blocking(move || file_sha256(&p)).await??;
+            if !got.eq_ignore_ascii_case(want) {
+                return Err(anyhow!("SHA-256 mismatch: expected {want}, got {got}"));
+            }
         }
-    }
-    if let Some(want) = &task.sha512 {
-        let p = part.clone();
-        let got = tokio::task::spawn_blocking(move || file_sha512(&p)).await??;
-        if !got.eq_ignore_ascii_case(want) {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(anyhow!("SHA-512 mismatch: expected {want}, got {got}"));
+        if let Some(want) = &task.sha512 {
+            let p = part.clone();
+            let got = tokio::task::spawn_blocking(move || file_sha512(&p)).await??;
+            if !got.eq_ignore_ascii_case(want) {
+                return Err(anyhow!("SHA-512 mismatch: expected {want}, got {got}"));
+            }
         }
+        tokio::fs::rename(&part, &task.dest).await?;
+        Ok(())
     }
-    #[cfg(windows)]
-    if task.dest.exists() {
-        let _ = tokio::fs::remove_file(&task.dest).await;
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
     }
-    tokio::fs::rename(&part, &task.dest).await?;
-    Ok(())
+    res
 }
 
 pub async fn download_file(task: &DlTask) -> Result<()> {

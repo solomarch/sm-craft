@@ -37,6 +37,21 @@ fn native_key(lib: &Library) -> Option<String> {
     Some(raw.replace("${arch}", arch))
 }
 
+fn safe_lib_dest(paths: &Paths, rel: &str) -> Result<(PathBuf, String)> {
+    let clean = crate::paths::safe_rel(rel)
+        .ok_or_else(|| anyhow!("Invalid library path: {rel}"))?;
+    let norm = clean
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    Ok((paths.libraries().join(clean), norm))
+}
+
+fn is_valid_hash(hash: &str) -> bool {
+    hash.len() >= 2 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub async fn install_version(
     paths: &Paths,
     v: &McVersion,
@@ -60,6 +75,7 @@ pub async fn install_version(
     let mut classpath: Vec<PathBuf> = Vec::new();
     let mut natives: Vec<(PathBuf, Vec<String>)> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut seen_natives: HashSet<PathBuf> = HashSet::new();
 
     for lib in &v.libraries {
         if let Some(rules) = &lib.rules {
@@ -71,11 +87,11 @@ pub async fn install_version(
             Some(d) => d,
             None => {
                 // Loader libraries: plain maven coordinates plus a repository URL.
+                let rel = maven_path(&lib.name, None);
+                let (dest, norm_rel) = safe_lib_dest(paths, &rel)?;
                 if let Some(base) = &lib.url {
-                    let rel = maven_path(&lib.name, None);
-                    let dest = paths.libraries().join(&rel);
                     if seen.insert(dest.clone()) {
-                        let url = format!("{}/{}", base.trim_end_matches('/'), rel);
+                        let url = format!("{}/{}", base.trim_end_matches('/'), norm_rel);
                         tasks.push(
                             DlTask::new(url, dest.clone())
                                 .with_sha1(lib.sha1.clone())
@@ -85,7 +101,6 @@ pub async fn install_version(
                     }
                 } else {
                     // Written by the Forge/NeoForge installer: use it if present.
-                    let dest = paths.libraries().join(maven_path(&lib.name, None));
                     if dest.exists() && seen.insert(dest.clone()) {
                         classpath.push(dest);
                     }
@@ -94,24 +109,20 @@ pub async fn install_version(
             }
         };
         if let Some(a) = &dl.artifact {
+            let rel = a.path.clone().unwrap_or_else(|| maven_path(&lib.name, None));
+            let (dest, _) = safe_lib_dest(paths, &rel)?;
             if a.url.is_empty() {
                 // Patched jars produced by the Forge installer have no URL.
-                let rel = a.path.clone().unwrap_or_else(|| maven_path(&lib.name, None));
-                let dest = paths.libraries().join(&rel);
                 if dest.exists() && seen.insert(dest.clone()) {
                     classpath.push(dest);
                 }
-            } else {
-                let rel = a.path.clone().unwrap_or_else(|| maven_path(&lib.name, None));
-                let dest = paths.libraries().join(&rel);
-                if seen.insert(dest.clone()) {
-                    tasks.push(
-                        DlTask::new(a.url.clone(), dest.clone())
-                            .with_sha1(a.sha1.clone())
-                            .with_size(a.size),
-                    );
-                    classpath.push(dest);
-                }
+            } else if seen.insert(dest.clone()) {
+                tasks.push(
+                    DlTask::new(a.url.clone(), dest.clone())
+                        .with_sha1(a.sha1.clone())
+                        .with_size(a.size),
+                );
+                classpath.push(dest);
             }
         }
         if let Some(key) = native_key(lib) {
@@ -120,14 +131,18 @@ pub async fn install_version(
                     .path
                     .clone()
                     .unwrap_or_else(|| maven_path(&lib.name, Some(&key)));
-                let dest = paths.libraries().join(&rel);
-                tasks.push(
-                    DlTask::new(a.url.clone(), dest.clone())
-                        .with_sha1(a.sha1.clone())
-                        .with_size(a.size),
-                );
-                let exclude = lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default();
-                natives.push((dest, exclude));
+                let (dest, _) = safe_lib_dest(paths, &rel)?;
+                if seen.insert(dest.clone()) {
+                    tasks.push(
+                        DlTask::new(a.url.clone(), dest.clone())
+                            .with_sha1(a.sha1.clone())
+                            .with_size(a.size),
+                    );
+                }
+                if seen_natives.insert(dest.clone()) {
+                    let exclude = lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default();
+                    natives.push((dest, exclude));
+                }
             }
         }
     }
@@ -143,7 +158,9 @@ pub async fn install_version(
         .asset_index
         .as_ref()
         .ok_or_else(|| anyhow!("Version {} has no asset index", v.id))?;
-    let idx_path = paths.assets().join("indexes").join(format!("{}.json", idx_ref.id));
+    let idx_rel = crate::paths::safe_rel(&idx_ref.id)
+        .ok_or_else(|| anyhow!("Invalid asset index ID: {}", idx_ref.id))?;
+    let idx_path = paths.assets().join("indexes").join(format!("{}.json", idx_rel.to_string_lossy()));
     download_file(
         &DlTask::new(idx_ref.url.clone(), idx_path.clone())
             .with_sha1(idx_ref.sha1.clone())
@@ -156,7 +173,7 @@ pub async fn install_version(
     let mut hashes: HashSet<&str> = HashSet::new();
     let mut asset_tasks: Vec<DlTask> = Vec::new();
     for obj in index.objects.values() {
-        if obj.hash.len() < 2 || !hashes.insert(obj.hash.as_str()) {
+        if !is_valid_hash(&obj.hash) || !hashes.insert(obj.hash.as_str()) {
             continue;
         }
         let h2 = &obj.hash[..2];
@@ -183,7 +200,7 @@ pub async fn install_version(
     let game_assets = if index.map_to_resources {
         game_dir.join("resources")
     } else if index.is_virtual {
-        paths.assets().join("virtual").join(&idx_ref.id)
+        paths.assets().join("virtual").join(&idx_rel)
     } else {
         paths.assets()
     };
@@ -197,8 +214,14 @@ pub async fn install_version(
             .collect();
         tokio::task::spawn_blocking(move || -> Result<()> {
             for (name, hash) in entries {
+                if !is_valid_hash(&hash) {
+                    continue;
+                }
+                let Some(rel) = crate::paths::safe_rel(&name) else {
+                    continue;
+                };
                 let src = objects_root.join(&hash[..2]).join(&hash);
-                let dst = target.join(&name);
+                let dst = target.join(rel);
                 let src_len = std::fs::metadata(&src).map(|m| m.len()).ok();
                 let dst_len = std::fs::metadata(&dst).map(|m| m.len()).ok();
                 if dst_len.is_some() && dst_len == src_len {
@@ -217,7 +240,9 @@ pub async fn install_version(
     // 3. Logging configuration
     let mut logging_arg = None;
     if let Some(lc) = v.logging.as_ref().and_then(|l| l.client.as_ref()) {
-        let dest = paths.assets().join("log_configs").join(&lc.file.id);
+        let log_rel = crate::paths::safe_rel(&lc.file.id)
+            .ok_or_else(|| anyhow!("Invalid logging config ID: {}", lc.file.id))?;
+        let dest = paths.assets().join("log_configs").join(log_rel);
         download_file(
             &DlTask::new(lc.file.url.clone(), dest.clone())
                 .with_sha1(lc.file.sha1.clone())
@@ -239,39 +264,53 @@ pub async fn install_version(
 
 /// Extracts legacy native libraries into a clean directory.
 pub fn extract_natives(natives: &[(PathBuf, Vec<String>)], dest: &Path) -> Result<()> {
+    use std::io::Read;
+    const MAX_NATIVES_BYTES: u64 = 512 * 1024 * 1024;
     // A game that is still running (or stuck) keeps its native libraries locked on Windows.
     // Deleting the folder then fails, so try, and fall back to reusing the files that are there.
     if dest.exists() {
         let _ = std::fs::remove_dir_all(dest);
     }
     std::fs::create_dir_all(dest)?;
+    let mut extracted: u64 = 0;
     for (jar, exclude) in natives {
         let f = std::fs::File::open(jar).with_context(|| format!("opening {}", jar.display()))?;
         let mut zip = zip::ZipArchive::new(f)?;
         for i in 0..zip.len() {
-            let mut entry = zip.by_index(i)?;
+            let entry = zip.by_index(i)?;
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_string();
-            if exclude.iter().any(|e| name.starts_with(e.as_str())) {
+            let Some(rel) = crate::paths::safe_rel(entry.name()) else {
+                continue;
+            };
+            let norm = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            if exclude.iter().any(|e| norm.starts_with(e.as_str())) {
                 continue;
             }
-            let rel = match entry.enclosed_name() {
-                Some(p) => p.to_path_buf(),
-                None => continue,
-            };
-            let out = dest.join(rel);
+            let out = dest.join(&rel);
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
+            let entry_size = entry.size();
             match std::fs::File::create(&out) {
                 Ok(mut w) => {
-                    std::io::copy(&mut entry, &mut w)?;
+                    let remaining = MAX_NATIVES_BYTES.saturating_sub(extracted);
+                    let written = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut w)?;
+                    extracted = extracted
+                        .checked_add(written)
+                        .ok_or_else(|| anyhow!("native libraries exceed the safety limit"))?;
+                    if extracted > MAX_NATIVES_BYTES {
+                        return Err(anyhow!("native libraries exceed the 512 MiB safety limit"));
+                    }
                 }
                 Err(e) => {
                     // locked by a running game: fine when the same file is already there
-                    let same = std::fs::metadata(&out).map(|m| m.len() == entry.size()).unwrap_or(false);
+                    let same = std::fs::metadata(&out).map(|m| m.len() == entry_size).unwrap_or(false);
                     if !same {
                         return Err(anyhow::anyhow!(
                             "Could not write {} ({e}). A previous Minecraft is probably still running - close it in Task Manager (javaw.exe) and try again.",

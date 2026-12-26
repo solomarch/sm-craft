@@ -11,9 +11,30 @@ import org.lwjgl.glfw.GLFW;
 public final class Input {
     private Input() {}
 
+    private static long stickyWindow;
+    private static boolean stickyState;
+
     private static long handle() {
         MinecraftClient mc = MinecraftClient.getInstance();
         return mc.getWindow() == null ? 0L : mc.getWindow().getHandle();
+    }
+
+    /** Returns true if {@code key} is a valid GLFW keyboard token (avoids GLFW_INVALID_ENUM spam). */
+    public static boolean isValidKey(int key) {
+        return key == GLFW.GLFW_KEY_SPACE
+                || key == GLFW.GLFW_KEY_APOSTROPHE
+                || (key >= GLFW.GLFW_KEY_COMMA && key <= GLFW.GLFW_KEY_9)
+                || key == GLFW.GLFW_KEY_SEMICOLON
+                || key == GLFW.GLFW_KEY_EQUAL
+                || (key >= GLFW.GLFW_KEY_A && key <= GLFW.GLFW_KEY_RIGHT_BRACKET)
+                || key == GLFW.GLFW_KEY_GRAVE_ACCENT
+                || key == GLFW.GLFW_KEY_WORLD_1
+                || key == GLFW.GLFW_KEY_WORLD_2
+                || (key >= GLFW.GLFW_KEY_ESCAPE && key <= GLFW.GLFW_KEY_END)
+                || (key >= GLFW.GLFW_KEY_CAPS_LOCK && key <= GLFW.GLFW_KEY_PAUSE)
+                || (key >= GLFW.GLFW_KEY_F1 && key <= GLFW.GLFW_KEY_F25)
+                || (key >= GLFW.GLFW_KEY_KP_0 && key <= GLFW.GLFW_KEY_KP_EQUAL)
+                || (key >= GLFW.GLFW_KEY_LEFT_SHIFT && key <= GLFW.GLFW_KEY_MENU);
     }
 
     public static boolean mouseDown(int button) {
@@ -23,13 +44,17 @@ public final class Input {
 
     public static boolean keyDown(int key) {
         long h = handle();
-        return h != 0 && GLFW.glfwGetKey(h, key) == GLFW.GLFW_PRESS;
+        return h != 0 && isValidKey(key) && GLFW.glfwGetKey(h, key) == GLFW.GLFW_PRESS;
     }
 
     /** With sticky buttons on, a very fast click is still seen by the next poll. */
     public static void sticky(boolean on) {
         long h = handle();
-        if (h != 0) GLFW.glfwSetInputMode(h, GLFW.GLFW_STICKY_MOUSE_BUTTONS, on ? GLFW.GLFW_TRUE : GLFW.GLFW_FALSE);
+        if (h == 0) return;
+        if (h == stickyWindow && on == stickyState) return;
+        stickyWindow = h;
+        stickyState = on;
+        GLFW.glfwSetInputMode(h, GLFW.GLFW_STICKY_MOUSE_BUTTONS, on ? GLFW.GLFW_TRUE : GLFW.GLFW_FALSE);
     }
 
     /** Turns sticky on and clears any click left over from before the screen opened. */
@@ -62,19 +87,25 @@ public final class Input {
 
     /** Types into a text by polling keys (letters, digits, space, minus, backspace). */
     public static final class Typing {
+        private static final long BACKSPACE_INITIAL_DELAY_NS = 450_000_000L;
+        private static final long BACKSPACE_REPEAT_NS = 50_000_000L;
         private final boolean[] prev = new boolean[GLFW.GLFW_KEY_LAST + 1];
-        private long backHeld;
+        private long backHeldNs;
+        private long lastBackspaceNs;
         public final StringBuilder text = new StringBuilder();
 
         /** Call when the box gets focus so keys that are already down are not typed. */
         public void sync() {
-            for (int k = GLFW.GLFW_KEY_SPACE; k <= GLFW.GLFW_KEY_LAST; k++) prev[k] = keyDown(k);
+            for (int k = GLFW.GLFW_KEY_SPACE; k <= GLFW.GLFW_KEY_LAST; k++) {
+                prev[k] = isValidKey(k) && keyDown(k);
+            }
         }
 
         /** Returns true when the text changed. */
         public boolean update() {
             boolean changed = false;
             for (int k = GLFW.GLFW_KEY_SPACE; k <= GLFW.GLFW_KEY_Z; k++) {
+                if (!isValidKey(k)) continue;
                 boolean d = keyDown(k);
                 if (d && !prev[k] && text.length() < 40) {
                     if (k >= GLFW.GLFW_KEY_A && k <= GLFW.GLFW_KEY_Z) { text.append((char) ('a' + (k - GLFW.GLFW_KEY_A))); changed = true; }
@@ -85,12 +116,20 @@ public final class Input {
                 prev[k] = d;
             }
             boolean b = keyDown(GLFW.GLFW_KEY_BACKSPACE);
-            long now = System.currentTimeMillis();
+            long now = System.nanoTime();
             if (b) {
-                if (backHeld == 0) { backHeld = now; changed |= backspace(); }
-                else if (now - backHeld > 450 && (now / 40) % 2 == 0) changed |= backspace();
+                if (backHeldNs == 0L) {
+                    backHeldNs = now;
+                    lastBackspaceNs = now;
+                    changed |= backspace();
+                } else if (now - backHeldNs >= BACKSPACE_INITIAL_DELAY_NS
+                        && now - lastBackspaceNs >= BACKSPACE_REPEAT_NS) {
+                    lastBackspaceNs = now;
+                    changed |= backspace();
+                }
             } else {
-                backHeld = 0;
+                backHeldNs = 0L;
+                lastBackspaceNs = 0L;
             }
             return changed;
         }

@@ -53,6 +53,8 @@ public abstract class InGameOverlayRendererMixin {
     }
 
     private static void pushFire(MatrixStack matrices, CallbackInfo ci) {
+        // Clear any stale state left by a previously aborted render call before checking.
+        PUSHED.remove();
         if (!Features.lowFireOn) return;
         Config cfg = Config.get();
         if (cfg.hideFireWithRes) {
@@ -62,7 +64,7 @@ public abstract class InGameOverlayRendererMixin {
                 return;
             }
         }
-        if (matrices != null && PUSHED.get() == null) {
+        if (matrices != null) {
             matrices.push();
             matrices.translate(0.0f, -cfg.fireOffset, 0.0f);
             if (cfg.fireScale < 0.99f) {
@@ -74,9 +76,11 @@ public abstract class InGameOverlayRendererMixin {
 
     private static void popFire() {
         MatrixStack m = PUSHED.get();
+        PUSHED.remove();
         if (m != null) {
-            PUSHED.remove();
-            m.pop();
+            try {
+                m.pop();
+            } catch (IllegalStateException ignored) {}
         }
     }
 }

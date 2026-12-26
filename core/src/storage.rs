@@ -35,7 +35,7 @@ fn pointer_file() -> PathBuf {
 }
 
 pub fn default_root() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("SoloCraft")
+    crate::paths::Paths::default_root()
 }
 
 fn read_pointer() -> Option<PathBuf> {
@@ -49,14 +49,10 @@ fn read_pointer() -> Option<PathBuf> {
 }
 
 pub fn write_pointer(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(config_dir())?;
     let p = Pointer { data_dir: dir.to_string_lossy().to_string() };
     let path = pointer_file();
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&p)?)?;
-    #[cfg(windows)]
-    if path.exists() { std::fs::remove_file(&path)?; }
-    std::fs::rename(&tmp, &path)?;
+    let bytes = serde_json::to_vec_pretty(&p)?;
+    crate::paths::atomic_write(&path, &bytes)?;
     Ok(())
 }
 
@@ -169,14 +165,38 @@ pub fn normalize_target(picked: &Path) -> PathBuf {
     }
 }
 
+fn canonical_approx(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut cur = path;
+    loop {
+        if cur.exists() {
+            if let Ok(mut base) = std::fs::canonicalize(cur) {
+                for seg in missing.into_iter().rev() {
+                    base.push(seg);
+                }
+                return base;
+            }
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name);
+                cur = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 pub fn validate_target(old: &Path, target: &Path) -> Result<()> {
     if !target.is_absolute() {
         return Err(anyhow!("Choose a full folder path such as D:\\Games\\SoloCraft"));
     }
-    if target == old {
+    let old_canon = canonical_approx(old);
+    let target_canon = canonical_approx(target);
+    if target == old || target_canon == old_canon {
         return Err(anyhow!("That is already the current location"));
     }
-    if target.starts_with(old) || old.starts_with(target) {
+    if target_canon.starts_with(&old_canon) || old_canon.starts_with(&target_canon) {
         return Err(anyhow!("The new folder cannot be inside the current one (or the other way round)"));
     }
     if target.exists() && std::fs::read_dir(target).map(|mut r| r.next().is_some()).unwrap_or(false) {
@@ -226,7 +246,8 @@ pub fn usage(root: &Path) -> Vec<UsageItem> {
 pub fn move_data(old: &Path, target: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
     validate_target(old, target)?;
     let total = dir_size(old);
-    if free_space(target) < total + 64 * 1024 * 1024 {
+    let required = total.checked_add(64 * 1024 * 1024).ok_or_else(|| anyhow!("Data folder size overflow"))?;
+    if free_space(target) < required {
         return Err(anyhow!(
             "Not enough free space at the new location (needs about {} MB)",
             total / 1_048_576 + 64
@@ -235,12 +256,16 @@ pub fn move_data(old: &Path, target: &Path, progress: &dyn Fn(u64, u64)) -> Resu
     let result = (|| -> Result<(u64, u64)> {
         let mut done = 0u64;
         let mut files = 0u64;
-        for e in WalkDir::new(old).into_iter().flatten() {
+        for entry in WalkDir::new(old) {
+            let e = entry.with_context(|| format!("reading {}", old.display()))?;
             let rel = e.path().strip_prefix(old)?;
             let dest = target.join(rel);
-            if e.file_type().is_dir() {
+            let ft = e.file_type();
+            if ft.is_symlink() {
+                return Err(anyhow!("Cannot move symbolic link {} safely", e.path().display()));
+            } else if ft.is_dir() {
                 std::fs::create_dir_all(&dest)?;
-            } else if e.file_type().is_file() {
+            } else if ft.is_file() {
                 if let Some(p) = dest.parent() {
                     std::fs::create_dir_all(p)?;
                 }
@@ -258,16 +283,57 @@ pub fn move_data(old: &Path, target: &Path, progress: &dyn Fn(u64, u64)) -> Resu
             return Err(e);
         }
     };
-    let new_files = WalkDir::new(target).into_iter().flatten().filter(|e| e.file_type().is_file()).count() as u64;
-    let hashes_match = WalkDir::new(old).into_iter().flatten().filter(|e| e.file_type().is_file()).all(|e| {
-        let rel = match e.path().strip_prefix(old) { Ok(r) => r, Err(_) => return false };
-        let dest = target.join(rel);
-        std::fs::metadata(e.path()).ok().map(|m| m.len()) == std::fs::metadata(&dest).ok().map(|m| m.len())
-            && crate::download::file_sha256(e.path()).ok() == crate::download::file_sha256(&dest).ok()
-    });
-    if new_files != files || dir_size(target) != copied || !hashes_match {
+
+    let verify_res = (|| -> Result<bool> {
+        let mut new_files = 0u64;
+        let mut new_bytes = 0u64;
+        for entry in WalkDir::new(target) {
+            let e = entry.with_context(|| format!("verifying {}", target.display()))?;
+            let ft = e.file_type();
+            if ft.is_symlink() {
+                return Ok(false);
+            }
+            if ft.is_file() {
+                new_files += 1;
+                new_bytes = new_bytes
+                    .checked_add(e.metadata()?.len())
+                    .ok_or_else(|| anyhow!("target size overflow"))?;
+            }
+        }
+        if new_files != files || new_bytes != copied {
+            return Ok(false);
+        }
+        for entry in WalkDir::new(old) {
+            let e = entry.with_context(|| format!("verifying {}", old.display()))?;
+            let ft = e.file_type();
+            if ft.is_symlink() {
+                return Ok(false);
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let rel = e.path().strip_prefix(old)?;
+            let dest = target.join(rel);
+            let src_len = std::fs::metadata(e.path())?.len();
+            let dst_len = std::fs::metadata(&dest)?.len();
+            if src_len != dst_len {
+                return Ok(false);
+            }
+            let src_hash = crate::download::file_sha256(e.path())?;
+            let dst_hash = crate::download::file_sha256(&dest)?;
+            if src_hash != dst_hash {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })();
+
+    if !matches!(verify_res, Ok(true)) {
         let _ = std::fs::remove_dir_all(target);
-        return Err(anyhow!("The copy could not be verified, so nothing was changed"));
+        return match verify_res {
+            Err(e) => Err(anyhow!("The copy could not be verified ({e}), so nothing was changed")),
+            Ok(_) => Err(anyhow!("The copy could not be verified, so nothing was changed")),
+        };
     }
     if let Err(e) = write_pointer(target) {
         let _ = std::fs::remove_dir_all(target);

@@ -69,18 +69,6 @@ public class SoloClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
             try {
                 for (Module m : Modules.ALL) m.stop(mc);
-                // Some mods leave a non-daemon thread behind, so the game window closes but the
-                // Java process never exits and the launcher keeps showing "Running". Give the game
-                // 12 seconds to shut down by itself, then end the process.
-                Thread t = new Thread(() -> {
-                    try {
-                        Thread.sleep(12000);
-                    } catch (InterruptedException ignored) {
-                    }
-                    Runtime.getRuntime().halt(0);
-                }, "SMCraft-exit-watchdog");
-                t.setDaemon(true);
-                t.start();
             } catch (Exception ignored) {
             }
         });
@@ -176,7 +164,7 @@ public class SoloClient implements ClientModInitializer {
                 Chat.error("HUD error: " + Chat.brief(t));
             }
         });
-        LOG.info("SM Craft Client loaded (works on every Minecraft 1.21.x). Press Right Shift in game.");
+        LOG.info("SM Craft Client loaded. Press Right Shift in game.");
     }
 
     private static String version() {

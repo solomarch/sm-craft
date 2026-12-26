@@ -170,8 +170,14 @@ fn rule_matches(rule: &Rule, features: &HashMap<String, bool>) -> bool {
             }
         }
         if let Some(arch) = &os.arch {
-            // Only the 32-bit x86 rule is distinguishing for our targets.
-            if arch == "x86" && std::env::consts::ARCH != "x86" {
+            let cur = std::env::consts::ARCH;
+            let matches = match arch.to_ascii_lowercase().as_str() {
+                "x86" => cur == "x86",
+                "x86_64" | "amd64" => cur == "x86_64",
+                "arm64" | "aarch64" => cur == "aarch64",
+                other => cur.eq_ignore_ascii_case(other),
+            };
+            if !matches {
                 return false;
             }
         }

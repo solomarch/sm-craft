@@ -13,10 +13,26 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::oneshot;
 
 const TAIL_LINES: usize = 600;
+const MAX_LINE_BYTES: usize = 16 * 1024;
 
 pub struct Engine {
     pub store: Store,
     running: Mutex<HashMap<String, Option<oneshot::Sender<()>>>>,
+}
+
+struct RunningGuard {
+    engine: Arc<Engine>,
+    id: String,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.engine
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
 }
 
 fn classify(line: &str, from_stderr: bool) -> &'static str {
@@ -37,6 +53,33 @@ fn classify(line: &str, from_stderr: bool) -> &'static str {
     }
 }
 
+fn emit_pumped_line(
+    buf: &mut Vec<u8>,
+    truncated: bool,
+    sink: &Arc<dyn EventSink>,
+    id: &str,
+    tail: &Arc<Mutex<VecDeque<String>>>,
+    from_stderr: bool,
+) {
+    let mut text = String::from_utf8_lossy(buf).trim_end().to_string();
+    if truncated {
+        text.push_str("…");
+    }
+    buf.clear();
+    {
+        let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
+        if t.len() >= TAIL_LINES {
+            t.pop_front();
+        }
+        t.push_back(text.clone());
+    }
+    sink.log(LogLine {
+        instance_id: id.to_string(),
+        level: classify(&text, from_stderr).to_string(),
+        text,
+    });
+}
+
 async fn pump<R: AsyncRead + Unpin>(
     reader: R,
     sink: Arc<dyn EventSink>,
@@ -46,25 +89,35 @@ async fn pump<R: AsyncRead + Unpin>(
 ) {
     let mut r = BufReader::new(reader);
     let mut buf: Vec<u8> = Vec::new();
+    let mut truncated = false;
     loop {
-        buf.clear();
-        match r.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf).trim_end().to_string();
-                {
-                    let mut t = tail.lock().unwrap();
-                    if t.len() >= TAIL_LINES {
-                        t.pop_front();
-                    }
-                    t.push_back(text.clone());
+        let avail = match r.fill_buf().await {
+            Ok(b) if b.is_empty() => {
+                if !buf.is_empty() || truncated {
+                    emit_pumped_line(&mut buf, truncated, &sink, &id, &tail, from_stderr);
                 }
-                sink.log(LogLine {
-                    instance_id: id.clone(),
-                    level: classify(&text, from_stderr).to_string(),
-                    text,
-                });
+                break;
             }
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        let (slice, consumed, done) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&avail[..pos], pos + 1, true),
+            None => (avail, avail.len(), false),
+        };
+        if buf.len() < MAX_LINE_BYTES {
+            let take = slice.len().min(MAX_LINE_BYTES - buf.len());
+            buf.extend_from_slice(&slice[..take]);
+            if take < slice.len() {
+                truncated = true;
+            }
+        } else if !slice.is_empty() {
+            truncated = true;
+        }
+        r.consume(consumed);
+        if done {
+            emit_pumped_line(&mut buf, truncated, &sink, &id, &tail, from_stderr);
+            truncated = false;
         }
     }
 }
@@ -92,16 +145,16 @@ impl Engine {
     }
 
     pub fn running_ids(&self) -> Vec<String> {
-        self.running.lock().unwrap().keys().cloned().collect()
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
     }
 
     pub fn is_running(&self, id: &str) -> bool {
-        self.running.lock().unwrap().contains_key(id)
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
     }
 
     /// Stops a running game. Returns false when the instance is not running.
     pub fn kill(&self, id: &str) -> bool {
-        let mut r = self.running.lock().unwrap();
+        let mut r = self.running.lock().unwrap_or_else(|e| e.into_inner());
         match r.get_mut(id) {
             Some(slot) => {
                 if let Some(tx) = slot.take() {
@@ -118,7 +171,7 @@ impl Engine {
     pub async fn launch(self: &Arc<Self>, id: &str, sink: Arc<dyn EventSink>) {
         let (tx, rx) = oneshot::channel();
         {
-            let mut r = self.running.lock().unwrap();
+            let mut r = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if r.contains_key(id) {
                 drop(r);
                 emit_state(&*sink, id, "error", "This instance is already running");
@@ -126,11 +179,15 @@ impl Engine {
             }
             r.insert(id.to_string(), Some(tx));
         }
+        let _running_guard = RunningGuard {
+            engine: Arc::clone(self),
+            id: id.to_string(),
+        };
         // keep a copy of everything the launcher prints in launcher.log
         let sink: Arc<dyn EventSink> = Arc::new(crate::logs::TeeSink::new(sink, &self.store.paths, id));
         emit_state(&*sink, id, "preparing", "Preparing");
         let res = self.run_pipeline(id, sink.clone(), rx).await;
-        self.running.lock().unwrap().remove(id);
+        drop(_running_guard);
         if let Err(e) = res {
             let msg = format!("{e:#}");
             sink.log(LogLine {
@@ -162,7 +219,7 @@ impl Engine {
             } else {
                 inst.loader_version.clone()
             };
-            let pid = loaders::profile_id(&loader, &lv, &inst.mc_version);
+            let pid = loaders::profile_id(&loader, &lv, &inst.mc_version)?;
             if !crate::forge::has_all_libs(&paths, &pid) {
                 emit_state(&*sink, id, "preparing", "Setting up the mod loader");
                 let vanilla = crate::versions::load_version(&paths, &inst.mc_version).await?;
@@ -258,7 +315,11 @@ impl Engine {
             .spawn()
             .map_err(|e| anyhow!("Could not start Java at {}: {e}", java.path))?;
         if let Some(pid) = child.id() {
-            apply_process_cpu_tuning(pid, settings.cpu_cores_pct, settings.game_high_priority, &*sink, id);
+            let cpu_pct = settings.cpu_cores_pct;
+            let high_prio = settings.game_high_priority;
+            if let Ok(note) = tokio::task::spawn_blocking(move || apply_process_cpu_tuning(pid, cpu_pct, high_prio)).await {
+                log_info(&*sink, id, note);
+            }
         }
 
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -278,7 +339,7 @@ impl Engine {
             r = &mut kill_rx => {
                 if r.is_ok() {
                     killed = true;
-                    kill_tree(pid);
+                    let _ = tokio::task::spawn_blocking(move || kill_tree(pid)).await;
                     let _ = child.kill().await;
                 }
                 child.wait().await?
@@ -304,7 +365,7 @@ impl Engine {
         } else if status.success() {
             emit_state(&*sink, id, "stopped", "Game closed");
         } else {
-            let text = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+            let text = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>().join("\n");
             let msg = diagnose(&text).unwrap_or_else(|| {
                 format!(
                     "The game exited with code {}. Open the console for details.",
@@ -337,7 +398,7 @@ fn kill_tree(pid: Option<u32>) {
 
 /// Applies OS-level CPU core affinity and process scheduling priority to the spawned Minecraft JVM.
 /// Works on all Minecraft versions, mod loaders, and modpacks without modifying game jars.
-fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool, sink: &dyn EventSink, id: &str) {
+fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool) -> String {
     let total = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let cores = launch::allocated_cores(total, cpu_cores_pct);
     let mut notes = vec![format!("{cores}/{total} CPU cores ({}%)", cpu_cores_pct.clamp(10, 100))];
@@ -394,5 +455,5 @@ fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool, si
             .status();
     }
 
-    log_info(sink, id, format!("[SM Craft] Processing allocation: {}", notes.join(" · ")));
+    format!("[SM Craft] Processing allocation: {}", notes.join(" · "))
 }

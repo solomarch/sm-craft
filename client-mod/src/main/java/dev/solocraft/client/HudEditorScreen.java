@@ -52,7 +52,6 @@ public class HudEditorScreen extends Screen {
     }
 
     private void draw(DrawContext c, int mx, int my) {
-        Input.sticky(true);
         Config cfg = Config.get();
         int accent = cfg.accentColor();
 

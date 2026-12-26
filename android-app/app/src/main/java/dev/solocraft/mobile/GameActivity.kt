@@ -106,7 +106,8 @@ fun GameSurfaceScreen(
             }
         }
 
-        // Runtime status notice when Android JRE/GL4ES isn't installed yet
+        // Native Android JVM/OpenJDK runtime execution is pending as a separate feature.
+        // For now, GameActivity validates the launch spec and checks whether a runtime directory exists.
         if (!hasRuntime) {
             Surface(
                 color = Penumbra.Panel.copy(alpha = 0.92f),
@@ -115,14 +116,35 @@ fun GameSurfaceScreen(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 480.dp),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Game Files Ready · Android JRE Needed", color = Penumbra.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Game Files Ready · Runtime Integration Pending", color = Penumbra.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
                         "Downloaded $cpCount libraries & assets for Minecraft $mcVer ($loader).\nMain class: $mainClass",
                         color = Penumbra.Text,
                         fontSize = 12.sp,
                     )
                     Text(
-                        "Install Android OpenJDK $javaMajor + GL4ES runtime into:\n$runtimePath",
+                        "Native Android OpenJDK $javaMajor + GL4ES runtime execution is not yet integrated in this build.\nExpected runtime directory:\n$runtimePath",
+                        color = Penumbra.Muted,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        } else {
+            Surface(
+                color = Penumbra.Panel.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Penumbra.Border),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 480.dp),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Runtime Detected · Launch Integration Pending", color = Penumbra.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Found Android Java $javaMajor files in:\n$runtimePath",
+                        color = Penumbra.Text,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        "In-process JVM/GL4ES bootstrap is pending and is not yet wired to this surface.",
                         color = Penumbra.Muted,
                         fontSize = 11.sp,
                     )

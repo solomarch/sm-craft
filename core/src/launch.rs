@@ -33,10 +33,23 @@ pub fn split_args(s: &str) -> Vec<String> {
 }
 
 fn substitute(s: &str, vars: &HashMap<&str, String>) -> String {
-    let mut out = s.to_string();
-    for (k, v) in vars {
-        out = out.replace(&format!("${{{k}}}"), v);
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        if let Some(end) = after_open.find('}') {
+            let key = &after_open[..end];
+            if let Some(val) = vars.get(key) {
+                out.push_str(val);
+                rest = &after_open[end + 1..];
+                continue;
+            }
+        }
+        out.push_str("${");
+        rest = after_open;
     }
+    out.push_str(rest);
     out
 }
 
@@ -278,5 +291,16 @@ mod tests {
         assert!(l.args.iter().any(|a| a.starts_with("-XX:ActiveProcessorCount=")));
         assert!(l.args.iter().any(|a| a.starts_with("-XX:ParallelGCThreads=")));
         assert!(l.args.iter().any(|a| a.starts_with("-Djava.util.concurrent.ForkJoinPool.common.parallelism=")));
+    }
+
+    #[test]
+    fn substitute_is_single_pass() {
+        let mut vars = HashMap::new();
+        vars.insert("auth_player_name", "${auth_access_token}".to_string());
+        vars.insert("auth_access_token", "SECRET_TOKEN".to_string());
+        assert_eq!(
+            substitute("--user=${auth_player_name} --unknown=${nope}", &vars),
+            "--user=${auth_access_token} --unknown=${nope}"
+        );
     }
 }

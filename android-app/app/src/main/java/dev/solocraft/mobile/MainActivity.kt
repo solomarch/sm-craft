@@ -310,9 +310,7 @@ fun SmCraftMobileApp(dataDir: String) {
                 scope.launch {
                     try {
                         val created = withContext(Dispatchers.IO) {
-                            NativeBridge.parseInstances(
-                                "{\"ok\":true,\"data\":[${org.json.JSONObject(NativeBridge.createInstance(name, mc, group, loader, "")).getJSONObject("data")}]}"
-                            ).first()
+                            NativeBridge.parseInstance(NativeBridge.createInstance(name, mc, group, loader, ""))
                         }
                         selectedId = created.id
                         showCreate = false
@@ -435,6 +433,34 @@ fun PlayScreen(
             }
         }
     }
+
+    pendingDelete?.let { inst ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Penumbra.Panel,
+            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
+                    color = Penumbra.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(inst)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -448,6 +474,7 @@ fun InstancesScreen(
     onCreate: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<InstanceItem?>(null) }
     val filtered = remember(instances, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) instances
@@ -507,7 +534,7 @@ fun InstancesScreen(
                                 OutlinedButton(onClick = { onSwitchVersion(inst) }, modifier = Modifier.weight(1f)) {
                                     Text("Version", fontSize = 12.sp, color = Penumbra.Text)
                                 }
-                                IconButton(onClick = { onDelete(inst) }) {
+                                IconButton(onClick = { pendingDelete = inst }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = Penumbra.Danger)
                                 }
                             }
@@ -516,6 +543,34 @@ fun InstancesScreen(
                 }
             }
         }
+    }
+
+    pendingDelete?.let { inst ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Penumbra.Panel,
+            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
+                    color = Penumbra.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(inst)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -540,6 +595,7 @@ fun ModsScreen(inst: InstanceItem?, onGoInstances: () -> Unit, onToast: (String)
     var query by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<SearchHitItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var installingIds by remember { mutableStateOf(setOf<String>()) }
 
     fun refreshMods() {
         scope.launch {
@@ -674,9 +730,13 @@ fun ModsScreen(inst: InstanceItem?, onGoInstances: () -> Unit, onToast: (String)
                                     Text(h.description, color = Penumbra.Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 Spacer(Modifier.width(8.dp))
+                                val installKey = "$source:${inst.id}:${h.projectId}"
+                                val installing = installKey in installingIds
                                 Button(
-                                    enabled = !have,
+                                    enabled = !have && !installing,
                                     onClick = {
+                                        if (installKey in installingIds) return@Button
+                                        installingIds = installingIds + installKey
                                         scope.launch {
                                             try {
                                                 onToast("Installing ${h.title}...")
@@ -687,11 +747,13 @@ fun ModsScreen(inst: InstanceItem?, onGoInstances: () -> Unit, onToast: (String)
                                                 onToast("Installed ${h.title}")
                                             } catch (e: Exception) {
                                                 onToast(e.message ?: "Install failed")
+                                            } finally {
+                                                installingIds = installingIds - installKey
                                             }
                                         }
                                     },
                                 ) {
-                                    Text(if (have) "Installed" else "Install", fontSize = 12.sp)
+                                    Text(if (have) "Installed" else if (installing) "Installing..." else "Install", fontSize = 12.sp)
                                 }
                             }
                         }
@@ -699,6 +761,34 @@ fun ModsScreen(inst: InstanceItem?, onGoInstances: () -> Unit, onToast: (String)
                 }
             }
         }
+    }
+
+    pendingDelete?.let { inst ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Penumbra.Panel,
+            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
+                    color = Penumbra.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(inst)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -764,6 +854,34 @@ fun SettingsScreen(
             }
         }
     }
+
+    pendingDelete?.let { inst ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Penumbra.Panel,
+            title = { Text("Delete Instance?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${inst.name}\" (${inst.mcVersion}) and all of its files? This cannot be undone.",
+                    color = Penumbra.Muted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(inst)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Danger, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -797,7 +915,7 @@ fun CreateInstanceDialog(
                 }
                 Text("Minecraft version", color = Penumbra.Muted, fontSize = 12.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(versions.take(12)) { v ->
+                    items(versions) { v ->
                         FilterChip(selected = mc == v, onClick = { mc = v }, label = { Text(v) })
                     }
                 }
@@ -810,7 +928,12 @@ fun CreateInstanceDialog(
             ) { Text("Create") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (plan != null) {
+                    TextButton(enabled = !busy, onClick = { plan = null }) { Text("Back") }
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+            }
         },
     )
 }
@@ -831,7 +954,7 @@ fun VersionSwitchDialog(
     var busy by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         containerColor = Penumbra.Panel,
         title = { Text("Switch Version", fontWeight = FontWeight.Bold) },
         text = {
@@ -839,7 +962,7 @@ fun VersionSwitchDialog(
                 if (plan == null) {
                     Text("Target Version", color = Penumbra.Muted, fontSize = 12.sp)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(versions.take(12)) { v ->
+                        items(versions) { v ->
                             FilterChip(selected = targetMc == v, onClick = { targetMc = v }, label = { Text(v) })
                         }
                     }
@@ -895,7 +1018,12 @@ fun VersionSwitchDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (plan != null) {
+                    TextButton(enabled = !busy, onClick = { plan = null }) { Text("Back") }
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+            }
         },
     )
 }

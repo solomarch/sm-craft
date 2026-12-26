@@ -32,6 +32,11 @@ pub enum Msg {
     Jvm(String),
     Width(String),
     Height(String),
+    Account(String),
+    JavaPath(String),
+    BrowseJava,
+    JavaPicked(Option<std::path::PathBuf>),
+    ClearJava,
     Nvidia(bool),
     Fps(bool),
     AddTab(AddTab),
@@ -121,6 +126,8 @@ struct Form {
     jvm: String,
     width: String,
     height: String,
+    account_id: Option<String>,
+    java_path: String,
     nvidia: bool,
     fps: bool,
     notes: String,
@@ -131,8 +138,6 @@ enum Mode {
     View,
     New(Form),
     Edit(Form),
-    #[allow(dead_code)]
-    Delete,
 }
 
 pub struct State {
@@ -152,6 +157,7 @@ pub struct State {
     last_click: Option<(String, Instant)>,
     server_port: Option<u16>,
     groups: Vec<String>,
+    accounts: Vec<(String, String)>,
     add_tab: AddTab,
     packs: dialogs::Packs,
     imp: dialogs::ImportTab,
@@ -162,8 +168,10 @@ pub struct State {
 impl State {
     pub fn new(engine: &Engine) -> Self {
         let list = sorted(engine.store.list_instances());
+        let selected = ops::default_instance_id(engine).or_else(|| list.first().map(|i| i.id.clone()));
+        let server_port = selected.as_deref().map(|id| solocraft_core::server::config(engine.paths(), id).port);
         State {
-            selected: ops::default_instance_id(engine).or_else(|| list.first().map(|i| i.id.clone())),
+            selected,
             list,
             mode: Mode::View,
             versions: vec![],
@@ -181,18 +189,46 @@ impl State {
             packs: dialogs::Packs::default(),
             imp: dialogs::ImportTab::default(),
             found: None,
-            server_port: None,
+            server_port,
             groups: engine.store.load_settings().groups,
+            accounts: vec![],
             note: None,
+        }
+    }
+
+    pub fn has_modal(&self) -> bool {
+        self.found.is_some() || !matches!(self.mode, Mode::View)
+    }
+
+    pub fn close_modal(&mut self) {
+        if let Some(f) = &self.found {
+            if !f.is_busy() {
+                self.found = None;
+            }
+            return;
+        }
+        if !self.add_or_edit_busy() {
+            self.mode = Mode::View;
+        }
+    }
+
+    fn add_or_edit_busy(&self) -> bool {
+        match &self.mode {
+            Mode::New(f) => f.busy || self.packs.is_busy() || self.imp.is_busy(),
+            Mode::Edit(f) => f.busy,
+            Mode::View => false,
         }
     }
 
     pub fn refresh(&mut self, engine: &Engine) {
         self.groups = engine.store.load_settings().groups;
+        self.accounts = engine.store.load_accounts().accounts.into_iter().map(|a| (a.id, a.username)).collect();
         self.list = sorted(engine.store.list_instances());
         if self.selected.as_ref().is_none_or(|id| !self.list.iter().any(|i| &i.id == id)) {
             self.selected = self.list.first().map(|i| i.id.clone());
+            self.confirm = false;
         }
+        self.server_port = self.selected.as_deref().map(|id| solocraft_core::server::config(engine.paths(), id).port);
     }
 
     fn current(&self) -> Option<&Instance> {
@@ -242,6 +278,7 @@ impl State {
             }
             Msg::New => {
                 let s = engine.store.load_settings();
+                self.confirm = false;
                 self.mode = Mode::New(Form {
                     loader: "vanilla".into(),
                     fps: true,
@@ -279,6 +316,8 @@ impl State {
             }
             Msg::Edit => {
                 if let Some(i) = self.current().cloned() {
+                    self.confirm = false;
+                    self.accounts = engine.store.load_accounts().accounts.into_iter().map(|a| (a.id, a.username)).collect();
                     self.mode = Mode::Edit(Form {
                         name: i.name.clone(),
                         group: i.group.clone(),
@@ -290,16 +329,26 @@ impl State {
                         jvm: i.jvm_args.clone(),
                         width: i.window_width.to_string(),
                         height: i.window_height.to_string(),
+                        account_id: i.account_id.clone(),
+                        java_path: i.java_path.clone().unwrap_or_default(),
                         nvidia: i.use_nvidia_gpu,
                         notes: i.notes.clone(),
                         ..Form::default()
                     });
                     self.note = None;
-                    return Self::fetch_loader_versions(&i.loader, &Some(i.mc_version));
+                    let t_lv = Self::fetch_loader_versions(&i.loader, &Some(i.mc_version));
+                    if self.versions.is_empty() && !self.versions_loading {
+                        self.versions_loading = true;
+                        let e = engine.clone();
+                        return Task::batch([t_lv, Task::perform(ops::list_versions(e), Msg::Versions)]);
+                    }
+                    return t_lv;
                 }
             }
             Msg::Cancel => {
-                self.mode = Mode::View;
+                if !self.add_or_edit_busy() {
+                    self.mode = Mode::View;
+                }
             }
             Msg::Name(v) => self.with_form(|f| f.name = v),
             Msg::Group(v) => self.with_form(|f| f.group = v),
@@ -308,9 +357,37 @@ impl State {
             Msg::Jvm(v) => self.with_form(|f| f.jvm = v),
             Msg::Width(v) => self.with_form(|f| f.width = v),
             Msg::Height(v) => self.with_form(|f| f.height = v),
+            Msg::Account(label) => {
+                let id = self.accounts.iter().find(|(_, u)| *u == label).map(|(id, _)| id.clone());
+                self.with_form(|f| f.account_id = id);
+            }
+            Msg::JavaPath(v) => self.with_form(|f| f.java_path = v),
+            Msg::BrowseJava => {
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let mut d = rfd::FileDialog::new();
+                            if cfg!(windows) {
+                                d = d.add_filter("Java executable", &["exe"]);
+                            }
+                            d.pick_file()
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    Msg::JavaPicked,
+                );
+            }
+            Msg::JavaPicked(Some(p)) => self.with_form(|f| f.java_path = p.display().to_string()),
+            Msg::JavaPicked(None) => {}
+            Msg::ClearJava => self.with_form(|f| f.java_path.clear()),
             Msg::Nvidia(v) => self.with_form(|f| f.nvidia = v),
             Msg::Fps(v) => self.with_form(|f| f.fps = v),
             Msg::AddTab(t) => {
+                if self.add_or_edit_busy() {
+                    return Task::none();
+                }
                 self.add_tab = t;
                 if t == AddTab::Packs {
                     return self.packs.start(engine).map(Msg::Packs);
@@ -351,9 +428,11 @@ impl State {
                         dialogs::FOut::Reload(msg) => {
                             self.refresh(engine);
                             self.note = Some(Ok(msg));
-                            if matches!(t_is_none(&t), true) {
-                                self.found = None;
-                            }
+                        }
+                        dialogs::FOut::ReloadDone(msg) => {
+                            self.refresh(engine);
+                            self.note = Some(Ok(msg));
+                            self.found = None;
                         }
                         dialogs::FOut::None => {}
                     }
@@ -366,8 +445,9 @@ impl State {
             }
             Msg::Mc(v) => {
                 let mut loader = String::new();
+                let creating = matches!(self.mode, Mode::New(_));
                 self.with_form(|f| {
-                    if f.name.trim().is_empty() || Some(&f.name) == f.mc.as_ref() {
+                    if creating && (f.name.trim().is_empty() || Some(&f.name) == f.mc.as_ref()) {
                         f.name = v.clone();
                     }
                     f.mc = Some(v.clone());
@@ -379,19 +459,17 @@ impl State {
             }
             Msg::Loader(v) => {
                 let mut mc = None;
-                let cur_mc = self.current().map(|i| i.mc_version.clone());
-                let editing = matches!(self.mode, Mode::Edit(_));
                 self.with_form(|f| {
                     f.loader = v.clone();
                     f.lv = None;
                     f.loader_versions.clear();
-                    mc = if editing { cur_mc.clone() } else { f.mc.clone() };
+                    mc = f.mc.clone();
                 });
                 return Self::fetch_loader_versions(&v, &mc);
             }
             Msg::LoaderVersions(r) => match r {
                 Ok(list) => self.with_form(|f| {
-                    if f.lv.is_none() || !list.contains(f.lv.as_ref().unwrap()) {
+                    if f.lv.as_ref().is_none_or(|cur| !list.contains(cur)) {
                         f.lv = list.first().cloned();
                     }
                     f.loader_versions = list;
@@ -420,6 +498,10 @@ impl State {
             Msg::ToggleConsole => self.console = !self.console,
             Msg::OpenConsole(id) => {
                 if self.list.iter().any(|i| i.id == id) {
+                    if self.selected.as_deref() != Some(id.as_str()) {
+                        self.confirm = false;
+                        self.server_port = Some(solocraft_core::server::config(engine.paths(), &id).port);
+                    }
                     self.selected = Some(id);
                 }
                 self.console = true;
@@ -429,6 +511,7 @@ impl State {
             Msg::Go(_) => {}
             Msg::AskDelete => self.confirm = true,
             Msg::ConfirmDelete => {
+                self.confirm = false;
                 if let Some(id) = self.selected.clone() {
                     match ops::delete_instance(engine, &id) {
                         Ok(()) => {
@@ -480,22 +563,35 @@ impl State {
             return Task::none();
         }
         let num = |s: &str, what: &str| s.trim().parse::<u32>().map_err(|_| format!("{what} must be a whole number"));
-        let (min, max, w, h) = match (num(&form.min_ram, "Min RAM"), num(&form.max_ram, "Max RAM"), num(&form.width, "Width"), num(&form.height, "Height")) {
-            (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
-            (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
-                // new-instance form has no window size fields: fall through with defaults below
-                if creating && (e.starts_with("Width") || e.starts_with("Height")) {
-                    (0, 0, 0, 0)
-                } else {
+        let min = match num(&form.min_ram, "Min RAM") {
+            Ok(v) => v,
+            Err(e) => {
+                self.note = Some(Err(e));
+                return Task::none();
+            }
+        };
+        let max = match num(&form.max_ram, "Max RAM") {
+            Ok(v) => v,
+            Err(e) => {
+                self.note = Some(Err(e));
+                return Task::none();
+            }
+        };
+        if min < 256 || max < min {
+            self.note = Some(Err("RAM must be at least 256 MB and Max must be >= Min".into()));
+            return Task::none();
+        }
+        let (w, h) = if creating {
+            (0, 0)
+        } else {
+            match (num(&form.width, "Width"), num(&form.height, "Height")) {
+                (Ok(c), Ok(d)) => (c, d),
+                (Err(e), _) | (_, Err(e)) => {
                     self.note = Some(Err(e));
                     return Task::none();
                 }
             }
         };
-        if !creating && (min < 256 || max < min) {
-            self.note = Some(Err("RAM must be at least 256 MB and Max must be >= Min".into()));
-            return Task::none();
-        }
         self.note = None;
         self.with_form(|f| f.busy = true);
         let eng = engine.clone();
@@ -507,25 +603,28 @@ impl State {
             };
             let (group, loader, lv) = (form.group.trim().to_string(), form.loader.clone(), form.lv.clone().unwrap_or_default());
             let fps = form.fps;
-            let (rmin, rmax) = (form.min_ram.trim().parse::<u32>().unwrap_or(0), form.max_ram.trim().parse::<u32>().unwrap_or(0));
             Task::perform(
                 async move {
                     let mut inst = ops::create_instance(eng.clone(), name, mc, group, loader, lv).await?;
-                    if rmin >= 256 && rmax >= rmin {
-                        inst.min_ram_mb = rmin;
-                        inst.max_ram_mb = rmax;
-                        eng.store.save_instance(&inst).map_err(ops::err)?;
-                    }
+                    inst.min_ram_mb = min;
+                    inst.max_ram_mb = max;
+                    eng.store.save_instance(&inst).map_err(ops::err)?;
                     if fps && (inst.loader == "fabric" || inst.loader == "quilt") {
                         let sink = crate::sink();
-                        let _ = solocraft_core::modrinth::install_fps_stack(eng.paths(), &inst, &*sink).await;
+                        if let Err(e) = solocraft_core::modrinth::install_fps_stack(eng.paths(), &inst, &*sink).await {
+                            return Err(format!("Instance created, but FPS boost pack failed: {}", ops::err(e)));
+                        }
                     }
                     Ok(inst)
                 },
                 Msg::Saved,
             )
         } else {
-            let Some(id) = self.selected.clone() else { return Task::none() };
+            let Some(id) = self.selected.clone() else {
+                self.with_form(|f| f.busy = false);
+                self.note = Some(Err("No instance selected".into()));
+                return Task::none();
+            };
             Task::perform(
                 async move {
                     let mut inst = eng.store.get_instance(&id).map_err(ops::err)?;
@@ -536,14 +635,50 @@ impl State {
                     inst.jvm_args = form.jvm.clone();
                     inst.window_width = w;
                     inst.window_height = h;
+                    inst.account_id = form.account_id.clone();
+                    let jp = form.java_path.trim().to_string();
+                    inst.java_path = if jp.is_empty() { None } else { Some(jp) };
                     inst.use_nvidia_gpu = form.nvidia;
                     inst.notes = form.notes.clone();
-                    eng.store.save_instance(&inst).map_err(ops::err)?;
+                    let target_mc = form.mc.clone().unwrap_or_else(|| inst.mc_version.clone());
+                    let mc_changed = target_mc != inst.mc_version;
                     let lv = form.lv.clone().unwrap_or_default();
-                    if form.loader != inst.loader || (form.loader != "vanilla" && !lv.is_empty() && lv != inst.loader_version) {
-                        ops::change_loader(eng, id, form.loader.clone(), lv).await
-                    } else {
+                    let loader_changed = form.loader != inst.loader || (form.loader != "vanilla" && !lv.is_empty() && lv != inst.loader_version);
+                    if (mc_changed || loader_changed) && eng.is_running(&id) {
+                        eng.store.save_instance(&inst).map_err(ops::err)?;
+                        return Err("Settings saved, but stop the game before changing its Minecraft version or mod loader".into());
+                    }
+                    if mc_changed {
+                        let new_loader = form.loader.clone();
+                        let new_lv = if new_loader == "vanilla" {
+                            String::new()
+                        } else if !lv.is_empty() {
+                            lv
+                        } else {
+                            solocraft_core::loaders::latest_loader_version(&new_loader, &target_mc).await.map_err(ops::err)?
+                        };
+                        if matches!(new_loader.as_str(), "fabric" | "quilt" | "forge" | "neoforge") {
+                            let sink = crate::sink();
+                            if let Ok(plan) = solocraft_core::modrinth::plan_version_migration(&eng.store, &id, &target_mc, &new_loader).await {
+                                if !plan.compatible.is_empty() || !plan.incompatible.is_empty() {
+                                    solocraft_core::modrinth::apply_version_migration(eng.paths(), &id, &plan, &*sink)
+                                        .await
+                                        .map_err(ops::err)?;
+                                }
+                            }
+                        }
+                        inst.mc_version = target_mc;
+                        inst.loader = new_loader;
+                        inst.loader_version = new_lv;
+                        eng.store.save_instance(&inst).map_err(ops::err)?;
                         Ok(inst)
+                    } else {
+                        eng.store.save_instance(&inst).map_err(ops::err)?;
+                        if loader_changed {
+                            ops::change_loader(eng, id, form.loader.clone(), lv).await
+                        } else {
+                            Ok(inst)
+                        }
                     }
                 },
                 Msg::Saved,
@@ -553,6 +688,9 @@ impl State {
 
     pub fn update_console_open(&mut self, id: String) {
         if self.list.iter().any(|i| i.id == id) {
+            if self.selected.as_deref() != Some(id.as_str()) {
+                self.confirm = false;
+            }
             self.selected = Some(id);
         }
         self.console = true;
@@ -568,7 +706,7 @@ impl State {
             .map(|(k, _)| k)
             .collect();
 
-        let top: Element<'a, Msg> = responsive(move |size| self.top_bar(size.width >= 880.0)).height(Length::Shrink).into();
+        let top: Element<'a, Msg> = responsive(move |size| self.top_bar(size.width >= 640.0)).height(Length::Shrink).into();
 
         // ---- group chips
         let mut names: Vec<String> = self.groups.clone();
@@ -578,13 +716,14 @@ impl State {
             }
         }
         let chip = |label: String, n: usize, on: bool, m: Msg| -> Element<'a, Msg> {
-            button(row![text(label).size(12).font(theme::bold()), text(n.to_string()).size(10.5)].spacing(6).align_y(iced::Center)).padding([5, 10]).style(theme::gchip(on)).on_press(m).into()
+            button(row![text(label).size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None), text(n.to_string()).size(10.5).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([5, 10]).style(theme::gchip(on)).on_press(m).into()
         };
-        let mut chips = row![chip("All".into(), self.list.len(), self.filter.is_none(), Msg::Filter(None))].spacing(6);
+        let mut chip_items: Vec<Element<'a, Msg>> = vec![chip("All".into(), self.list.len(), self.filter.is_none(), Msg::Filter(None))];
         for g in names {
             let n = self.list.iter().filter(|i| i.group == g).count();
-            chips = chips.push(chip(g.clone(), n, self.filter.as_deref() == Some(g.as_str()), Msg::Filter(Some(g))));
+            chip_items.push(chip(g.clone(), n, self.filter.as_deref() == Some(g.as_str()), Msg::Filter(Some(g))));
         }
+        let chips = iced::widget::Row::with_children(chip_items).spacing(6).wrap().vertical_spacing(6.0);
 
         // ---- grid / list
         let body: Element<'a, Msg> = if idxs.is_empty() {
@@ -636,7 +775,7 @@ impl State {
                 _ => self.add_shell(f),
             }),
             Mode::Edit(f) => Some(self.form_modal(f, false)),
-            Mode::Delete | Mode::View => None,
+            Mode::View => None,
         };
         let modal = if let Some(f) = &self.found { Some(f.view().map(Msg::Found)) } else { modal };
         match modal {
@@ -646,32 +785,36 @@ impl State {
     }
 
     fn top_bar<'a>(&'a self, wide: bool) -> Element<'a, Msg> {
-        // ---- heading + toolbar (InstancesPage.tsx)
         let title = self.filter.clone().unwrap_or_else(|| "Instances".into());
-        let heading = column![
-            text("LIBRARY").size(10.5).font(theme::bold()).color(theme::CYAN),
-            text(title).size(19).font(theme::bold()),
-            text(format!("{} instance{} · double-click to launch", self.list.len(), if self.list.len() == 1 { "" } else { "s" })).size(11.5).color(theme::MUTED),
-        ]
-        .spacing(2);
-        let ic = |n: &'static str, c: Color| -> Element<'a, Msg> { icons::icon(n, 14.0, c).into() };
-        let view_switch = row![
-            button(row![ic("grid", theme::MUTED), text("Grid").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([8, 11]).style(theme::view_btn(self.grid, true)).on_press(Msg::SetGrid(true)),
-            button(row![ic("file", theme::MUTED), text("List").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([8, 11]).style(theme::view_btn(!self.grid, false)).on_press(Msg::SetGrid(false)),
-        ];
-        let toolbar = row![
-            text_input("Search instances…", &self.search).style(theme::search_input).padding([8, 11]).on_input(Msg::Search).width(Fill),
-            view_switch,
-            button(row![ic("refresh", theme::BONE), text("Scan this PC").size(13).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::plain_btn).on_press(Msg::OpenScan),
-            button(row![ic("plus", Color::WHITE), text("New instance").size(13).font(theme::bold())].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press(Msg::New),
+        let heading = row![
+            text(title).size(18).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None),
+            container(text(format!("{}", self.list.len())).size(11).font(theme::bold()).color(theme::MUTED))
+                .padding([2, 8])
+                .style(theme::chip),
         ]
         .spacing(8)
         .align_y(iced::Center);
-        // .toolbar is flex-wrap: it drops under the heading when the page gets narrow
+        let ic = |n: &'static str, c: Color| -> Element<'a, Msg> { icons::icon(n, 14.0, c).into() };
+        let view_switch = row![
+            button(row![ic("grid", if self.grid { theme::on_accent() } else { theme::MUTED }), text("Grid").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(5).align_y(iced::Center)).padding([8, 11]).style(theme::view_btn(self.grid, true)).on_press(Msg::SetGrid(true)),
+            button(row![ic("file", if !self.grid { theme::on_accent() } else { theme::MUTED }), text("List").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(5).align_y(iced::Center)).padding([8, 11]).style(theme::view_btn(!self.grid, false)).on_press(Msg::SetGrid(false)),
+        ];
+        let search = text_input("Search instances…", &self.search).style(theme::search_input).padding([8, 11]).on_input(Msg::Search).width(Fill);
+        let scan_btn = button(row![ic("refresh", theme::BONE), text("Scan").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(5).align_y(iced::Center)).padding([8, 12]).style(theme::plain_btn).on_press(Msg::OpenScan);
+        let new_btn = button(row![ic("plus", theme::on_accent()), text("New instance").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(5).align_y(iced::Center)).padding([8, 13]).style(theme::btn_primary).on_press(Msg::New);
         if wide {
-            row![heading, toolbar.width(Fill)].align_y(iced::Center).spacing(16).into()
+            row![heading, search, view_switch, scan_btn, new_btn]
+                .align_y(iced::Center)
+                .spacing(8)
+                .width(Fill)
+                .into()
         } else {
-            column![heading, toolbar.width(Fill)].spacing(10).into()
+            column![
+                row![heading, Space::new().width(Fill), view_switch, scan_btn, new_btn].spacing(6).align_y(iced::Center),
+                search,
+            ]
+            .spacing(8)
+            .into()
         }
     }
 
@@ -697,7 +840,12 @@ impl State {
             .push(container(tag).width(Fill).height(Fill).padding(8).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Top))
             .push(container(self.ico(i, 34.0)).width(Fill).height(Fill).padding(iced::Padding { left: 10.0, bottom: 8.0, ..Default::default() }).align_y(iced::alignment::Vertical::Bottom));
         let content = row![
-            column![text(&i.name).size(13.5).font(theme::bold()), text(format!("{} · {}", i.mc_version, loader_name(i))).size(11.5).color(theme::MUTED)].spacing(2).width(Fill)
+            column![
+                text(truncate_label(&i.name, 26)).size(13.5).font(theme::bold()),
+                text(format!("{} · {}", i.mc_version, loader_name(i))).size(11.5).color(theme::MUTED),
+            ]
+            .spacing(2)
+            .width(Fill)
         ]
         .padding(iced::Padding { top: 12.0, right: 12.0, bottom: 10.0, left: 12.0 });
         let line = || container(Space::new()).width(Fill).height(1).style(theme::vline);
@@ -709,7 +857,7 @@ impl State {
         let play = container(if act {
             button(row![ic_s("stop", Color::WHITE), text("Stop").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([5, 11]).style(theme::btn_danger).on_press(Msg::Stop(i.id.clone()))
         } else {
-            button(row![ic_s("play", Color::WHITE), text("Play").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([5, 11]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone()))
+            button(row![ic_s("play", theme::on_accent()), text("Play").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([5, 11]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone()))
         })
         .width(Fill)
         .height(184)
@@ -727,23 +875,33 @@ impl State {
         let on = self.selected.as_deref() == Some(i.id.as_str());
         let act = Self::is_active(engine, run, &i.id);
         let btn: Element<Msg> = if act {
-            button(text("Stop").size(12.5).font(theme::bold())).padding([5, 11]).style(theme::btn_danger).on_press(Msg::Stop(i.id.clone())).into()
+            button(text("Stop").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([5, 11]).style(theme::btn_danger).on_press(Msg::Stop(i.id.clone())).into()
         } else {
-            button(row![ic_s("play", Color::WHITE), text("Launch").size(12.5).font(theme::bold())].spacing(5).align_y(iced::Center)).padding([5, 11]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone())).into()
+            button(row![ic_s("play", theme::on_accent()), text("Launch").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(5).align_y(iced::Center)).padding([5, 11]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone())).into()
         };
         let mut r = row![self.ico(i, 34.0), column![text(&i.name).size(13.5).font(theme::bold()), text(format!("{} · {}", i.mc_version, loader_name(i))).size(11.5).color(theme::MUTED)].spacing(2).width(Fill)].spacing(10).align_y(iced::Center);
         if !i.group.is_empty() {
-            r = r.push(container(text(&i.group).size(10.5).font(theme::bold()).color(theme::MUTED)).padding([2, 8]).style(theme::chip));
+            r = r.push(container(text(&i.group).size(10.5).font(theme::bold()).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).padding([2, 8]).style(theme::chip));
         }
-        r = r.push(text(play_text(i.play_time_secs)).size(11.5).color(theme::MUTED)).push(btn);
+        r = r.push(text(play_text(i.play_time_secs)).size(11.5).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).push(btn);
         button(r.padding([9, 12]))
             .padding(0)
             .width(Fill)
-            .style(move |_, _| button::Style {
-                background: Some(if on { Color::from_rgba(0.22 * 0.1 + 0.075 * 0.9, 0.74 * 0.1 + 0.094 * 0.9, 0.97 * 0.1 + 0.149 * 0.9, 1.0).into() } else { Color::from_rgba(0.075, 0.094, 0.149, 0.94).into() }),
-                text_color: theme::BONE,
-                border: iced::Border { color: if on { theme::CYAN } else { theme::EDGE }, width: 1.0, radius: 10.0.into() },
-                ..Default::default()
+            .style(move |_, s| {
+                let a = theme::accent();
+                let hov = matches!(s, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(if on {
+                        Color { a: 0.16, ..a }.into()
+                    } else if hov {
+                        theme::glass_level(2, 0.94).into()
+                    } else {
+                        theme::glass_level(1, 0.90).into()
+                    }),
+                    text_color: theme::BONE,
+                    border: iced::Border { color: if on { a } else if hov { Color { a: 0.35, ..a } } else { Color::TRANSPARENT }, width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                }
             })
             .on_press(Msg::Select(i.id.clone()))
             .into()
@@ -766,21 +924,22 @@ impl State {
         };
         let state = run.states.get(&i.id);
         let head = container(
-            row![
+            iced::widget::Row::with_children(vec![
                 ic_s("terminal", theme::MUTED),
-                text("Console").size(12.5).font(theme::bold()),
+                text("Console").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None).into(),
                 pill("Info", "info", 0),
                 pill("Warn", "warn", 1),
                 pill("Error", "error", 2),
-                text_input("Search log…", &self.cquery).style(theme::search_input).padding([4, 9]).size(12).on_input(Msg::ConsoleQuery).width(180),
-                button(text("Follow").size(11.5).font(theme::bold())).padding([4, 11]).style(theme::pill("info", self.follow)).on_press(Msg::Follow),
-                Space::new().width(Fill),
-                button(text("Copy").size(12).font(theme::bold())).padding([4, 10]).style(theme::ghost_btn).on_press(Msg::CopyLog(i.id.clone())),
-                button(text("Clear").size(12).font(theme::bold())).padding([4, 10]).style(theme::ghost_btn).on_press(Msg::ClearLog(i.id.clone())),
-                button(ic_s("x", theme::MUTED)).padding([4, 8]).style(theme::ghost_btn).on_press(Msg::ToggleConsole),
-            ]
+                text_input("Search log…", &self.cquery).style(theme::search_input).padding([4, 9]).size(12).on_input(Msg::ConsoleQuery).width(140).into(),
+                button(text("Follow").size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 11]).style(theme::pill("info", self.follow)).on_press(Msg::Follow).into(),
+                button(text("Copy").size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 10]).style(theme::ghost_btn).on_press(Msg::CopyLog(i.id.clone())).into(),
+                button(text("Clear").size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 10]).style(theme::ghost_btn).on_press(Msg::ClearLog(i.id.clone())).into(),
+                button(ic_s("x", theme::MUTED)).padding([4, 8]).style(theme::ghost_btn).on_press(Msg::ToggleConsole).into(),
+            ])
             .spacing(6)
-            .align_y(iced::Center),
+            .align_y(iced::Center)
+            .wrap()
+            .vertical_spacing(5.0),
         )
         .padding([7, 10])
         .width(Fill)
@@ -825,7 +984,7 @@ impl State {
             .map(|a| a.username.clone())
             .unwrap_or_else(|| "none".into());
         let (sc, dims) = pixscene::scene(&i.id, 320, 70, 2);
-        let art = container(pixscene::cover(sc, dims, true)).width(Fill).height(76).clip(true).style(|_| container::Style { border: iced::Border { color: theme::EDGE, width: 1.0, radius: 10.0.into() }, ..Default::default() });
+        let art = container(pixscene::cover(sc, dims, true)).width(Fill).height(76).clip(true).style(|_| container::Style { border: iced::Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() });
         let head = row![
             self.ico(i, 34.0),
             column![
@@ -834,6 +993,7 @@ impl State {
                 text(format!("{} · Minecraft {}", loader_name(i), i.mc_version)).size(11.5).color(theme::MUTED),
             ]
             .spacing(2)
+            .width(Fill),
         ]
         .spacing(10)
         .align_y(iced::Center);
@@ -841,7 +1001,7 @@ impl State {
         let launch: Element<Msg> = if act {
             button(container(row![ic_s("stop", Color::WHITE), text(if busy { "Cancel" } else { "Stop" }).size(13.5).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([11, 0]).style(theme::btn_danger).on_press(Msg::Stop(i.id.clone())).into()
         } else {
-            button(container(row![ic_s("play", Color::WHITE), text("Launch").size(13.5).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([11, 0]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone())).into()
+            button(container(row![ic_s("play", theme::on_accent()), text("Launch").size(13.5).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([11, 0]).style(theme::btn_primary).on_press(Msg::Play(i.id.clone())).into()
         };
         let mut col = column![art, head, launch].spacing(11);
         if let Some(p) = run.progress.as_ref().filter(|_| busy) {
@@ -906,44 +1066,80 @@ impl State {
             .width(Fill)
             .style(theme::box2),
         );
-        container(scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() }))).padding(16).width(320).height(Fill).style(theme::panel).into()
+        container(theme::glass_frame_fill(scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() })), 16, 14.0)).width(320).height(Fill).into()
     }
 
     /// "Add instance" with the Modpacks / Import file tabs.
     fn add_shell<'a>(&'a self, f: &'a Form) -> Element<'a, Msg> {
-        let tab = |label: &'a str, t: AddTab| button(text(label).size(13)).padding([7, 14]).style(theme::row_btn(self.add_tab == t)).on_press(Msg::AddTab(t));
+        let busy_add = self.add_or_edit_busy();
+        let tab = |label: &'a str, t: AddTab| button(text(label).size(13).wrapping(iced::widget::text::Wrapping::None)).padding([7, 14]).style(theme::row_btn(self.add_tab == t)).on_press_maybe((!busy_add).then_some(Msg::AddTab(t)));
         let mut gopts: Vec<String> = vec!["No group".into()];
         gopts.extend(self.groups.iter().cloned());
         let gsel = if f.group.is_empty() { "No group".to_string() } else { f.group.clone() };
-        let group = pick_list(gopts, Some(gsel), |g| Msg::Group(if g == "No group" { String::new() } else { g })).padding(6).text_size(12).width(180);
+        let group = pick_list(gopts, Some(gsel), |g| Msg::Group(if g == "No group" { String::new() } else { g })).padding(6).text_size(12).width(180).style(theme::pick);
         let body: Element<Msg> = match self.add_tab {
             AddTab::Packs => self.packs.view().map(Msg::Packs),
             _ => self.imp.view().map(Msg::Imp),
         };
-        let head = row![text("Add instance").size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press(Msg::Cancel)].align_y(iced::Center);
-        let foot = row![text("Install into group").size(12).color(theme::MUTED), group, Space::new().width(Fill), button("Close").style(theme::pill_btn).padding([8, 18]).on_press(Msg::Cancel)].spacing(10).align_y(iced::Center);
-        container(column![head, row![tab("Custom", AddTab::Custom), tab("Modpacks", AddTab::Packs), tab("Import file", AddTab::Import)].spacing(6), container(body).height(Fill), foot].spacing(14)).padding(22).width(780).height(560).style(theme::panel).into()
+        let head = row![text("Add instance").size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press_maybe((!busy_add).then_some(Msg::Cancel))].align_y(iced::Center);
+        let foot = row![text("Install into group").size(12).color(theme::MUTED), group, Space::new().width(Fill), button("Close").style(theme::pill_btn).padding([8, 18]).on_press_maybe((!busy_add).then_some(Msg::Cancel))].spacing(10).align_y(iced::Center);
+        container(column![head, row![tab("Custom", AddTab::Custom), tab("Modpacks", AddTab::Packs), tab("Import file", AddTab::Import)].spacing(6), container(body).height(Fill), foot].spacing(14))
+            .padding(22)
+            .width(Fill)
+            .height(Fill)
+            .max_width(780)
+            .max_height(560)
+            .style(theme::panel)
+            .into()
     }
 
     fn form_modal<'a>(&'a self, f: &'a Form, creating: bool) -> Element<'a, Msg> {
         let field = |label: &'a str, w: Element<'a, Msg>| column![text(label).size(11).font(theme::bold()).color(theme::MUTED), w].spacing(5);
         let input = |ph: &'a str, v: &'a str, m: fn(String) -> Msg| -> Element<'a, Msg> { text_input(ph, v).style(theme::input).padding(10).on_input(m).into() };
+        let name_input: Element<'a, Msg> = text_input("My instance", &f.name).style(theme::input).padding(10).on_input(Msg::Name).on_submit(Msg::Save).into();
 
-        // header + tabs
-        let mut head = row![text(if creating { "Add instance" } else { "Edit instance" }).size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press(Msg::Cancel)].align_y(iced::Center);
-        if creating {
-            head = head.push(Space::new().width(0));
+        // pinned header
+        let head = container(
+            row![
+                column![
+                    text(if creating { "Add instance" } else { "Edit instance" }).size(17).font(theme::bold()),
+                    if !creating {
+                        text(format!("Minecraft {}", f.mc.clone().unwrap_or_default())).size(11.5).color(theme::MUTED)
+                    } else {
+                        text("Pick a version, loader, and memory settings").size(11.5).color(theme::MUTED)
+                    },
+                ]
+                .spacing(2)
+                .width(Fill),
+                button(icons::icon("x", 14.0, theme::MUTED))
+                    .padding(8)
+                    .style(theme::pill_btn)
+                    .on_press_maybe((!f.busy).then_some(Msg::Cancel)),
+            ]
+            .align_y(iced::Center),
+        )
+        .padding([14, 20])
+        .width(Fill)
+        .style(theme::console_head);
+
+        let mut col = column![].spacing(14);
+        if let Some(Err(err_msg)) = &self.note {
+            col = col.push(
+                container(text(err_msg).size(12.5).color(theme::BONE))
+                    .padding([9, 12])
+                    .width(Fill)
+                    .style(theme::diag_bad),
+            );
         }
-        let mut col = column![head].spacing(14);
         if creating {
             let tab = |label: &'a str, on: bool, m: Option<Msg>| {
-                let b = button(text(label).size(13)).padding([7, 14]).style(theme::row_btn(on));
-                match m {
-                    Some(m) => b.on_press(m),
-                    None => b,
-                }
+                button(text(label).size(13).wrapping(iced::widget::text::Wrapping::None)).padding([7, 14]).style(theme::row_btn(on)).on_press_maybe(m)
             };
-            col = col.push(row![tab("Custom", true, None), tab("Modpacks", false, Some(Msg::AddTab(AddTab::Packs))), tab("Import file", false, Some(Msg::AddTab(AddTab::Import)))].spacing(6));
+            col = col.push(row![
+                tab("Custom", true, None),
+                tab("Modpacks", false, (!f.busy).then_some(Msg::AddTab(AddTab::Packs))),
+                tab("Import file", false, (!f.busy).then_some(Msg::AddTab(AddTab::Import))),
+            ].spacing(6));
         }
 
         // name + group
@@ -953,84 +1149,191 @@ impl State {
             gopts.push(f.group.clone());
         }
         let gsel = if f.group.is_empty() { "No group".to_string() } else { f.group.clone() };
-        let group = pick_list(gopts, Some(gsel), |g| Msg::Group(if g == "No group" { String::new() } else { g })).width(Fill).padding(10);
-        col = col.push(row![field("NAME", input("My instance", &f.name, Msg::Name)).width(Fill), field("GROUP", group.into()).width(250)].spacing(14));
+        let group = pick_list(gopts, Some(gsel), |g| Msg::Group(if g == "No group" { String::new() } else { g })).width(Fill).padding(10).style(theme::pick);
+        col = col.push(row![field("NAME", name_input).width(Fill), field("GROUP", group.into()).width(230)].spacing(14));
 
-        // loader chips
-        let mut lchips = row![].spacing(8);
-        for l in LOADERS {
-            let on = f.loader == l;
-            lchips = lchips.push(button(text(cap(l)).size(13)).padding([7, 16]).style(theme::row_btn(on)).on_press(Msg::Loader(l.to_string())));
+        // loader chips + wrapped loader version dropdown
+        let lchips = iced::widget::Row::with_children(
+            LOADERS
+                .iter()
+                .map(|l| {
+                    let on = f.loader == *l;
+                    button(text(cap(l)).size(12.5).wrapping(iced::widget::text::Wrapping::None))
+                        .padding([7, 13])
+                        .style(theme::gchip(on))
+                        .on_press_maybe((!f.busy).then(|| Msg::Loader((*l).to_string())))
+                        .into()
+                })
+                .collect::<Vec<_>>(),
+        )
+        .spacing(6)
+        .wrap()
+        .vertical_spacing(6.0);
+        let mut loader_block = column![text("MOD LOADER").size(11).font(theme::bold()).color(theme::MUTED), lchips].spacing(6);
+        if f.loader != "vanilla" {
+            let lv_ctrl: Element<Msg> = if f.loader_versions.is_empty() {
+                text("Loading loader versions…").size(12).color(theme::MUTED).into()
+            } else {
+                row![
+                    text(format!("{} version", cap(&f.loader))).size(12).color(theme::MUTED),
+                    pick_list(f.loader_versions.clone(), f.lv.clone(), Msg::Lv).width(220).padding(8).style(theme::pick),
+                ]
+                .spacing(10)
+                .align_y(iced::Center)
+                .into()
+            };
+            loader_block = loader_block.push(lv_ctrl);
         }
-        let lv: Element<Msg> = if f.loader == "vanilla" {
-            Space::new().into()
-        } else if f.loader_versions.is_empty() {
-            text("Loading loader versions…").size(12).color(theme::MUTED).into()
-        } else {
-            pick_list(f.loader_versions.clone(), f.lv.clone(), Msg::Lv).width(220).padding(8).into()
-        };
-        col = col.push(row![field("MOD LOADER", lchips.into()), Space::new().width(Fill), lv].align_y(iced::alignment::Vertical::Bottom));
+        col = col.push(loader_block);
 
         if creating {
             if f.loader == "fabric" || f.loader == "quilt" {
                 col = col.push(
-                    column![
-                        checkbox(f.fps).label("Add the FPS boost pack (recommended)").on_toggle(Msg::Fps),
-                        text("Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling and More Culling (the ones that exist for this version).").size(11).color(theme::MUTED),
-                    ]
-                    .spacing(4),
+                    container(
+                        column![
+                            checkbox(f.fps).label("Add the FPS boost pack (recommended)").on_toggle(Msg::Fps),
+                            text("Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling and More Culling where available.").size(11.5).color(theme::MUTED),
+                        ]
+                        .spacing(4),
+                    )
+                    .padding([10, 12])
+                    .width(Fill)
+                    .style(theme::tile),
                 );
             } else if f.loader == "forge" || f.loader == "neoforge" {
-                col = col.push(text("The first launch downloads and runs the official Forge installer (1–3 minutes, one time only). Sodium is Fabric-only; for Forge use Embeddium from the Mods window.").size(11).color(theme::MUTED));
+                col = col.push(
+                    container(
+                        text("First launch downloads and runs the official installer (1–3 minutes, once). For Forge FPS mods, install Embeddium from the Mods window.").size(11.5).color(theme::MUTED),
+                    )
+                    .padding([10, 12])
+                    .width(Fill)
+                    .style(theme::tile),
+                );
             }
-        }
-        if creating {
-            // version kind chips + filter + list
+            // version kind chips + filter + full scrollable list
             let cur = f.vkind.unwrap_or(Kind::Release);
-            let kchip = |label: &'a str, k: Kind| button(text(label).size(12)).padding([6, 14]).style(theme::row_btn(cur == k)).on_press(Msg::VKind(k));
+            let kchip = |label: &'a str, k: Kind| button(text(label).size(12).wrapping(iced::widget::text::Wrapping::None)).padding([6, 13]).style(theme::gchip(cur == k)).on_press(Msg::VKind(k));
             col = col.push(
-                row![
-                    kchip("Releases", Kind::Release),
-                    kchip("Snapshots", Kind::Snapshot),
-                    kchip("Betas", Kind::Beta),
-                    kchip("Alphas", Kind::Alpha),
-                    Space::new().width(Fill),
-                    text_input("Filter versions", &f.vfilter).style(theme::input).padding(8).on_input(Msg::VFilter).width(220),
-                ]
-                .spacing(8)
-                .align_y(iced::Center),
+                iced::widget::Row::with_children(vec![
+                    kchip("Releases", Kind::Release).into(),
+                    kchip("Snapshots", Kind::Snapshot).into(),
+                    kchip("Betas", Kind::Beta).into(),
+                    kchip("Alphas", Kind::Alpha).into(),
+                    text_input("Filter versions…", &f.vfilter).style(theme::search_input).padding(7).on_input(Msg::VFilter).width(220).into(),
+                ])
+                .spacing(6)
+                .align_y(iced::Center)
+                .wrap()
+                .vertical_spacing(6.0),
             );
             let rows = self.version_rows(f);
             let mut list = column![].spacing(2);
             if self.versions_loading || self.versions.is_empty() {
                 list = list.push(text("Loading versions…").size(13).color(theme::MUTED));
+            } else if rows.is_empty() {
+                list = list.push(text("No matching versions.").size(12.5).color(theme::MUTED));
             }
-            for v in rows.into_iter().take(80) {
+            for v in rows {
                 let on = f.mc.as_deref() == Some(v.id.as_str());
                 list = list.push(
-                    button(row![text(&v.id).size(13).width(Fill), text(cap(match v.kind.as_str() { "release" => "release", "snapshot" => "snapshot", "old_beta" => "beta", _ => "alpha" })).size(12).color(theme::MUTED).width(90), text(v.release_time.get(..10).unwrap_or("")).size(12).color(theme::MUTED)].spacing(10))
+                    button(row![text(&v.id).size(13).font(theme::bold()).width(Fill), text(cap(match v.kind.as_str() { "release" => "release", "snapshot" => "snapshot", "old_beta" => "beta", _ => "alpha" })).size(11.5).color(theme::MUTED).width(90), text(v.release_time.get(..10).unwrap_or("")).size(11.5).color(theme::DIM)].spacing(10))
                         .width(Fill)
                         .padding([7, 12])
                         .style(theme::row_btn(on))
                         .on_press(Msg::Mc(v.id.clone())),
                 );
             }
-            col = col.push(container(scrollable(list).height(220)).padding(6).style(theme::tile));
+            col = col.push(container(scrollable(list).height(200)).padding(6).width(Fill).style(theme::tile));
             col = col.push(row![field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill), field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill)].spacing(14));
         } else {
-            col = col.push(text(format!("Minecraft {} (fixed after creation)", f.mc.clone().unwrap_or_default())).size(12).color(theme::MUTED));
+            // Account override
+            let mut acc_opts: Vec<String> = vec!["Default account".into()];
+            acc_opts.extend(self.accounts.iter().map(|(_, u)| u.clone()));
+            let acc_sel = f
+                .account_id
+                .as_ref()
+                .and_then(|id| self.accounts.iter().find(|(aid, _)| aid == id).map(|(_, u)| u.clone()))
+                .unwrap_or_else(|| "Default account".into());
+            let acc_pick = pick_list(acc_opts, Some(acc_sel), Msg::Account).width(Fill).padding(9).style(theme::pick);
+
+            // Minecraft version switcher
+            let mc_opts: Vec<String> = if self.versions.is_empty() {
+                f.mc.clone().into_iter().collect()
+            } else {
+                let mut opts: Vec<String> = self.versions.iter().filter(|v| v.kind == "release").map(|v| v.id.clone()).collect();
+                if let Some(cur) = &f.mc {
+                    if !opts.contains(cur) {
+                        opts.insert(0, cur.clone());
+                    }
+                }
+                opts
+            };
+            let mc_pick = pick_list(mc_opts, f.mc.clone(), Msg::Mc).width(Fill).padding(9).style(theme::pick);
+
+            col = col.push(row![field("MINECRAFT VERSION", mc_pick.into()).width(Fill), field("ACCOUNT", acc_pick.into()).width(Fill)].spacing(14));
             col = col.push(row![field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill), field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill)].spacing(14));
-            col = col.push(field("EXTRA JVM ARGUMENTS", input("", &f.jvm, Msg::Jvm)));
-            col = col.push(row![field("WINDOW WIDTH", input("854", &f.width, Msg::Width)).width(Fill), field("WINDOW HEIGHT", input("480", &f.height, Msg::Height)).width(Fill)].spacing(14));
+
+            // Custom Java executable override
+            let java_row = row![
+                text_input("Auto (recommended Java for version)", &f.java_path).style(theme::input).padding(9).on_input(Msg::JavaPath).width(Fill),
+                button(text("Browse…").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                    .padding([9, 12])
+                    .style(theme::plain_btn)
+                    .on_press_maybe((!f.busy).then_some(Msg::BrowseJava)),
+                button(text("Auto").size(12.5).wrapping(iced::widget::text::Wrapping::None))
+                    .padding([9, 12])
+                    .style(theme::ghost_btn)
+                    .on_press_maybe((!f.busy && !f.java_path.is_empty()).then_some(Msg::ClearJava)),
+            ]
+            .spacing(8)
+            .align_y(iced::Center);
+            col = col.push(field("JAVA EXECUTABLE OVERRIDE", java_row.into()));
+            col = col.push(field("EXTRA JVM ARGUMENTS", input("-XX:+UseG1GC", &f.jvm, Msg::Jvm)));
+            col = col.push(row![field("WINDOW WIDTH (0 = default)", input("854", &f.width, Msg::Width)).width(Fill), field("WINDOW HEIGHT (0 = default)", input("480", &f.height, Msg::Height)).width(Fill)].spacing(14));
             col = col.push(checkbox(f.nvidia).label("Use the NVIDIA GPU (laptops with hybrid graphics)").on_toggle(Msg::Nvidia));
-            col = col.push(field("NOTES", input("", &f.notes, Msg::Notes)));
+            col = col.push(field("NOTES", input("Optional notes…", &f.notes, Msg::Notes)));
         }
 
-        let go = button(text(if creating { "Create instance" } else { "Save" }).size(14)).style(theme::primary).padding([10, 24]);
-        let go = if f.busy { go } else { go.on_press(Msg::Save) };
-        col = col.push(row![Space::new().width(Fill), text(if f.busy { "Working…" } else { "" }).size(12).color(theme::MUTED), button("Cancel").style(theme::pill_btn).padding([10, 20]).on_press(Msg::Cancel), go].spacing(10).align_y(iced::Center));
+        // pinned footer
+        let go = button(text(if f.busy { "Saving…" } else if creating { "Create instance" } else { "Save changes" }).size(13.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+            .style(theme::btn_primary)
+            .padding([9, 22])
+            .on_press_maybe((!f.busy).then_some(Msg::Save));
+        let foot = container(
+            row![
+                Space::new().width(Fill),
+                button(text("Cancel").size(13).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                    .style(theme::plain_btn)
+                    .padding([9, 18])
+                    .on_press_maybe((!f.busy).then_some(Msg::Cancel)),
+                go,
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+        )
+        .padding([12, 20])
+        .width(Fill)
+        .style(theme::console_head);
 
-        container(scrollable(col)).padding(22).width(780).max_height(560).style(theme::panel).into()
+        container(column![head, container(scrollable(container(col).padding([14, 20]))).height(Fill), foot])
+            .width(Fill)
+            .height(Fill)
+            .max_width(780)
+            .max_height(600)
+            .clip(true)
+            .style(theme::panel)
+            .into()
+    }
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
     }
 }
 
@@ -1070,8 +1373,4 @@ fn play_text(secs: u64) -> String {
 fn sorted(mut v: Vec<Instance>) -> Vec<Instance> {
     v.sort_by(|a, b| a.group.to_lowercase().cmp(&b.group.to_lowercase()).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     v
-}
-
-fn t_is_none<T>(_t: &Task<T>) -> bool {
-    false
 }

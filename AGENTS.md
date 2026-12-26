@@ -1,12 +1,11 @@
-# SM Craft UI & Motion Guidelines
+# SM Craft UI Guidelines (Pure Rust / Iced)
 
-## Design System & Reference Libraries
-- **Penumbra (`https://uiverse.io/design/systems/penumbra`)** — Primary visual baseline: deep obsidian atmospheric field (`#080a10`), fine 1px hairline borders, subtle top-edge inset highlights, warm-ivory/bone contrast (`#f3f1eb` / `#e8e5dc`) paired with crisp cyan accent beacons (`#38bdf8`), beacon pill indicators, and tabular metrics.
-- **Uiverse (`https://uiverse.io/`)** — Tactile CSS micro-components with crisp focus states and instant hover/active feedback.
-- **Jitter (`https://jitter.video/templates/`)** — Kinetic UI motion choreography: `130ms–160ms` `cubic-bezier(0.2, 0, 0, 1)` deceleration curves, non-blank directional entrances (`opacity: 0.72 -> 1` + `5px` glide), and responsive `0.96` active press feedback.
-- **Motion Array (`https://motionarray.com/motion-graphics-templates/`)** — Clean typographic hierarchy and crisp dialog/toast reveals.
+## Architecture
+- **100% pure Rust desktop launcher:** `smcraft-ui` (`ui/`) built directly on **Iced 0.14** and **`solocraft-core`** (`core/`). No Tauri, no WebView, no React/HTML/JS.
+- **Design System (Penumbra):** Deep obsidian canvas (`#080a10`), subtle hairline borders, bone/warm-ivory text (`#f3f1eb`), and cyan beacon accents (`#38bdf8`) in `ui/src/theme.rs`.
 
 ## Performance & Responsiveness Invariants
-1. **Never unmount heavy pages on tab switches** — keep visited tabs mounted in `.main-host` (`tab-on` / `tab-off`) so hardware telemetry, modpack searches, and skin canvases never re-run unnecessarily.
-2. **Zero `backdrop-filter` blurs anywhere** — WebKitGTK software/non-DMABUF compositing stalls on framebuffer readbacks; use layered opaque/translucent obsidian surfaces + hairline borders instead.
-3. **Avoid `will-change`, CSS `@container`, `filter`, and `scroll-behavior: smooth` on broad containers** — animate only lightweight `transform` and `opacity`, and respect `[data-lite="true"]` and `prefers-reduced-motion: reduce`.
+1. **No blocking I/O on the UI thread:** Offload disk scans, file copies, process control, and network calls via `Task::perform` and `tokio::task::spawn_blocking`.
+2. **Idle cost zero:** Animations (`Msg::Frame`) and status polling (`Msg::TickServers`) only run when actually animating or viewing an active server.
+3. **Respect `lite_mode`:** Disable motion and heavy transitions when `lite_mode` is enabled.
+4. **Safe state & dialogs:** Reset delete confirmations when selection changes, block destructive closes during active installs, and handle `Escape` consistently.

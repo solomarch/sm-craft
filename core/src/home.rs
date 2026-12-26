@@ -84,9 +84,20 @@ pub async fn skin(uuid: &str, kind: &str) -> Result<SkinInfo> {
     if !url.starts_with("https://textures.minecraft.net/") {
         return Err(anyhow!("unexpected skin address"));
     }
-    let bytes = c.get(&url).timeout(std::time::Duration::from_secs(10)).send().await?.error_for_status()?.bytes().await?;
-    if bytes.len() > 400_000 {
+    const MAX_SKIN_BYTES: usize = 400_000;
+    let resp = c.get(&url).timeout(std::time::Duration::from_secs(10)).send().await?.error_for_status()?;
+    if resp.content_length().is_some_and(|n| n > MAX_SKIN_BYTES as u64) {
         return Err(anyhow!("skin file is too large"));
+    }
+    use futures::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_SKIN_BYTES {
+            return Err(anyhow!("skin file is too large"));
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(SkinInfo { data_url: format!("data:image/png;base64,{}", b64_encode(&bytes)), slim })
 }
@@ -162,7 +173,7 @@ pub fn record_playtime(paths: &Paths, secs: u64) {
         m.remove(&k);
     }
     if let Ok(b) = serde_json::to_vec(&m) {
-        let _ = std::fs::write(playtime_file(paths), b);
+        let _ = crate::paths::atomic_write(&playtime_file(paths), &b);
     }
 }
 
@@ -217,11 +228,33 @@ pub fn list_screenshots(paths: &Paths, limit: usize) -> Vec<Shot> {
     out
 }
 
-/// Returns one screenshot as a data URL. Only files inside the instances folder are allowed.
+/// Returns one screenshot as a data URL. Only PNG files directly inside an instance's screenshots folder are allowed.
 pub fn read_screenshot(paths: &Paths, path: &str) -> Result<String> {
     let p = Path::new(path).canonicalize()?;
     let root = paths.instances().canonicalize()?;
-    if !p.starts_with(&root) || !p.to_string_lossy().to_lowercase().ends_with(".png") {
+    let rel = p
+        .strip_prefix(&root)
+        .map_err(|_| anyhow!("not a screenshot of an instance"))?;
+    let mut comps = rel.components();
+    let (
+        Some(std::path::Component::Normal(inst)),
+        Some(std::path::Component::Normal(mc)),
+        Some(std::path::Component::Normal(shots)),
+        Some(std::path::Component::Normal(file)),
+        None,
+    ) = (comps.next(), comps.next(), comps.next(), comps.next(), comps.next())
+    else {
+        return Err(anyhow!("not a screenshot of an instance"));
+    };
+    let inst_str = inst.to_str().ok_or_else(|| anyhow!("not a screenshot of an instance"))?;
+    let file_str = file.to_str().ok_or_else(|| anyhow!("not a screenshot of an instance"))?;
+    if !crate::paths::is_valid_segment(inst_str)
+        || mc != ".minecraft"
+        || shots != "screenshots"
+        || crate::paths::safe_filename(file_str).is_none()
+        || !file_str.to_ascii_lowercase().ends_with(".png")
+        || !p.is_file()
+    {
         return Err(anyhow!("not a screenshot of an instance"));
     }
     let meta = std::fs::metadata(&p)?;

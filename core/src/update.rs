@@ -39,6 +39,8 @@ struct Asset {
     browser_download_url: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    digest: Option<String>,
 }
 #[derive(Deserialize)]
 struct Release {
@@ -54,31 +56,147 @@ struct Release {
     assets: Vec<Asset>,
 }
 
+fn is_valid_repo(r: &str) -> bool {
+    let mut parts = r.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let ok_seg = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    ok_seg(owner) && ok_seg(name)
+}
+
 pub fn repo() -> String {
     std::env::var("SOLOCRAFT_REPO")
         .ok()
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_valid_repo(s))
         .unwrap_or_else(|| DEFAULT_REPO.to_string())
 }
 
 /// "v1.2.3-beta" -> [1,2,3]
 pub fn parse_version(v: &str) -> Vec<u64> {
-    v.trim()
-        .trim_start_matches(['v', 'V'])
-        .split(['-', '+'])
-        .next()
-        .unwrap_or("")
+    parse_semver(v).0
+}
+
+fn parse_semver(v: &str) -> (Vec<u64>, Option<String>) {
+    let trimmed = v.trim().trim_start_matches(['v', 'V']);
+    let no_build = trimmed.split('+').next().unwrap_or("");
+    let (core, pre) = match no_build.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string()).filter(|s| !s.is_empty())),
+        None => (no_build, None),
+    };
+    let nums = core
         .split('.')
         .map(|p| p.parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    (nums, pre)
+}
+
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.split('.');
+    let mut ib = b.split('.');
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(pa), Some(pb)) => {
+                if pa == pb {
+                    continue;
+                }
+                let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => pa.cmp(pb),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let (mut a, mut b) = (parse_version(latest), parse_version(current));
+    let (mut a, a_pre) = parse_semver(latest);
+    let (mut b, b_pre) = parse_semver(current);
     let n = a.len().max(b.len());
     a.resize(n, 0);
     b.resize(n, 0);
-    a > b
+    match a.cmp(&b) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match (a_pre.as_deref(), b_pre.as_deref()) {
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (None, None) => false,
+            (Some(pa), Some(pb)) => cmp_prerelease(pa, pb) == std::cmp::Ordering::Greater,
+        },
+    }
+}
+
+fn parse_sha256_sums(text: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((hash, rest)) = line.split_once(char::is_whitespace) else { continue };
+        let h = hash.trim().to_ascii_lowercase();
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name = rest.trim().trim_start_matches('*');
+        if let Some(safe) = crate::paths::safe_filename(name) {
+            map.insert(safe, h);
+        }
+    }
+    map
+}
+
+fn extract_asset_sha256(asset: &Asset, sums: &std::collections::HashMap<String, String>) -> Option<String> {
+    if let Some(d) = &asset.digest {
+        let raw = d.trim();
+        let hex_part = raw
+            .strip_prefix("sha256:")
+            .or_else(|| raw.strip_prefix("SHA256:"))
+            .unwrap_or(raw);
+        if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(hex_part.to_ascii_lowercase());
+        }
+    }
+    sums.get(&asset.name).cloned()
+}
+
+async fn fetch_sha256_sums(assets: &[Asset]) -> std::collections::HashMap<String, String> {
+    let Some(a) = assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        (n == "sha256sums" || n == "sha256sums.txt") && url_allowed(&a.browser_download_url)
+    }) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(resp) = crate::download::client()
+        .get(&a.browser_download_url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    else {
+        return std::collections::HashMap::new();
+    };
+    if !resp.status().is_success() {
+        return std::collections::HashMap::new();
+    }
+    let Ok(text) = resp.text().await else {
+        return std::collections::HashMap::new();
+    };
+    if text.len() > 256 * 1024 {
+        return std::collections::HashMap::new();
+    }
+    parse_sha256_sums(&text)
 }
 
 fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
@@ -127,8 +245,14 @@ pub async fn check(current: &str) -> anyhow::Result<UpdateInfo> {
     }
     info.latest = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
     info.available = is_newer(&rel.tag_name, current);
-    info.page_url = rel.html_url.clone();
-    info.download_url = pick_asset(&rel.assets).map(|a| a.browser_download_url.clone()).unwrap_or(rel.html_url);
+    let page_url = if url_allowed(&rel.html_url) { rel.html_url } else { String::new() };
+    let dl_url = pick_asset(&rel.assets)
+        .map(|a| a.browser_download_url.as_str())
+        .filter(|u| url_allowed(u))
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| page_url.clone());
+    info.page_url = page_url;
+    info.download_url = dl_url;
     info.notes = rel.body.unwrap_or_default().chars().take(600).collect();
     Ok(info)
 }
@@ -163,7 +287,11 @@ pub async fn latest_assets() -> anyhow::Result<Vec<ReleaseAsset>> {
 
 /// Only GitHub addresses of the configured repository may be opened from the UI.
 pub fn url_allowed(url: &str) -> bool {
-    url.starts_with(&format!("https://github.com/{}/", repo()))
+    let r = repo();
+    if !is_valid_repo(&r) || !crate::paths::url_matches_host(url, &["github.com"], false) {
+        return false;
+    }
+    url.starts_with(&format!("https://github.com/{r}/"))
 }
 
 /// Downloads and applies the latest launcher update when possible (Linux AppImage in-place,
@@ -199,29 +327,32 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
             applied: false,
             restart_required: false,
             message: format!("No compatible installer found for {}. Opening release page.", rel.tag_name),
-            fallback_url: Some(rel.html_url),
+            fallback_url: if url_allowed(&rel.html_url) { Some(rel.html_url) } else { None },
             ..Default::default()
         });
     };
     if !url_allowed(&asset.browser_download_url) {
         return Err(anyhow::anyhow!("Refusing to download update from untrusted URL"));
     }
+    let sha256_sums = fetch_sha256_sums(&rel.assets).await;
 
     // Refresh SM Craft Client jars and prune older versions in <data>/client/.
     let client_dir = paths.root.join("client");
     if tokio::fs::create_dir_all(&client_dir).await.is_ok() {
         let mut keep_names = std::collections::HashSet::new();
         for a in &rel.assets {
-            if a.name.starts_with("solocraft-client-")
-                && a.name.ends_with(".jar")
-                && !a.name.contains("sources")
-                && !a.name.contains("-dev")
+            let Some(safe_jar) = crate::paths::safe_filename(&a.name) else { continue };
+            if safe_jar.starts_with("solocraft-client-")
+                && safe_jar.ends_with(".jar")
+                && !safe_jar.contains("sources")
+                && !safe_jar.contains("-dev")
                 && url_allowed(&a.browser_download_url)
             {
-                keep_names.insert(a.name.clone());
-                let dest = client_dir.join(&a.name);
+                keep_names.insert(safe_jar.clone());
+                let dest = client_dir.join(&safe_jar);
                 let task = crate::download::DlTask::new(a.browser_download_url.clone(), dest)
-                    .with_size(Some(a.size).filter(|s| *s > 0));
+                    .with_size(Some(a.size).filter(|s| *s > 0))
+                    .with_sha256(extract_asset_sha256(a, &sha256_sums));
                 let _ = crate::download::download_file(&task).await;
             }
         }
@@ -255,9 +386,10 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let tmp_target = target.with_extension("AppImage.new");
+        let tmp_target = crate::paths::unique_tmp_path(&target, "AppImage.new");
         let task = crate::download::DlTask::new(asset.browser_download_url.clone(), tmp_target.clone())
-            .with_size(Some(asset.size).filter(|s| *s > 0));
+            .with_size(Some(asset.size).filter(|s| *s > 0))
+            .with_sha256(extract_asset_sha256(asset, &sha256_sums));
         crate::download::download_file(&task).await?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp_target, std::fs::Permissions::from_mode(0o755))?;
@@ -274,13 +406,12 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
 
     let dl_dir = paths.root.join("downloads");
     tokio::fs::create_dir_all(&dl_dir).await?;
-    let safe_name = std::path::Path::new(&asset.name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("sm-craft-update");
-    let dest = dl_dir.join(safe_name);
+    let safe_name = crate::paths::safe_filename(&asset.name)
+        .ok_or_else(|| anyhow::anyhow!("Invalid update asset filename"))?;
+    let dest = dl_dir.join(&safe_name);
     let task = crate::download::DlTask::new(asset.browser_download_url.clone(), dest.clone())
-        .with_size(Some(asset.size).filter(|s| *s > 0));
+        .with_size(Some(asset.size).filter(|s| *s > 0))
+        .with_sha256(extract_asset_sha256(asset, &sha256_sums));
     crate::download::download_file(&task).await?;
     Ok(UpdateInstallResult {
         applied: true,
@@ -302,6 +433,8 @@ mod tests {
         assert!(!is_newer("1.0.0", "1.0.0"));
         assert!(!is_newer("v0.9.0", "1.0.0"));
         assert!(is_newer("1.2.0-beta", "1.1.0"));
+        assert!(is_newer("1.2.0", "1.2.0-beta"));
+        assert!(!is_newer("1.2.0-beta", "1.2.0"));
     }
     #[test]
     fn only_own_repo_urls() {

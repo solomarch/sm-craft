@@ -331,7 +331,7 @@ public final class Hud {
     public static boolean hasPendingWorldVisuals() {
         return !CACHED_LIVING.isEmpty()
                 || !CACHED_TNTS.isEmpty()
-                || (Features.waypointOn && Config.get().waypointWorldMarker && Config.get().waypoint != null);
+                || (Features.waypointOn && Config.get().waypointWorldMarker && Config.get().waypointMatchesWorld(MinecraftClient.getInstance()));
     }
 
     public static CamFrame captureCam(MinecraftClient mc) {
@@ -478,7 +478,7 @@ public final class Hud {
         int[] wp = cfg.waypoint;
         if (!cfg.waypointWorldMarker || wp == null) return;
         MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.player == null) return;
+        if (mc.player == null || !cfg.waypointMatchesWorld(mc)) return;
 
         double wx = wp[0] + 0.5, wy = wp[1] + 1.6, wz = wp[2] + 0.5;
         double dist = Math.sqrt(mc.player.squaredDistanceTo(wx, wp[1] + 0.5, wz));

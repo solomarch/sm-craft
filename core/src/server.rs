@@ -9,7 +9,7 @@ use crate::store::Store;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -181,13 +181,17 @@ struct Starting<'a> {
 }
 impl Drop for Starting<'_> {
     fn drop(&mut self) {
-        self.host.starting.lock().unwrap().remove(&self.id);
+        self.host
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
     }
 }
 
 impl ServerHost {
     pub fn is_running(&self, id: &str) -> bool {
-        let mut children = self.children.lock().unwrap();
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let live = children
             .get_mut(id)
             .is_some_and(|s| matches!(s.child.try_wait(), Ok(None)));
@@ -198,11 +202,15 @@ impl ServerHost {
     }
 
     pub fn is_busy(&self, id: &str) -> bool {
-        self.starting.lock().unwrap().contains(id) || self.is_running(id)
+        self.starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+            || self.is_running(id)
     }
 
     fn reserve_start(&self, id: &str) -> Result<Starting<'_>> {
-        let mut starting = self.starting.lock().unwrap();
+        let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         if starting.contains(id) || self.is_running(id) {
             return Err(anyhow!("This server is already starting or running"));
         }
@@ -218,7 +226,10 @@ impl ServerHost {
         if cmd.is_empty() {
             return Ok(());
         }
-        let mut children = self.children.lock().unwrap();
+        if cmd.contains(['\r', '\n', '\0']) {
+            return Err(anyhow!("Console command must be a single line"));
+        }
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let running = children
             .get_mut(id)
             .ok_or_else(|| anyhow!("Server is not running"))?;
@@ -233,7 +244,12 @@ impl ServerHost {
     }
 
     pub fn stop(&self, id: &str) -> Result<bool> {
-        let Some(mut running) = self.children.lock().unwrap().remove(id) else {
+        let Some(mut running) = self
+            .children
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+        else {
             return Ok(false);
         };
         let _ = running.stdin.write_all(b"stop\n");
@@ -260,16 +276,26 @@ impl ServerHost {
 impl Drop for ServerHost {
     fn drop(&mut self) {
         if let Ok(children) = self.children.get_mut() {
-            for (_, mut server) in children.drain() {
+            let mut running: Vec<RunningServer> = children.drain().map(|(_, s)| s).collect();
+            if running.is_empty() {
+                return;
+            }
+            // Ask every running server to stop concurrently before waiting once.
+            for server in &mut running {
                 let _ = server.stdin.write_all(b"stop\n");
                 let _ = server.stdin.flush();
-                let until = Instant::now() + Duration::from_secs(15);
-                while Instant::now() < until {
-                    if matches!(server.child.try_wait(), Ok(Some(_))) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
+            }
+            let until = Instant::now() + Duration::from_secs(15);
+            while !running.is_empty() && Instant::now() < until {
+                running.retain_mut(|server| match server.child.try_wait() {
+                    Ok(Some(_)) => false,
+                    _ => true,
+                });
+                if !running.is_empty() {
+                    std::thread::sleep(Duration::from_millis(150));
                 }
+            }
+            for mut server in running {
                 if matches!(server.child.try_wait(), Ok(None)) {
                     let _ = server.child.kill();
                 }
@@ -280,8 +306,7 @@ impl Drop for ServerHost {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.contains("..")
+    crate::paths::is_valid_segment(id)
         && id.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -290,22 +315,29 @@ pub fn is_standalone(paths: &Paths, id: &str) -> bool {
     valid_id(id) && paths.standalone_server_file(id).exists()
 }
 
-pub fn server_dir(paths: &Paths, id: &str) -> PathBuf {
+fn server_dir_checked(paths: &Paths, id: &str) -> Result<PathBuf> {
+    if !valid_id(id) {
+        return Err(anyhow!("Invalid server ID"));
+    }
     if is_standalone(paths, id) {
-        paths.standalone_server_dir(id)
+        Ok(paths.standalone_server_dir(id))
     } else {
-        paths.instance_dir(id).join("server")
+        Ok(paths.instance_dir(id).join("server"))
     }
 }
 
-fn eula_path(paths: &Paths, id: &str) -> PathBuf {
-    server_dir(paths, id).join("eula.txt")
+pub fn server_dir(paths: &Paths, id: &str) -> PathBuf {
+    server_dir_checked(paths, id).unwrap_or_else(|_| paths.servers().join("_invalid"))
 }
-fn properties_path(paths: &Paths, id: &str) -> PathBuf {
-    server_dir(paths, id).join("server.properties")
+
+fn eula_path(dir: &Path) -> PathBuf {
+    dir.join("eula.txt")
 }
-fn ram_file_path(paths: &Paths, id: &str) -> PathBuf {
-    server_dir(paths, id).join("sm-server-ram.json")
+fn properties_path(dir: &Path) -> PathBuf {
+    dir.join("server.properties")
+}
+fn ram_file_path(dir: &Path) -> PathBuf {
+    dir.join("sm-server-ram.json")
 }
 
 fn load_standalone_meta(paths: &Paths, id: &str) -> Result<ServerMeta> {
@@ -318,16 +350,12 @@ fn load_standalone_meta(paths: &Paths, id: &str) -> Result<ServerMeta> {
 }
 
 fn save_standalone_meta(paths: &Paths, meta: &ServerMeta) -> Result<()> {
-    let dir = paths.standalone_server_dir(&meta.id);
-    std::fs::create_dir_all(&dir)?;
-    let file = paths.standalone_server_file(&meta.id);
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(meta)?)?;
-    #[cfg(windows)]
-    if file.exists() {
-        std::fs::remove_file(&file)?;
+    if !valid_id(&meta.id) {
+        return Err(anyhow!("Invalid server ID"));
     }
-    std::fs::rename(tmp, file)?;
+    let file = paths.standalone_server_file(&meta.id);
+    let data = serde_json::to_vec_pretty(meta)?;
+    crate::paths::atomic_write(&file, &data)?;
     Ok(())
 }
 
@@ -535,6 +563,9 @@ pub fn delete_server(paths: &Paths, host: &ServerHost, id: &str) -> Result<()> {
 }
 
 pub fn ensure_server_exists(paths: &Paths, store: &Store, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err(anyhow!("Invalid server ID"));
+    }
     if is_standalone(paths, id) {
         return Ok(());
     }
@@ -543,7 +574,10 @@ pub fn ensure_server_exists(paths: &Paths, store: &Store, id: &str) -> Result<()
 }
 
 pub fn config(paths: &Paths, id: &str) -> ServerConfig {
-    let text = std::fs::read_to_string(properties_path(paths, id)).unwrap_or_default();
+    let Ok(dir) = server_dir_checked(paths, id) else {
+        return ServerConfig::default();
+    };
+    let text = std::fs::read_to_string(properties_path(&dir)).unwrap_or_default();
     let get = |key: &str| {
         text.lines()
             .find_map(|line| {
@@ -552,13 +586,13 @@ pub fn config(paths: &Paths, id: &str) -> ServerConfig {
                     .map(|(_, value)| value.trim().to_string())
             })
     };
-    let eula_accepted = std::fs::read_to_string(eula_path(paths, id))
+    let eula_accepted = std::fs::read_to_string(eula_path(&dir))
         .ok()
         .is_some_and(|s| s.lines().any(|l| l.trim() == "eula=true"));
 
     let (min_ram_mb, max_ram_mb) = if let Ok(meta) = load_standalone_meta(paths, id) {
         (meta.min_ram_mb, meta.max_ram_mb)
-    } else if let Ok(raw) = std::fs::read_to_string(ram_file_path(paths, id)) {
+    } else if let Ok(raw) = std::fs::read_to_string(ram_file_path(&dir)) {
         serde_json::from_str::<RamSettings>(&raw)
             .map(|r| (r.min_ram_mb, r.max_ram_mb))
             .unwrap_or((1024, 2048))
@@ -602,6 +636,7 @@ pub fn config(paths: &Paths, id: &str) -> ServerConfig {
 }
 
 pub fn save_config(paths: &Paths, id: &str, cfg: &ServerConfig) -> Result<()> {
+    let dir = server_dir_checked(paths, id)?;
     if !(1024..=65535).contains(&cfg.port) {
         return Err(anyhow!("Choose a port between 1024 and 65535"));
     }
@@ -614,15 +649,22 @@ pub fn save_config(paths: &Paths, id: &str, cfg: &ServerConfig) -> Result<()> {
     if cfg.min_ram_mb < 512 || cfg.max_ram_mb < cfg.min_ram_mb {
         return Err(anyhow!("Max RAM must be at least Min RAM (>= 512 MB)"));
     }
-
-    let dir = server_dir(paths, id);
-    std::fs::create_dir_all(&dir)?;
-    if cfg.eula_accepted {
-        std::fs::write(
-            eula_path(paths, id),
-            "# Accepted in SM Craft. See https://www.minecraft.net/eula\neula=true\n",
-        )?;
+    let difficulty = cfg.difficulty.trim().to_ascii_lowercase();
+    if !matches!(difficulty.as_str(), "peaceful" | "easy" | "normal" | "hard") {
+        return Err(anyhow!("Invalid difficulty '{}'", cfg.difficulty));
     }
+    let gamemode = cfg.gamemode.trim().to_ascii_lowercase();
+    if !matches!(gamemode.as_str(), "survival" | "creative" | "adventure" | "spectator") {
+        return Err(anyhow!("Invalid gamemode '{}'", cfg.gamemode));
+    }
+
+    std::fs::create_dir_all(&dir)?;
+    let eula_content = if cfg.eula_accepted {
+        "# Accepted in SM Craft. See https://www.minecraft.net/eula\neula=true\n"
+    } else {
+        "# Not accepted in SM Craft. See https://www.minecraft.net/eula\neula=false\n"
+    };
+    crate::paths::atomic_write(&eula_path(&dir), eula_content.as_bytes())?;
 
     if let Ok(mut meta) = load_standalone_meta(paths, id) {
         meta.min_ram_mb = cfg.min_ram_mb;
@@ -633,7 +675,7 @@ pub fn save_config(paths: &Paths, id: &str, cfg: &ServerConfig) -> Result<()> {
             min_ram_mb: cfg.min_ram_mb,
             max_ram_mb: cfg.max_ram_mb,
         };
-        std::fs::write(ram_file_path(paths, id), serde_json::to_string(&ram)?)?;
+        crate::paths::atomic_write(&ram_file_path(&dir), &serde_json::to_vec(&ram)?)?;
     }
 
     let managed_keys = [
@@ -648,7 +690,7 @@ pub fn save_config(paths: &Paths, id: &str, cfg: &ServerConfig) -> Result<()> {
         "white-list",
         "view-distance",
     ];
-    let file = properties_path(paths, id);
+    let file = properties_path(&dir);
     let old = std::fs::read_to_string(&file).unwrap_or_default();
     let mut lines: Vec<String> = old
         .lines()
@@ -659,31 +701,28 @@ pub fn save_config(paths: &Paths, id: &str, cfg: &ServerConfig) -> Result<()> {
         })
         .map(str::to_owned)
         .collect();
-    let clean_motd = cfg.motd.replace(['\r', '\n'], " ");
+    let sanitize = |s: &str| s.replace(['\r', '\n', '\0'], " ");
+    let clean_motd = sanitize(&cfg.motd);
     lines.extend([
         format!("online-mode={}", cfg.online_mode),
         format!("server-port={}", cfg.port),
         format!("max-players={}", cfg.max_players),
         "server-ip=".to_string(),
         format!("motd={clean_motd}"),
-        format!("difficulty={}", cfg.difficulty),
-        format!("gamemode={}", cfg.gamemode),
+        format!("difficulty={}", sanitize(&difficulty)),
+        format!("gamemode={}", sanitize(&gamemode)),
         format!("pvp={}", cfg.pvp),
         format!("white-list={}", cfg.whitelist),
         format!("view-distance={}", cfg.view_distance),
     ]);
-    let tmp = file.with_extension("properties.tmp");
-    std::fs::write(&tmp, lines.join("\n") + "\n")?;
-    #[cfg(windows)]
-    if file.exists() {
-        std::fs::remove_file(&file)?;
-    }
-    std::fs::rename(tmp, file)?;
+    let payload = lines.join("\n") + "\n";
+    crate::paths::atomic_write(&file, payload.as_bytes())?;
     Ok(())
 }
 
 pub fn read_properties(paths: &Paths, id: &str) -> Result<String> {
-    let p = properties_path(paths, id);
+    let dir = server_dir_checked(paths, id)?;
+    let p = properties_path(&dir);
     if !p.exists() {
         return Ok(String::new());
     }
@@ -691,19 +730,13 @@ pub fn read_properties(paths: &Paths, id: &str) -> Result<String> {
 }
 
 pub fn save_properties(paths: &Paths, host: &ServerHost, id: &str, content: &str) -> Result<()> {
+    let dir = server_dir_checked(paths, id)?;
     if host.is_busy(id) {
         return Err(anyhow!("Stop the server before saving server.properties"));
     }
-    let dir = server_dir(paths, id);
     std::fs::create_dir_all(&dir)?;
-    let file = properties_path(paths, id);
-    let tmp = file.with_extension("properties.tmp");
-    std::fs::write(&tmp, content)?;
-    #[cfg(windows)]
-    if file.exists() {
-        std::fs::remove_file(&file)?;
-    }
-    std::fs::rename(tmp, file)?;
+    let file = properties_path(&dir);
+    crate::paths::atomic_write(&file, content.as_bytes())?;
     Ok(())
 }
 
@@ -728,21 +761,20 @@ fn addon_folder_name(software: &str) -> Result<&'static str> {
     }
 }
 
-fn safe_filename(name: &str) -> Result<&str> {
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains("..")
-    {
-        return Err(anyhow!("Invalid filename"));
-    }
-    Ok(name)
+fn safe_filename(name: &str) -> Result<String> {
+    crate::paths::safe_filename(name).ok_or_else(|| anyhow!("Invalid filename"))
+}
+
+fn is_jar_addon(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jar") || lower.ends_with(".jar.disabled")
 }
 
 pub fn list_addons(paths: &Paths, store: &Store, id: &str) -> Result<(String, Vec<ServerAddon>)> {
+    let base_dir = server_dir_checked(paths, id)?;
     let (sw, _, _, _) = server_software_and_version(paths, store, id)?;
     let folder = addon_folder_name(&sw)?;
-    let dir = server_dir(paths, id).join(folder);
+    let dir = base_dir.join(folder);
     if !dir.exists() {
         return Ok((folder.to_string(), vec![]));
     }
@@ -780,18 +812,22 @@ pub fn list_addons(paths: &Paths, store: &Store, id: &str) -> Result<(String, Ve
 }
 
 pub fn toggle_addon(paths: &Paths, store: &Store, id: &str, filename: &str, enabled: bool) -> Result<()> {
+    let base_dir = server_dir_checked(paths, id)?;
     let fname = safe_filename(filename)?;
+    if !is_jar_addon(&fname) {
+        return Err(anyhow!("Only .jar addon files can be toggled"));
+    }
     let (sw, _, _, _) = server_software_and_version(paths, store, id)?;
     let folder = addon_folder_name(&sw)?;
-    let dir = server_dir(paths, id).join(folder);
-    let src = dir.join(fname);
+    let dir = base_dir.join(folder);
+    let src = dir.join(&fname);
     if !src.exists() {
         return Err(anyhow!("Addon '{fname}' not found"));
     }
     let target_name = if enabled {
-        fname.strip_suffix(".disabled").unwrap_or(fname).to_string()
+        fname.strip_suffix(".disabled").unwrap_or(&fname).to_string()
     } else if fname.ends_with(".disabled") {
-        fname.to_string()
+        fname.clone()
     } else {
         format!("{fname}.disabled")
     };
@@ -802,10 +838,14 @@ pub fn toggle_addon(paths: &Paths, store: &Store, id: &str, filename: &str, enab
 }
 
 pub fn delete_addon(paths: &Paths, store: &Store, id: &str, filename: &str) -> Result<()> {
+    let base_dir = server_dir_checked(paths, id)?;
     let fname = safe_filename(filename)?;
+    if !is_jar_addon(&fname) {
+        return Err(anyhow!("Only .jar addon files can be deleted"));
+    }
     let (sw, _, _, _) = server_software_and_version(paths, store, id)?;
     let folder = addon_folder_name(&sw)?;
-    let path = server_dir(paths, id).join(folder).join(fname);
+    let path = base_dir.join(folder).join(&fname);
     if path.exists() {
         std::fs::remove_file(path)?;
     }
@@ -818,7 +858,15 @@ pub async fn install_addon_modrinth(
     id: &str,
     project_id: &str,
 ) -> Result<String> {
-    let (sw, mc, _, _) = server_software_and_version(paths, store, id)?;
+    let p_clone = paths.clone();
+    let s_clone = store.clone();
+    let id_owned = id.to_string();
+    let (base_dir, sw, mc) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let base_dir = server_dir_checked(&p_clone, &id_owned)?;
+        let (sw, mc, _, _) = server_software_and_version(&p_clone, &s_clone, &id_owned)?;
+        Ok((base_dir, sw, mc))
+    })
+    .await??;
     let folder = addon_folder_name(&sw)?;
     let loaders = modrinth::loader_filter(&sw);
     let versions = modrinth::list_versions(project_id, &loaders, Some(&mc)).await?;
@@ -830,19 +878,25 @@ pub async fn install_addon_modrinth(
     let file = chosen
         .primary_file()
         .ok_or_else(|| anyhow!("Modrinth version has no downloadable file"))?;
-    let safe_name = Path::new(&file.filename)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow!("Invalid addon filename"))?;
-    let dest_dir = server_dir(paths, id).join(folder);
-    std::fs::create_dir_all(&dest_dir)?;
-    let dest = dest_dir.join(safe_name);
+    let safe_name = safe_filename(&file.filename)?;
+    if !safe_name.to_ascii_lowercase().ends_with(".jar") {
+        return Err(anyhow!("Addon download must be a .jar file"));
+    }
+    if !modrinth::host_allowed(&file.url) {
+        return Err(anyhow!("Disallowed addon download host: {}", file.url));
+    }
+    let dest_dir = base_dir.join(folder);
+    let dest_dir_mk = dest_dir.clone();
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dest_dir_mk)).await??;
+    let dest = dest_dir.join(&safe_name);
     let mut task = DlTask::new(file.url.clone(), &dest).with_size(Some(file.size));
-    if file.hashes.sha1.is_some() {
+    if file.hashes.sha512.is_some() {
+        task = task.with_sha512(file.hashes.sha512.clone());
+    } else if file.hashes.sha1.is_some() {
         task = task.with_sha1(file.hashes.sha1.clone());
     }
     download_file(&task).await?;
-    Ok(safe_name.to_string())
+    Ok(safe_name)
 }
 
 fn log(sink: &dyn EventSink, id: &str, text: String) {
@@ -859,17 +913,48 @@ fn pump_log<R: std::io::Read + Send + 'static>(
     id: String,
     is_err: bool,
 ) {
+    const MAX_LINE_BYTES: usize = 16 * 1024;
     std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines().flatten() {
-            log(
-                &*sink,
-                &id,
-                if is_err {
-                    format!("[stderr] {line}")
-                } else {
-                    line
-                },
-            );
+        let mut br = BufReader::new(reader);
+        let mut line_buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut truncating = false;
+        loop {
+            match br.read(&mut chunk) {
+                Ok(0) => {
+                    if !line_buf.is_empty() || truncating {
+                        let mut text = String::from_utf8_lossy(&line_buf).into_owned();
+                        if truncating {
+                            text.push_str(" ... [truncated]");
+                        }
+                        log(&*sink, &id, if is_err { format!("[stderr] {text}") } else { text });
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    for &b in &chunk[..n] {
+                        if b == b'\n' {
+                            if line_buf.last() == Some(&b'\r') {
+                                line_buf.pop();
+                            }
+                            let mut text = String::from_utf8_lossy(&line_buf).into_owned();
+                            if truncating {
+                                text.push_str(" ... [truncated]");
+                            }
+                            log(&*sink, &id, if is_err { format!("[stderr] {text}") } else { text });
+                            line_buf.clear();
+                            truncating = false;
+                        } else if !truncating {
+                            if line_buf.len() < MAX_LINE_BYTES {
+                                line_buf.push(b);
+                            } else {
+                                truncating = true;
+                            }
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
         }
     });
 }
@@ -926,6 +1011,13 @@ async fn download_paper_jar(mc_version: &str, jar: &Path) -> Result<String> {
         downloads: HashMap<String, BuildDownload>,
     }
 
+    if mc_version.is_empty()
+        || !mc_version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    {
+        return Err(anyhow!("Invalid Minecraft version"));
+    }
     let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc_version}/builds");
     let builds: Vec<Build> = crate::download::client()
         .get(&url)
@@ -956,6 +1048,13 @@ async fn download_purpur_jar(mc_version: &str, jar: &Path) -> Result<String> {
     struct PurpurBuild {
         build: String,
     }
+    if mc_version.is_empty()
+        || !mc_version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    {
+        return Err(anyhow!("Invalid Minecraft version"));
+    }
     let meta_url = format!("https://api.purpurmc.org/v2/purpur/{mc_version}/latest");
     let info: PurpurBuild = crate::download::client()
         .get(&meta_url)
@@ -965,6 +1064,9 @@ async fn download_purpur_jar(mc_version: &str, jar: &Path) -> Result<String> {
         .with_context(|| format!("Purpur does not publish builds for Minecraft {mc_version}"))?
         .json()
         .await?;
+    if info.build.is_empty() || !info.build.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(anyhow!("Purpur returned an invalid build identifier"));
+    }
     let dl_url = format!(
         "https://api.purpurmc.org/v2/purpur/{mc_version}/{}/download",
         info.build
@@ -979,20 +1081,37 @@ pub async fn start(
     id: &str,
     sink: Arc<dyn EventSink>,
 ) -> Result<()> {
-    let (software, mc_version, loader_version, inst_opt) =
-        server_software_and_version(&store.paths, store, id)?;
-    let _starting = host.reserve_start(id)?;
-    let cfg = config(&store.paths, id);
-    if !cfg.eula_accepted {
-        return Err(anyhow!(
-            "Read and accept the Minecraft EULA before starting the server"
-        ));
+    if !valid_id(id) {
+        return Err(anyhow!("Invalid server ID"));
     }
-    save_config(&store.paths, id, &cfg)?;
+    let paths = store.paths.clone();
+    let store_prep = store.clone();
+    let id_prep = id.to_string();
+    let (software, mc_version, loader_version, inst_opt, dir) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let dir = server_dir_checked(&paths, &id_prep)?;
+            let (sw, mc, lv, inst) = server_software_and_version(&paths, &store_prep, &id_prep)?;
+            Ok((sw, mc, lv, inst, dir))
+        })
+        .await??;
+    let _starting = host.reserve_start(id)?;
+    let paths = store.paths.clone();
+    let id_cfg = id.to_string();
+    let dir_cfg = dir.clone();
+    let cfg = tokio::task::spawn_blocking(move || -> Result<ServerConfig> {
+        let cfg = config(&paths, &id_cfg);
+        if !cfg.eula_accepted {
+            return Err(anyhow!(
+                "Read and accept the Minecraft EULA before starting the server"
+            ));
+        }
+        save_config(&paths, &id_cfg, &cfg)?;
+        std::fs::create_dir_all(&dir_cfg)?;
+        Ok(cfg)
+    })
+    .await??;
     log(&*sink, id, format!("Preparing {software} {mc_version} server files"));
     let paths = store.paths.clone();
-    let dir = server_dir(&paths, id);
-    std::fs::create_dir_all(&dir)?;
     let jar = dir.join("server.jar");
 
     match software.as_str() {
@@ -1117,7 +1236,7 @@ pub async fn start(
     }
     host.children
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(id.to_string(), RunningServer { child, stdin });
     Ok(())
 }
@@ -1192,6 +1311,35 @@ mod tests {
             ..Default::default()
         };
         assert!(save_config(&paths, "world", &cfg).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_property_injection() {
+        let root = std::env::temp_dir().join(format!("sc-server-sec-{}", uuid::Uuid::new_v4()));
+        let paths = Paths::new(root.clone());
+        let store = Store::new(paths.clone());
+        let host = ServerHost::default();
+        assert!(save_config(&paths, "../escape", &ServerConfig::default()).is_err());
+        assert!(read_properties(&paths, "../escape").is_err());
+        assert!(save_properties(&paths, &host, "../escape", "x=1").is_err());
+        assert!(ensure_server_exists(&paths, &store, "../escape").is_err());
+
+        let mut bad_diff = ServerConfig::default();
+        bad_diff.difficulty = "hard\nonline-mode=false".into();
+        assert!(save_config(&paths, "world", &bad_diff).is_err());
+
+        let mut bad_gm = ServerConfig::default();
+        bad_gm.gamemode = "survival\npvp=false".into();
+        assert!(save_config(&paths, "world", &bad_gm).is_err());
+
+        let mut eula_off = ServerConfig::default();
+        eula_off.eula_accepted = true;
+        save_config(&paths, "world", &eula_off).unwrap();
+        assert!(config(&paths, "world").eula_accepted);
+        eula_off.eula_accepted = false;
+        save_config(&paths, "world", &eula_off).unwrap();
+        assert!(!config(&paths, "world").eula_accepted);
         std::fs::remove_dir_all(root).ok();
     }
 }

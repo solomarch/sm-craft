@@ -39,7 +39,9 @@ public abstract class HeldItemRendererMixin {
             VertexConsumerProvider vertexConsumers,
             int light,
             CallbackInfo ci) {
-        if (Features.lowShieldOn && item != null && item.isOf(Items.SHIELD) && matrices != null && PUSHED.get() == null) {
+        // Clear any stale state left by a previously aborted render call before checking.
+        PUSHED.remove();
+        if (Features.lowShieldOn && item != null && item.isOf(Items.SHIELD) && matrices != null) {
             matrices.push();
             applyShieldTransform(matrices, player);
             PUSHED.set(matrices);
@@ -49,9 +51,11 @@ public abstract class HeldItemRendererMixin {
     @Inject(method = "renderFirstPersonItem", at = @At("RETURN"), require = 0)
     private void solocraft$shieldReturnLegacy(CallbackInfo ci) {
         MatrixStack m = PUSHED.get();
+        PUSHED.remove();
         if (m != null) {
-            PUSHED.remove();
-            m.pop();
+            try {
+                m.pop();
+            } catch (IllegalStateException ignored) {}
         }
     }
 
@@ -62,8 +66,8 @@ public abstract class HeldItemRendererMixin {
             argsOnly = true,
             require = 0)
     private ItemStack solocraft$captureItemModern(ItemStack item) {
+        MODERN_STACK.remove();
         if (Features.lowShieldOn) MODERN_STACK.set(item);
-        else MODERN_STACK.remove();
         return item;
     }
 
