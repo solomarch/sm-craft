@@ -109,6 +109,9 @@ object NativeBridge {
     external fun saveSettings(json: String): String
     external fun storageUsage(): String
     external fun prepareLaunch(instId: String): String
+    external fun nativeSetSurface(surface: Any?, width: Int, height: Int): String
+    external fun nativeSendInput(kind: Int, code: Int, x: Float, y: Float, down: Boolean)
+    external fun nativeLaunchJvm(runtimeDir: String, specJson: String): String
 
     private fun unwrap(raw: String): JSONObject {
         val obj = JSONObject(raw)

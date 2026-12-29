@@ -520,3 +520,176 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_prepareLaunch(
         })
     })
 }
+
+static SURFACE_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_INPUT: std::sync::Mutex<(i32, i32, f32, f32, bool)> = std::sync::Mutex::new((0, 0, 0.0, 0.0, false));
+
+#[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSetSurface(
+    mut env: JNIEnv,
+    _cls: JClass,
+    surface: jni::objects::JObject,
+    width: jint,
+    height: jint,
+) -> jstring {
+    jni_call(&mut env, |_env| {
+        let packed = (((width.max(0) as u64) & 0xFFFF_FFFF) << 32) | ((height.max(0) as u64) & 0xFFFF_FFFF);
+        SURFACE_DIMS.store(packed, std::sync::atomic::Ordering::Relaxed);
+        if surface.is_null() {
+            return Ok("detached".to_string());
+        }
+        #[cfg(target_os = "android")]
+        {
+            std::env::set_var("SMCRAFT_SURFACE_W", width.to_string());
+            std::env::set_var("SMCRAFT_SURFACE_H", height.to_string());
+        }
+        Ok(format!("attached {width}x{height}"))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSendInput(
+    _env: JNIEnv,
+    _cls: JClass,
+    kind: jint,
+    code: jint,
+    x: jni::sys::jfloat,
+    y: jni::sys::jfloat,
+    down: jboolean,
+) {
+    if let Ok(mut g) = LAST_INPUT.lock() {
+        *g = (kind, code, x, y, down != 0);
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchPayload {
+    main_class: String,
+    classpath: Vec<String>,
+    args: Vec<String>,
+    natives_dir: String,
+    game_dir: String,
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
+    mut env: JNIEnv,
+    _cls: JClass,
+    runtime_dir: JString,
+    spec_json: JString,
+) -> jstring {
+    jni_call(&mut env, |env| {
+        let rt_dir = PathBuf::from(get_str(env, &runtime_dir));
+        let raw_spec = get_str(env, &spec_json);
+        let spec: LaunchPayload = serde_json::from_str(&raw_spec)
+            .map_err(|e| format!("Invalid launch spec JSON: {e}"))?;
+
+        let jli_candidates = [
+            rt_dir.join("lib").join("jli").join("libjli.so"),
+            rt_dir.join("lib").join("aarch64").join("jli").join("libjli.so"),
+            rt_dir.join("lib").join("amd64").join("jli").join("libjli.so"),
+        ];
+        let jli_path = jli_candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("libjli.so not found inside {}", rt_dir.display()))?;
+
+        let gl4es_candidates = [
+            rt_dir.join("lib").join("libgl4es_114.so"),
+            PathBuf::from(&spec.natives_dir).join("libgl4es_114.so"),
+        ];
+        let gl4es = gl4es_candidates.into_iter().find(|p| p.is_file());
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (&jli_path, &gl4es, &spec.main_class, &spec.classpath, &spec.args, &spec.game_dir);
+            return Err::<String, String>("nativeLaunchJvm only executes on Android targets".to_string());
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            use std::ffi::CString;
+            let cp = spec.classpath.join(":");
+            let mut argv_strings = vec![
+                rt_dir.join("bin").join("java").to_string_lossy().to_string(),
+                format!("-Djava.library.path={}", spec.natives_dir),
+                format!("-Duser.dir={}", spec.game_dir),
+            ];
+            if let Some(gl) = &gl4es {
+                argv_strings.push(format!("-Dorg.lwjgl.opengl.libname={}", gl.display()));
+                std::env::set_var("LIBGL_ES", "2");
+                std::env::set_var("LIBGL_MIPMAP", "3");
+            }
+            argv_strings.push("-cp".to_string());
+            argv_strings.push(cp);
+            argv_strings.push(spec.main_class.clone());
+            argv_strings.extend(spec.args.clone());
+
+            let ld_paths = format!(
+                "{}:{}:{}:{}",
+                rt_dir.join("lib").display(),
+                rt_dir.join("lib").join("jli").display(),
+                rt_dir.join("lib").join("server").display(),
+                spec.natives_dir
+            );
+            std::env::set_var("JAVA_HOME", &rt_dir);
+            std::env::set_var("LD_LIBRARY_PATH", &ld_paths);
+
+            let jli_c = CString::new(jli_path.to_string_lossy().as_bytes())
+                .map_err(|e| format!("Invalid JLI path: {e}"))?;
+            std::thread::spawn(move || unsafe {
+                let handle = libc::dlopen(jli_c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+                if handle.is_null() {
+                    return;
+                }
+                let sym = CString::new("JLI_Launch").unwrap();
+                let fn_ptr = libc::dlsym(handle, sym.as_ptr());
+                if fn_ptr.is_null() {
+                    return;
+                }
+                type JliLaunchFn = unsafe extern "C" fn(
+                    argc: libc::c_int,
+                    argv: *mut *mut libc::c_char,
+                    jargc: libc::c_int,
+                    jargv: *const *const libc::c_char,
+                    appclassc: libc::c_int,
+                    appclassv: *const *const libc::c_char,
+                    fullversion: *const libc::c_char,
+                    dotversion: *const libc::c_char,
+                    pname: *const libc::c_char,
+                    lname: *const libc::c_char,
+                    javaargs: u8,
+                    cpwildcard: u8,
+                    javaw: u8,
+                    ergo: libc::c_int,
+                ) -> libc::c_int;
+                let jli_launch: JliLaunchFn = std::mem::transmute(fn_ptr);
+                let c_args: Vec<CString> = argv_strings
+                    .into_iter()
+                    .filter_map(|s| CString::new(s).ok())
+                    .collect();
+                let mut ptrs: Vec<*mut libc::c_char> = c_args.iter().map(|s| s.as_ptr() as *mut libc::c_char).collect();
+                let empty = CString::new("").unwrap();
+                let pname = CString::new("java").unwrap();
+                let _ = jli_launch(
+                    ptrs.len() as libc::c_int,
+                    ptrs.as_mut_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    empty.as_ptr(),
+                    empty.as_ptr(),
+                    pname.as_ptr(),
+                    pname.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+            });
+            Ok("JVM launch thread started".to_string())
+        }
+    })
+}
