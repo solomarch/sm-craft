@@ -207,6 +207,38 @@ fun GameSurfaceScreen(
     var launchError by remember { mutableStateOf<String?>(null) }
     var jvmStarted by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        if (!hasRuntime) {
+            launchState = "Downloading JRE..."
+            launchError = null
+            val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+            val res = withContext(Dispatchers.IO) {
+                runCatching { NativeBridge.unwrap(NativeBridge.nativeDownloadRuntime(abi, runtimeDir.absolutePath)) }
+            }
+            res.onSuccess {
+                hasRuntime = detectRuntime(runtimeDir)
+                if (hasRuntime) {
+                    launchState = "Starting JVM..."
+                    val jres = withContext(Dispatchers.IO) {
+                        runCatching { NativeBridge.unwrap(NativeBridge.nativeLaunchJvm(runtimeDir.absolutePath, rawSpec)) }
+                    }
+                    jres.onSuccess {
+                        jvmStarted = true
+                        launchState = "Running"
+                    }.onFailure { e ->
+                        launchError = e.message ?: "JVM launch failed"
+                        launchState = "Launch failed"
+                    }
+                } else {
+                    launchState = "Runtime downloaded (libjli missing)"
+                }
+            }.onFailure { e ->
+                launchError = e.message ?: "Auto runtime download failed"
+                launchState = "Download failed"
+            }
+        }
+    }
+
     var editMode by remember { mutableStateOf(false) }
     var buttons by remember { mutableStateOf(loadTouchLayout(layoutFile)) }
     var selectedId by remember { mutableStateOf<String?>(null) }

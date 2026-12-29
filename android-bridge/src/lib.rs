@@ -693,3 +693,51 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
         }
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeDownloadRuntime(
+    mut env: JNIEnv,
+    _cls: JClass,
+    abi: JString,
+    dest_dir: JString,
+) -> jstring {
+    jni_call(&mut env, |env| {
+        let abi_str = get_str(env, &abi);
+        let dest = PathBuf::from(get_str(env, &dest_dir));
+        let url = match abi_str.as_str() {
+            "arm64-v8a" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz",
+            "armeabi-v7a" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm-20210914-release.tar.xz",
+            "x86_64" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-x86_64-20210825-release.tar.xz",
+            _ => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz",
+        };
+        let runtime = rt()?;
+        let bytes = runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .user_agent("SMCraft-Android/1.8.5")
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))?;
+            let resp = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("Runtime download failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Runtime download HTTP {}", resp.status()));
+            }
+            resp.bytes()
+                .await
+                .map_err(|e| format!("Reading runtime bytes failed: {e}"))
+        })?;
+
+        std::fs::create_dir_all(&dest).map_err(|e| format!("Create runtime dir failed: {e}"))?;
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut decompressed = Vec::new();
+        lzma_rs::xz_decompress(&mut cursor, &mut decompressed)
+            .map_err(|e| format!("XZ decompress failed: {e}"))?;
+        let mut archive = tar::Archive::new(std::io::Cursor::new(decompressed));
+        archive
+            .unpack(&dest)
+            .map_err(|e| format!("TAR unpack failed: {e}"))?;
+        Ok(format!("Installed Android runtime for {abi_str}"))
+    })
+}
