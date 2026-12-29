@@ -36,6 +36,41 @@ fn api() -> String {
 }
 
 /// Mods for these loaders are accepted by the given instance loader.
+pub async fn resolve_files_by_sha1(hashes: &[String]) -> HashMap<String, VFile> {
+    let clean: Vec<String> = hashes
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| h.len() == 40)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if clean.is_empty() {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for chunk in clean.chunks(100) {
+        let Ok(found) = post::<HashMap<String, Version>>(
+            "/version_files",
+            &serde_json::json!({ "hashes": chunk, "algorithm": "sha1" }),
+        )
+        .await
+        else {
+            continue;
+        };
+        for (hash, v) in found {
+            let picked = v.files.iter().find(|f| f.primary).or_else(|| v.files.first()).cloned();
+            if let Some(f) = picked.filter(|f| host_allowed(&f.url)) {
+                out.insert(hash.to_ascii_lowercase(), f);
+            }
+        }
+    }
+    out
+}
+
+pub async fn resolve_cf_mirror(sha1: &str) -> Option<VFile> {
+    resolve_files_by_sha1(&[sha1.to_string()]).await.remove(&sha1.trim().to_ascii_lowercase())
+}
+
 pub fn loader_filter(loader: &str) -> Vec<&'static str> {
     match loader {
         "quilt" => vec!["quilt", "fabric"],
@@ -466,6 +501,75 @@ pub async fn list_mods(paths: &Paths, inst_id: &str) -> Result<Vec<ModEntry>> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalModFile {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub enabled: bool,
+}
+
+pub fn list_mod_files_sync(paths: &Paths, inst_id: &str) -> Vec<LocalModFile> {
+    if validate_inst_id(inst_id).is_err() {
+        return vec![];
+    }
+    let dir = mods_dir(paths, inst_id);
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let enabled = if name.ends_with(".jar") {
+                true
+            } else if name.ends_with(".jar.disabled") {
+                false
+            } else {
+                continue;
+            };
+            let size_bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(LocalModFile { filename: name, size_bytes, enabled });
+        }
+    }
+    out.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
+    out
+}
+
+pub fn install_jar_files(paths: &Paths, inst_id: &str, files: &[std::path::PathBuf]) -> Result<Vec<String>> {
+    validate_inst_id(inst_id)?;
+    let dir = mods_dir(paths, inst_id);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut installed = vec![];
+    for src in files {
+        let raw_name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| anyhow!("Invalid mod filename: {}", src.display()))?;
+        let name = safe_filename(raw_name)?;
+        if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
+            return Err(anyhow!("Only .jar mod files can be added ({name})"));
+        }
+        let dst = dir.join(&name);
+        let tmp = dir.join(format!(".{name}.part"));
+        std::fs::copy(src, &tmp).with_context(|| format!("copying {}", src.display()))?;
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("saving {}", dst.display()));
+        }
+        installed.push(name);
+    }
+    Ok(installed)
+}
+
+fn map_mod_io_err(e: std::io::Error, verb: &str, target: &std::path::Path) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32 | 33 | 5)) {
+        anyhow!("Mod jar is locked while Minecraft is running — close or relaunch the game to modify it ({})", target.display())
+    } else {
+        anyhow!(e).context(format!("{verb} {}", target.display()))
+    }
+}
+
 pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bool) -> Result<()> {
     validate_inst_id(inst_id)?;
     let name = safe_filename(filename)?;
@@ -485,7 +589,7 @@ pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bo
     if from == to {
         return Ok(());
     }
-    std::fs::rename(&from, &to).with_context(|| format!("renaming {}", from.display()))?;
+    std::fs::rename(&from, &to).map_err(|e| map_mod_io_err(e, "renaming", &from))?;
     Ok(())
 }
 
@@ -494,7 +598,7 @@ pub fn remove_mod(paths: &Paths, inst_id: &str, filename: &str) -> Result<()> {
     let name = safe_filename(filename)?;
     let p = mods_dir(paths, inst_id).join(&name);
     if p.is_file() {
-        std::fs::remove_file(&p)?;
+        std::fs::remove_file(&p).map_err(|e| map_mod_io_err(e, "removing", &p))?;
     }
     Ok(())
 }
@@ -1537,6 +1641,30 @@ mod tests {
         assert!(!has_fps_mod_installed(&paths, "pack", "sodium"));
         std::fs::write(mods.join("embeddium-0.3.31+mc1.20.1.jar"), b"x").unwrap();
         assert!(has_fps_mod_installed(&paths, "pack", "sodium"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_jar_files_copies_and_rejects_bad_extensions() {
+        let base = std::env::temp_dir().join(format!("smcraft-modjar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = Paths::new(base.clone());
+        let src_dir = base.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let jar = src_dir.join("iris-1.8.0.jar");
+        let txt = src_dir.join("readme.txt");
+        std::fs::write(&jar, b"jar-bytes").unwrap();
+        std::fs::write(&txt, b"nope").unwrap();
+
+        let added = install_jar_files(&paths, "pack", &[jar]).unwrap();
+        assert_eq!(added, vec!["iris-1.8.0.jar"]);
+        assert_eq!(list_mod_files_sync(&paths, "pack").len(), 1);
+        assert!(install_jar_files(&paths, "pack", &[txt]).is_err());
+
+        set_mod_enabled(&paths, "pack", "iris-1.8.0.jar", false).unwrap();
+        assert!(!list_mod_files_sync(&paths, "pack")[0].enabled);
+        remove_mod(&paths, "pack", "iris-1.8.0.jar.disabled").unwrap();
+        assert!(list_mod_files_sync(&paths, "pack").is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

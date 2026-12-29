@@ -16,6 +16,7 @@ pub mod modrinth;
 pub mod msauth;
 pub mod mcjson;
 pub mod models;
+pub mod packs;
 pub mod paths;
 pub mod home;
 pub mod maps;

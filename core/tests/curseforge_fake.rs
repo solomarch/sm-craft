@@ -62,7 +62,7 @@ async fn curseforge_end_to_end() {
             let has_key = req.to_ascii_lowercase().contains("x-api-key: test-cf-key");
 
             if path.starts_with("/v1/") && !has_key {
-                let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                 continue;
             }
 
@@ -150,12 +150,12 @@ async fn curseforge_end_to_end() {
             } else if path == "/files/jei.jar" {
                 ("application/java-archive", mod_bytes_srv.clone())
             } else {
-                let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                 continue;
             };
 
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n",
                 body.len()
             );
             let _ = s.write_all(head.as_bytes());

@@ -772,7 +772,7 @@ impl State {
         let modal: Option<Element<Msg>> = match &self.mode {
             Mode::New(f) => Some(match self.add_tab {
                 AddTab::Custom => self.form_modal(f, true),
-                _ => self.add_shell(f),
+                _ => self.add_shell(f, run),
             }),
             Mode::Edit(f) => Some(self.form_modal(f, false)),
             Mode::View => None,
@@ -1070,7 +1070,7 @@ impl State {
     }
 
     /// "Add instance" with the Modpacks / Import file tabs.
-    fn add_shell<'a>(&'a self, f: &'a Form) -> Element<'a, Msg> {
+    fn add_shell<'a>(&'a self, f: &'a Form, run: &'a crate::Run) -> Element<'a, Msg> {
         let busy_add = self.add_or_edit_busy();
         let tab = |label: &'a str, t: AddTab| button(text(label).size(13).wrapping(iced::widget::text::Wrapping::None)).padding([7, 14]).style(theme::row_btn(self.add_tab == t)).on_press_maybe((!busy_add).then_some(Msg::AddTab(t)));
         let mut gopts: Vec<String> = vec!["No group".into()];
@@ -1078,7 +1078,7 @@ impl State {
         let gsel = if f.group.is_empty() { "No group".to_string() } else { f.group.clone() };
         let group = pick_list(gopts, Some(gsel), |g| Msg::Group(if g == "No group" { String::new() } else { g })).padding(6).text_size(12).width(180).style(theme::pick);
         let body: Element<Msg> = match self.add_tab {
-            AddTab::Packs => self.packs.view().map(Msg::Packs),
+            AddTab::Packs => self.packs.view(run).map(Msg::Packs),
             _ => self.imp.view().map(Msg::Imp),
         };
         let head = row![text("Add instance").size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press_maybe((!busy_add).then_some(Msg::Cancel))].align_y(iced::Center);

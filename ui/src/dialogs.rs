@@ -11,6 +11,7 @@ use solocraft_core::Engine;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 const MAX_ICONS: usize = 200;
 const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
@@ -233,13 +234,14 @@ pub struct Packs {
     loading: bool,
     searched: bool,
     installing: Option<String>,
+    install_started: Option<Instant>,
     note: Option<Result<String, String>>,
     gen: u32,
 }
 
 impl Default for Packs {
     fn default() -> Self {
-        Packs { curse: false, query: String::new(), mc: String::new(), loader: "fabric".into(), cats: vec![], sort: "relevance".into(), hits: vec![], icons: HashMap::new(), icon_order: VecDeque::new(), loading: false, searched: false, installing: None, note: None, gen: 0 }
+        Packs { curse: false, query: String::new(), mc: String::new(), loader: "fabric".into(), cats: vec![], sort: "relevance".into(), hits: vec![], icons: HashMap::new(), icon_order: VecDeque::new(), loading: false, searched: false, installing: None, install_started: None, note: None, gen: 0 }
     }
 }
 
@@ -382,6 +384,7 @@ impl Packs {
                     return (Task::none(), POut::None);
                 }
                 self.installing = Some(title);
+                self.install_started = Some(Instant::now());
                 self.note = None;
                 let (e, g, curse) = (engine.clone(), group.to_string(), self.curse);
                 let sink = crate::sink();
@@ -401,8 +404,17 @@ impl Packs {
             }
             PMsg::Installed(r) => {
                 self.installing = None;
+                self.install_started = None;
                 match r {
-                    Ok(i) => return (Task::none(), POut::Installed(i.id)),
+                    Ok(i) => {
+                        let out = if i.notes.contains("manual-downloads.txt") {
+                            let _ = eprintln!("[SM Craft] {}", i.notes);
+                            POut::Installed(i.id)
+                        } else {
+                            POut::Installed(i.id)
+                        };
+                        return (Task::none(), out);
+                    }
                     Err(e) => self.note = Some(Err(e)),
                 }
             }
@@ -410,7 +422,7 @@ impl Packs {
         (Task::none(), POut::None)
     }
 
-    pub fn view<'a>(&'a self) -> Element<'a, PMsg> {
+    pub fn view<'a>(&'a self, run: &'a crate::Run) -> Element<'a, PMsg> {
         let pill = |label: &'a str, on: bool, m: PMsg| button(text(label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 11]).style(theme::gchip(on)).on_press(m);
         let sort = pick_list(SORTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Some(self.sort.clone()), PMsg::Sort).text_size(12).padding([6, 9]).width(130).style(theme::pick);
         let top = iced::widget::Row::with_children(vec![
@@ -491,7 +503,45 @@ impl Packs {
         };
         let mut col = column![head, container(list).width(Fill).height(Fill).style(theme::console_box)].spacing(8);
         if let Some(t) = &self.installing {
-            col = col.push(text(format!("Installing {t}…")).size(12).color(theme::WARN));
+            let elapsed_s = self.install_started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+            let (step_lbl, bar_val, meta_right) = if let Some(p) = &run.progress {
+                if p.total > 0 {
+                    let frac = (p.current as f32 / p.total as f32).clamp(0.0, 1.0);
+                    let pct = (frac * 100.0).round() as u32;
+                    let eta = if p.current >= 2 && p.total > p.current && elapsed_s >= 2 {
+                        let rem = elapsed_s.saturating_mul(p.total - p.current) / p.current;
+                        format!(" · ~{}:{:02} left", rem / 60, rem % 60)
+                    } else {
+                        String::new()
+                    };
+                    (
+                        format!("{} ({}/{})", p.stage, p.current, p.total),
+                        frac,
+                        format!("{pct}% · {}:{:02}{eta}", elapsed_s / 60, elapsed_s % 60),
+                    )
+                } else {
+                    let pulse = 0.25 + 0.55 * (((elapsed_s as f32 * 0.7).sin()).abs());
+                    (p.stage.clone(), pulse, format!("{}:{:02}", elapsed_s / 60, elapsed_s % 60))
+                }
+            } else {
+                ("Preparing modpack download…".to_string(), 0.12, format!("{}:{:02}", elapsed_s / 60, elapsed_s % 60))
+            };
+            let prog_card = container(
+                column![
+                    row![
+                        text(format!("Installing {t}")).size(12.5).font(theme::bold()).width(Fill),
+                        text(meta_right).size(11.5).font(iced::Font::MONOSPACE).color(theme::MUTED),
+                    ]
+                    .align_y(iced::Center),
+                    text(step_lbl).size(11.5).color(theme::MUTED),
+                    iced::widget::progress_bar(0.0..=1.0, bar_val).girth(7),
+                ]
+                .spacing(6),
+            )
+            .padding([10, 12])
+            .width(Fill)
+            .style(theme::diag_info);
+            col = col.push(prog_card);
         } else if !self.hits.is_empty() {
             if let Some(Err(e)) = &self.note {
                 col = col.push(text(e).size(12).color(theme::DANGER));

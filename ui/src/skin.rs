@@ -1,4 +1,5 @@
 //! Front view of a Minecraft skin (64x64 or old 64x32 layout), layers included, drawn into RGBA pixels.
+#![allow(dead_code)]
 use iced::widget::image::Handle;
 
 /// Screen pixels per skin pixel.

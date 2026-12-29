@@ -37,6 +37,9 @@ pub enum Msg {
     OpenFolder,
     InstallFps,
     FpsDone(Res<BoostReport>),
+    AddJar,
+    PickedJars(Vec<std::path::PathBuf>),
+    JarsAdded(Res<Vec<String>>),
     Query(String),
     Sort(String),
     Provider(bool),
@@ -93,7 +96,7 @@ fn short(n: u64) -> String {
 
 impl State {
     pub fn install_fps_with(&mut self, engine: &Arc<Engine>, sink: Arc<dyn solocraft_core::events::EventSink>) -> Task<Msg> {
-        if self.guard_running(engine) || self.busy.is_some() {
+        if self.busy.is_some() {
             return Task::none();
         }
         let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -153,14 +156,6 @@ impl State {
         let paths = engine.paths().clone();
         let id = self.id.clone();
         Task::perform(async move { modrinth::list_mods(&paths, &id).await.map_err(ops::err) }, Msg::ModsLoaded)
-    }
-
-    fn guard_running(&mut self, engine: &Engine) -> bool {
-        if engine.is_running(&self.id) {
-            self.note = Some(Err("Stop the game before changing mods".into()));
-            return true;
-        }
-        false
     }
 
     fn cache_icon(&mut self, key: String, bytes: Vec<u8>) {
@@ -247,20 +242,27 @@ impl State {
             },
             Msg::Filter(f) => self.filter = f,
             Msg::Toggle(file, on) => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
-                if let Err(e) = modrinth::set_mod_enabled(engine.paths(), &self.id, &file, on) {
-                    self.note = Some(Err(ops::err(e)));
+                match modrinth::set_mod_enabled(engine.paths(), &self.id, &file, on) {
+                    Ok(()) if engine.is_running(&self.id) => {
+                        self.note = Some(Ok("Mod updated for next launch (relaunch game to apply)".into()));
+                    }
+                    Ok(()) => {}
+                    Err(e) => self.note = Some(Err(ops::err(e))),
                 }
                 return self.load_mods(engine);
             }
             Msg::Remove(file) => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 match modrinth::remove_mod(engine.paths(), &self.id, &file) {
-                    Ok(()) => self.note = Some(Ok(format!("Removed {file}"))),
+                    Ok(()) => {
+                        let extra = if engine.is_running(&self.id) { " (takes effect on relaunch)" } else { "" };
+                        self.note = Some(Ok(format!("Removed {file}{extra}")));
+                    }
                     Err(e) => self.note = Some(Err(ops::err(e))),
                 }
                 return self.load_mods(engine);
@@ -285,7 +287,7 @@ impl State {
                 }
             }
             Msg::UpdateOne(u) => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -296,7 +298,8 @@ impl State {
             }
             Msg::Updated(r) => {
                 self.busy = None;
-                self.note = Some(r.map(|_| "Mod updated".to_string()));
+                let suffix = if engine.is_running(&self.id) { " (relaunch game to load)" } else { "" };
+                self.note = Some(r.map(|_| format!("Mod updated{suffix}")));
                 self.updates = None;
                 return self.load_mods(engine);
             }
@@ -306,7 +309,7 @@ impl State {
                 }
             }
             Msg::InstallFps => {
-                if self.guard_running(engine) || self.busy.is_some() {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -318,6 +321,47 @@ impl State {
             Msg::FpsDone(r) => {
                 self.busy = None;
                 self.note = Some(r.map(|rep| ops::format_boost_summary(&rep)));
+                return self.load_mods(engine);
+            }
+            Msg::AddJar => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Mod JAR", &["jar"])
+                            .pick_files()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|f| f.path().to_path_buf())
+                            .collect()
+                    },
+                    Msg::PickedJars,
+                );
+            }
+            Msg::PickedJars(paths_list) => {
+                if paths_list.is_empty() {
+                    return Task::none();
+                }
+                self.busy = Some("Adding .jar mod(s)…".into());
+                let paths = engine.paths().clone();
+                let id = self.id.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || modrinth::install_jar_files(&paths, &id, &paths_list))
+                            .await
+                            .map_err(|e| ops::err(e))?
+                            .map_err(ops::err)
+                    },
+                    Msg::JarsAdded,
+                );
+            }
+            Msg::JarsAdded(res) => {
+                self.busy = None;
+                let suffix = if engine.is_running(&self.id) { " (relaunch game to load)" } else { "" };
+                self.note = Some(res.map(|added| format!("Added {} mod(s){suffix}", added.len())));
                 return self.load_mods(engine);
             }
             Msg::Query(q) => self.search.query = q,
@@ -354,7 +398,7 @@ impl State {
                 }
             }
             Msg::InstallMod(pid) => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -370,9 +414,10 @@ impl State {
             }
             Msg::ModInstalled(r) => {
                 self.busy = None;
+                let suffix = if engine.is_running(&self.id) { " (relaunch game to load)" } else { "" };
                 self.note = Some(r.map(|p| {
                     let names: Vec<&str> = p.iter().map(|m| m.title.as_str()).collect();
-                    format!("Installed: {}", names.join(", "))
+                    format!("Installed: {}{suffix}", names.join(", "))
                 }));
                 return self.load_mods(engine);
             }
@@ -381,7 +426,7 @@ impl State {
             }
             Msg::Icon(_, None) => {}
             Msg::ClientInstall => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
@@ -391,7 +436,7 @@ impl State {
                 return Task::perform(async move { clientmod::install(&paths, &inst, &*sink).await.map_err(ops::err) }, Msg::ClientDone);
             }
             Msg::ClientRemove => {
-                if self.busy.is_some() || self.guard_running(engine) {
+                if self.busy.is_some() {
                     return Task::none();
                 }
                 self.note = Some(match clientmod::remove(engine.paths(), &self.id) {
@@ -496,7 +541,20 @@ impl State {
             .height(Fill)
             .max_width(860)
             .max_height(640)
-            .style(theme::panel)
+            .style(|_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.97))),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.36),
+                    width: 1.5,
+                    radius: 16.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.92),
+                    offset: iced::Vector::new(0.0, 18.0),
+                    blur_radius: 44.0,
+                },
+                ..Default::default()
+            })
             .into()
     }
 
@@ -504,7 +562,8 @@ impl State {
         let idle = self.busy.is_none();
         let tools = row![
             container(row![{ let i: Element<'static, Msg> = icons::icon("search", 13.0, theme::MUTED).into(); i }, text_input("Filter installed mods", &self.filter).on_input(Msg::Filter).padding([8, 4]).size(13).style(|t, s| { let mut st = theme::search_input(t, s); st.border.width = 0.0; st.background = iced::Background::Color(Color::TRANSPARENT); st })].spacing(8).align_y(iced::Center)).padding([0, 12]).width(Fill).style(theme::gb_box),
-            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Check for updates").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::CheckUpdates)),
+            button(text("+ Add .jar").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([9, 12]).style(theme::sec_btn).on_press_maybe(idle.then_some(Msg::AddJar)),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Updates").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 12]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::CheckUpdates)),
             button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, theme::on_accent()).into(); i }, text(if idle { "FPS Booster" } else { "Working…" }).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press_maybe(idle.then_some(Msg::InstallFps)),
         ]
         .spacing(8)
@@ -536,7 +595,7 @@ impl State {
                         };
                         let file = e.filename.clone();
                         let file2 = e.filename.clone();
-                        let tog = toggler(e.enabled).size(20);
+                        let tog = toggler(e.enabled).size(20).style(theme::toggler);
                         let tog = if idle { tog.on_toggle(move |on| Msg::Toggle(file.clone(), on)) } else { tog };
                         let r = row![
                             self.icon_box(&e.filename, &e.title, 40.0),

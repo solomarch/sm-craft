@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! SM Craft, pure-Rust UI. Talks to `solocraft-core` directly (no webview, no Tauri).
+mod companion;
 mod dialogs;
+mod drawer;
 mod fps;
 mod home;
 mod icons;
-mod pixscene;
 mod instances;
+mod liquid;
 mod mods;
 mod ops;
+mod pixscene;
 mod servers;
 mod settings;
 mod skin;
@@ -38,7 +41,23 @@ fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+fn write_trace(line: &str) {
+    use std::io::Write;
+    let p = storage::resolve().root.join("launcher-ui-trace.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {line}");
+    }
+}
+
 fn main() -> iced::Result {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+        let bt = std::backtrace::Backtrace::force_capture();
+        write_trace(&format!("PANIC at {loc}: {info}\n{bt}"));
+        prev_hook(info);
+    }));
     if std::env::args().any(|a| a == "--uninstall-client") {
         let loc = storage::resolve();
         solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(loc.root.clone()));
@@ -49,20 +68,22 @@ fn main() -> iced::Result {
         return Ok(());
     }
     let window = iced::window::Settings {
-        size: iced::Size::new(1280.0, 800.0),
+        size: iced::Size::new(1440.0, 900.0),
         icon: load_window_icon(),
         exit_on_close_request: false,
         ..Default::default()
     };
     #[cfg(target_os = "windows")]
     spawn_win32_taskbar_icon_fix();
-    iced::application(App::boot, App::update, App::view)
+    let res = iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
         .scale_factor(|_: &App| 1.15)
         .subscription(App::subscription)
         .theme(|_: &App| -> Theme { theme::penumbra() })
         .window(window)
-        .run()
+        .run();
+    write_trace(&format!("iced::application returned: {res:?}"));
+    res
 }
 
 /// Work around iced_winit 0.14 leaving winit's `taskbar_icon` as `None`, which calls
@@ -151,7 +172,7 @@ static LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
 
 fn load_window_icon() -> Option<iced::window::Icon> {
     let img = image::load_from_memory(LOGO_BYTES).ok()?;
-    let small = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::CatmullRom);
+    let small = image::imageops::resize(&img.to_rgba8(), 48, 48, image::imageops::FilterType::Lanczos3);
     let (w, h) = small.dimensions();
     iced::window::icon::from_rgba(small.into_raw(), w, h).ok()
 }
@@ -230,6 +251,16 @@ impl Tab {
         (Tab::Servers, "Servers", "server"),
         (Tab::Settings, "Settings", "sliders"),
     ];
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Home => 0,
+            Tab::Fps => 1,
+            Tab::Instances => 2,
+            Tab::Servers => 3,
+            Tab::Settings => 4,
+        }
+    }
 }
 
 struct Toast {
@@ -241,6 +272,9 @@ struct Toast {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     Go(Tab),
+    JumpInstance(String),
+    ApplyPreset(String),
+    SetPerfMode(String),
     PlayRecent,
     NewInstance,
     ScanPc,
@@ -258,6 +292,7 @@ struct App {
     mods: Option<mods::State>,
     fps: Option<fps::State>,
     set: Option<settings::State>,
+    drawer: Option<drawer::State>,
     run: Run,
     toasts: Vec<Toast>,
     palette: Option<String>,
@@ -266,92 +301,24 @@ struct App {
     page_at: Instant,
     modal_at: Instant,
     boot_at: Instant,
+    boot_skipped: bool,
     closing_at: Option<Instant>,
     launch_anim: Option<(String, Instant)>,
+    launch_target: Option<String>,
+    launch_overlay_hidden: bool,
+    pending_quick_play: Option<(String, solocraft_core::launch::QuickPlay)>,
     t0: Instant,
     lite: bool,
+    launch_animations: bool,
+    perf_mode: String,
+    dock_spring: liquid::DockSpring,
+    telemetry: liquid::Telemetry,
+    companion: companion::CompanionState,
+    notch_started: HashMap<String, Instant>,
+    last_cursor: Option<iced::Point>,
     cursor_pos: Option<iced::Point>,
     glow_pos: Option<iced::Point>,
-    glow_rgb: [u8; 3],
-    glow_handle: iced::widget::image::Handle,
-    orbs_rgb: [u8; 3],
-    orbs_handle: iced::widget::image::Handle,
     logo_handle: iced::widget::image::Handle,
-}
-
-const ORBS_W: u32 = 640;
-const ORBS_H: u32 = 400;
-/// Generates dark translucent glassmorphism spheres on a pure black backdrop with opposite-edge faded rim highlights.
-fn build_orbs(rgb: [u8; 3]) -> iced::widget::image::Handle {
-    let [gr, gg, gb] = rgb;
-    let w = ORBS_W as usize;
-    let h = ORBS_H as usize;
-    // (cx, cy, radius, intensity) — subtle composition echoing the reference glassmorphism spheres
-    let orbs: [(f32, f32, f32, f32); 6] = [
-        (0.08, 0.08, 0.22, 0.42),
-        (0.67, 0.20, 0.20, 0.56),
-        (0.14, 0.52, 0.13, 0.46),
-        (0.92, 0.44, 0.12, 0.44),
-        (0.56, 0.72, 0.10, 0.30),
-        (0.84, 0.86, 0.15, 0.24),
-    ];
-    let mut px = vec![0u8; w * h * 4];
-    let aspect = w as f32 / h as f32;
-    for y in 0..h {
-        let ny = (y as f32 + 0.5) / h as f32;
-        for x in 0..w {
-            let nx = (x as f32 + 0.5) / w as f32;
-            let mut acc_a = 0.0f32;
-            for &(cx, cy, rad, inten) in &orbs {
-                let dx = (nx - cx) * aspect;
-                let dy = ny - cy;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let u = dist / rad;
-                if u < 1.0 {
-                    // Subtle glassy rim concentrated near u ~ 0.90..0.99, brighter on top-right & bottom-left diagonal
-                    let ang_x = if dist > 1e-4 { dx / dist } else { 0.0 };
-                    let ang_y = if dist > 1e-4 { dy / dist } else { 0.0 };
-                    let diag = (ang_x * 0.7071 - ang_y * 0.7071).abs(); // peaks at top-right & bottom-left
-                    let rim = ((u - 0.58).max(0.0) / 0.42).powi(3) * (1.0 - ((u - 0.94).max(0.0) / 0.06).min(1.0).powi(2));
-                    let body = (1.0 - u * u).max(0.0) * 0.06;
-                    let a = (rim * (0.28 + 0.72 * diag) * 0.34 + body) * inten;
-                    acc_a = (acc_a + a).min(0.42);
-                }
-            }
-            if acc_a > 0.002 {
-                let idx = (y * w + x) * 4;
-                px[idx] = gr;
-                px[idx + 1] = gg;
-                px[idx + 2] = gb;
-                px[idx + 3] = (acc_a * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    iced::widget::image::Handle::from_rgba(ORBS_W, ORBS_H, px)
-}
-
-const GLOW_SIZE: u32 = 460;
-fn build_glow(rgb: [u8; 3]) -> iced::widget::image::Handle {
-    let [r, g, b] = rgb;
-    let s = GLOW_SIZE as usize;
-    let half = GLOW_SIZE as f32 * 0.5;
-    let mut px = vec![0u8; s * s * 4];
-    for y in 0..s {
-        for x in 0..s {
-            let dx = (x as f32 + 0.5 - half) / half;
-            let dy = (y as f32 + 0.5 - half) / half;
-            let r2 = dx * dx + dy * dy;
-            if r2 < 1.0 {
-                let falloff = (1.0 - r2).powi(3);
-                let idx = (y * s + x) * 4;
-                px[idx] = r;
-                px[idx + 1] = g;
-                px[idx + 2] = b;
-                px[idx + 3] = (falloff * 90.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    iced::widget::image::Handle::from_rgba(GLOW_SIZE, GLOW_SIZE, px)
 }
 
 #[derive(Debug, Clone)]
@@ -365,6 +332,7 @@ enum Msg {
     Mods(mods::Msg),
     Fps(fps::Msg),
     Set(settings::Msg),
+    Drawer(drawer::Msg),
     Engine(Event),
     LaunchDone,
     FileDropped(std::path::PathBuf),
@@ -372,6 +340,11 @@ enum Msg {
     DismissToast(usize),
     CursorMoved(iced::Point),
     CursorLeft,
+    LeftPressed,
+    LeftReleased,
+    SkipBoot,
+    HideLaunchOverlay,
+    CancelLaunch(String),
     Frame,
     UpdChecked(ops::Res<solocraft_core::update::UpdateInfo>),
     UpdateNow,
@@ -381,6 +354,7 @@ enum Msg {
     Key(Key),
     Palette(String),
     PaletteRun(Cmd),
+    #[allow(dead_code)]
     OpenPalette,
     CloseReq,
     ForceExit,
@@ -390,23 +364,28 @@ enum Msg {
 pub enum Key {
     CtrlK,
     Escape,
+    ArrowLeft,
+    ArrowRight,
+    Flip,
 }
 
 impl App {
     fn boot() -> (Self, Task<Msg>) {
         let loc = storage::resolve();
+        let initial_tab = if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home };
         let mut app = App {
             engine: None,
             server_host: Arc::new(solocraft_core::server::ServerHost::default()),
             fatal: None,
             warning: loc.warning.clone(),
-            tab: if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home },
+            tab: initial_tab,
             home: None,
             inst: None,
             servers: None,
             mods: None,
             fps: None,
             set: None,
+            drawer: None,
             run: Run::default(),
             toasts: vec![],
             palette: None,
@@ -415,50 +394,63 @@ impl App {
             page_at: Instant::now(),
             modal_at: Instant::now(),
             boot_at: Instant::now(),
+            boot_skipped: std::env::var_os("SMCRAFT_SKIP_INTRO").is_some(),
             closing_at: None,
             launch_anim: None,
+            launch_target: None,
+            launch_overlay_hidden: false,
+            pending_quick_play: None,
             t0: Instant::now(),
             lite: false,
+            launch_animations: true,
+            perf_mode: "Eco Smart".into(),
+            dock_spring: liquid::DockSpring::new(initial_tab.index()),
+            telemetry: liquid::Telemetry::new(),
+            companion: companion::CompanionState::new(),
+            notch_started: HashMap::new(),
+            last_cursor: None,
             cursor_pos: None,
             glow_pos: None,
-            glow_rgb: theme::accent_rgb(),
-            glow_handle: build_glow(theme::accent_rgb()),
-            orbs_rgb: theme::glass_glow_rgb(),
-            orbs_handle: build_orbs(theme::glass_glow_rgb()),
             logo_handle: iced::widget::image::Handle::from_bytes(LOGO_BYTES),
         };
+        let mut drawer_init = Task::none();
         match Engine::new(loc.root) {
             Ok(engine) => {
-                let s = engine.store.load_settings();
-                theme::set_accent(&s.accent);
-                theme::set_glass_glow(&s.glass_glow);
-                let rgb = theme::accent_rgb();
-                app.glow_rgb = rgb;
-                app.glow_handle = build_glow(rgb);
-                let grgb = theme::glass_glow_rgb();
-                app.orbs_rgb = grgb;
-                app.orbs_handle = build_orbs(grgb);
+                let mut s = engine.store.load_settings();
+                s.clamp_optics();
+                theme::apply_settings(&s);
                 app.lite = s.lite_mode;
-                app.inst = Some(instances::State::new(&engine));
+                app.launch_animations = s.launch_animations;
+                app.perf_mode = s.perf_mode.clone();
+                let inst_state = instances::State::new(&engine);
+                let sel_id = inst_state.selected.clone();
+                app.inst = Some(inst_state);
+                let (d_st, d_t) = drawer::State::new(&engine, sel_id.as_deref());
+                app.drawer = Some(d_st);
+                drawer_init = d_t.map(Msg::Drawer);
                 app.engine = Some(engine);
             }
             Err(e) => app.fatal = Some(format!("{e:#}")),
         }
-        let mut t = app.ensure_home();
+        let mut t = Task::batch([app.ensure_home(), drawer_init]);
         if app.engine.is_some() && std::env::var_os("SMCRAFT_NO_UPDATE").is_none() {
             t = Task::batch([t, Task::perform(async { solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdChecked)]);
         }
         // dev-only: open a pop-up at start for screenshots
-        match std::env::var("SMCRAFT_OPEN").as_deref() {
-            Ok("settings") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
-            Ok("java") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
-            Ok("fps") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Fps))]),
-            Ok("mods") => t = Task::batch([t, Task::done(Msg::Tab(Tab::Instances)), Task::done(Msg::Inst(instances::Msg::Go(instances::GoTo::Mods)))]),
-            Ok("scan") => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::OpenScan))]),
-            Ok("add") => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::New))]),
-            Ok("packs") => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::New)), Task::done(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Packs)))]),
-            Ok("import") => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::New)), Task::done(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Import)))]),
-            _ => {}
+        if let Some(dev_open) = std::env::var("SMCRAFT_OPEN").ok() {
+            app.boot_skipped = true;
+            match dev_open.as_str() {
+                "settings" => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
+                "java" => t = Task::batch([t, Task::done(Msg::Tab(Tab::Settings))]),
+                "fps" => t = Task::batch([t, Task::done(Msg::Tab(Tab::Fps))]),
+                "drawer" => t = Task::batch([t, Task::done(Msg::Drawer(drawer::Msg::Toggle))]),
+                "mods" => t = Task::batch([t, Task::done(Msg::Tab(Tab::Instances)), Task::done(Msg::Inst(instances::Msg::Go(instances::GoTo::Mods)))]),
+                "scan" => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::OpenScan))]),
+                "add" => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::New))]),
+                "packs" => t = Task::batch([t, Task::done(Msg::Tab(Tab::Instances)), Task::done(Msg::Inst(instances::Msg::New)), Task::done(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Packs)))]),
+                "import" => t = Task::batch([t, Task::done(Msg::Inst(instances::Msg::New)), Task::done(Msg::Inst(instances::Msg::AddTab(instances::AddTab::Import)))]),
+                _ => {}
+            }
         }
         match std::env::var("SMCRAFT_UPD").as_deref() {
             Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: env!("CARGO_PKG_VERSION").into(), ..Default::default() }),
@@ -485,18 +477,27 @@ impl App {
         iced::Subscription::batch([
             iced::Subscription::run(engine_events).map(Msg::Engine),
             iced::window::close_requests().map(|_| Msg::CloseReq),
-            iced::event::listen_with(|ev, _, _| match ev {
+            iced::event::listen_with(|ev, status, _| match ev {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Msg::FileDropped(p)),
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
                 iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Msg::CursorLeft),
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => Some(Msg::LeftPressed),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Msg::LeftReleased),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
                     iced::keyboard::Key::Character("k") if modifiers.command() => Some(Msg::Key(Key::CtrlK)),
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(Msg::Key(Key::Escape)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) if status == iced::event::Status::Ignored => Some(Msg::Key(Key::ArrowLeft)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) if status == iced::event::Status::Ignored => Some(Msg::Key(Key::ArrowRight)),
+                    iced::keyboard::Key::Character("f" | "F") if status == iced::event::Status::Ignored && !modifiers.command() && !modifiers.alt() => Some(Msg::Key(Key::Flip)),
                     _ => None,
                 },
                 _ => None,
             }),
-            if !self.toasts.is_empty() { iced::time::every(std::time::Duration::from_millis(500)).map(|_| Msg::Tick) } else { iced::Subscription::none() },
+            if !self.toasts.is_empty() || !self.running_notch_ids().is_empty() || matches!(self.tab, Tab::Settings | Tab::Fps) {
+                iced::time::every(std::time::Duration::from_millis(500)).map(|_| Msg::Tick)
+            } else {
+                iced::Subscription::none()
+            },
             if self.tab == Tab::Servers && self.servers.as_ref().is_some_and(|s| s.is_busy_any()) {
                 iced::time::every(std::time::Duration::from_millis(2500)).map(|_| Msg::TickServers)
             } else {
@@ -506,29 +507,43 @@ impl App {
         ])
     }
 
+    fn is_low_spec(&self) -> bool {
+        self.lite || self.perf_mode == "Low Spec"
+    }
+
     fn boot_t(&self) -> f32 {
-        if self.lite { 1.0 } else { (self.boot_at.elapsed().as_secs_f32() / 0.42).min(1.0) }
+        if self.boot_skipped || !self.launch_animations || self.is_low_spec() {
+            1.0
+        } else {
+            (self.boot_at.elapsed().as_secs_f32() / 4.8).min(1.0)
+        }
     }
 
     fn close_t(&self) -> f32 {
         match self.closing_at {
             None => 0.0,
-            Some(at) => if self.lite { 1.0 } else { (at.elapsed().as_secs_f32() / 0.24).min(1.0) },
+            Some(at) => {
+                if !self.launch_animations || self.is_low_spec() {
+                    1.0
+                } else {
+                    (at.elapsed().as_secs_f32() / 2.2).min(1.0)
+                }
+            }
         }
     }
 
     fn launching_active(&self) -> bool {
         let busy_run = self.run.states.values().any(|s| matches!(s.state.as_str(), "preparing" | "downloading" | "launching"));
-        let recent_started = self.launch_anim.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 1.8);
+        let recent_started = self.launch_anim.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 2.2);
         busy_run || recent_started
     }
 
     fn page_t(&self) -> f32 {
-        if self.lite { 1.0 } else { (self.page_at.elapsed().as_secs_f32() / 0.30).min(1.0) }
+        if self.is_low_spec() { 1.0 } else { (self.page_at.elapsed().as_secs_f32() / 0.30).min(1.0) }
     }
 
     fn glow_moving(&self) -> bool {
-        if self.lite {
+        if self.is_low_spec() {
             return false;
         }
         match (self.cursor_pos, self.glow_pos) {
@@ -539,16 +554,21 @@ impl App {
     }
 
     fn modal_t(&self) -> f32 {
-        if self.lite { 1.0 } else { (self.modal_at.elapsed().as_secs_f32() / 0.20).min(1.0) }
+        if self.is_low_spec() { 1.0 } else { (self.modal_at.elapsed().as_secs_f32() / 0.20).min(1.0) }
     }
 
-    /// Frames are only driven while something is moving, so an idle launcher costs nothing.
+    /// Frames run continuously on Ultra 60Hz, for the monochrome wave backdrop, interactive companion, or active springs.
     fn animating(&self) -> bool {
         self.closing_at.is_some()
-            || (!self.lite
-                && (self.boot_t() < 1.0
+            || (!self.is_low_spec()
+                && (self.perf_mode == "Ultra 60Hz"
+                    || (matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && self.mods.is_none())
+                    || self.companion.live
+                    || self.boot_t() < 1.0
                     || self.page_t() < 1.0
+                    || self.drawer.as_ref().is_some_and(|d| d.animating())
                     || self.glow_moving()
+                    || self.dock_spring.moving()
                     || self.launching_active()
                     || (self.mods.is_some() && self.modal_t() < 1.0)
                     || matches!(self.upd, Upd::Installing(_))))
@@ -604,10 +624,10 @@ impl App {
     fn ensure_home(&mut self) -> Task<Msg> {
         match (&self.engine, &mut self.home) {
             (Some(e), Some(h)) => {
-                h.reload_local_task(e).map(Msg::Home)
+                h.reload_local_task(e, &mut self.companion).map(Msg::Home)
             }
             (Some(e), None) => {
-                let (h, t) = home::State::new(e);
+                let (h, t) = home::State::new(e, &mut self.companion, self.logo_handle.clone());
                 self.home = Some(h);
                 t.map(Msg::Home)
             }
@@ -616,14 +636,35 @@ impl App {
     }
 
     fn launch(&mut self, id: String) -> Task<Msg> {
+        self.launch_with_quick_play(id, None)
+    }
+
+    fn launch_with_quick_play(&mut self, id: String, qp: Option<solocraft_core::launch::QuickPlay>) -> Task<Msg> {
         let Some(engine) = self.engine.clone() else { return Task::none() };
+        if engine.is_running(&id) {
+            if let Some(target_qp) = qp {
+                self.pending_quick_play = Some((id.clone(), target_qp));
+                let _ = engine.kill(&id);
+                self.toast(true, "Stopping current session to direct-join…".into());
+            } else {
+                self.toast(false, "That instance is already running.".into());
+            }
+            return Task::none();
+        }
         let name = engine.store.get_instance(&id).map(|i| i.name).unwrap_or_else(|_| "Minecraft".into());
+        self.launch_target = qp.as_ref().map(|q| match q {
+            solocraft_core::launch::QuickPlay::Singleplayer(w) => format!("Entering World · {w}"),
+            solocraft_core::launch::QuickPlay::Multiplayer(ip) => format!("Joining Server · {ip}"),
+        });
+        self.launch_overlay_hidden = false;
         self.launch_anim = Some((name, Instant::now()));
+        self.notch_started.entry(id.clone()).or_insert_with(Instant::now);
+        self.companion.trigger_cheer(2.8);
         self.run.logs.remove(&id);
         self.run.progress = None;
         let (tx, rx) = mpsc::unbounded();
         let sink: Arc<dyn EventSink> = Arc::new(Sink(tx));
-        let go = Task::perform(async move { engine.launch(&id, sink).await }, |_| Msg::LaunchDone);
+        let go = Task::perform(async move { engine.launch_with_quick_play(&id, qp, sink).await }, |_| Msg::LaunchDone);
         Task::batch([go, Task::run(rx, Msg::Engine)])
     }
 
@@ -666,6 +707,12 @@ impl App {
         if let Some(n) = self.set.as_mut().and_then(|p| p.take_note()) {
             notes.push(n);
         }
+        if let Some(n) = self.drawer.as_mut().and_then(|d| d.take_note()) {
+            notes.push(n);
+        }
+        if let Some(msg) = self.companion.status_toast.take() {
+            self.toast(true, msg);
+        }
         for n in notes {
             match n {
                 Ok(m) => self.toast(true, m),
@@ -681,6 +728,7 @@ impl App {
                     self.page_at = Instant::now();
                 }
                 self.tab = t;
+                self.dock_spring.set_target(t.index(), self.is_low_spec());
                 if t == Tab::Settings {
                     let first = self.set.is_none();
                     let t0 = self.ensure_settings();
@@ -748,27 +796,20 @@ impl App {
                 }
                 if let settings::Msg::Lite(v) = &m {
                     self.lite = *v;
-                }
-                if let settings::Msg::Accent(hex) = &m {
-                    if theme::set_accent(hex) {
-                        let rgb = theme::accent_rgb();
-                        if rgb != self.glow_rgb {
-                            self.glow_rgb = rgb;
-                            self.glow_handle = build_glow(rgb);
-                        }
+                    if *v {
+                        self.perf_mode = "Low Spec".into();
+                    } else if self.perf_mode == "Low Spec" {
+                        self.perf_mode = "Eco Smart".into();
                     }
                 }
-                if let settings::Msg::GlassGlow(hex) = &m {
-                    if theme::set_glass_glow(hex) {
-                        let grgb = theme::glass_glow_rgb();
-                        if grgb != self.orbs_rgb {
-                            self.orbs_rgb = grgb;
-                            self.orbs_handle = build_orbs(grgb);
-                        }
-                    }
+                if let settings::Msg::LaunchAnimations(v) = &m {
+                    self.launch_animations = *v;
                 }
                 if let settings::Msg::OptimizeDone(_, Ok(out)) = &m {
                     self.lite = out.lite_mode;
+                    if out.lite_mode {
+                        self.perf_mode = "Low Spec".into();
+                    }
                     if let (Some(e), Some(i)) = (&self.engine, &mut self.inst) {
                         i.list = e.store.list_instances();
                     }
@@ -777,14 +818,27 @@ impl App {
                     return s.update(e, m).map(Msg::Set);
                 }
             }
+            Msg::Drawer(m) => {
+                if let (Some(e), Some(d)) = (&self.engine, &mut self.drawer) {
+                    let (t, out) = d.update(e, m);
+                    let extra = match out {
+                        drawer::Out::None => Task::none(),
+                        drawer::Out::LaunchQuickPlay(id, qp) => self.launch_with_quick_play(id, Some(qp)),
+                        drawer::Out::OpenConsole(id) => self.update_inner(Msg::ViewConsole(id)),
+                        drawer::Out::OpenMods(id) => self.open_mods(Some(id)),
+                        drawer::Out::StopInst(id) => {
+                            e.kill(&id);
+                            Task::none()
+                        }
+                    };
+                    return Task::batch([t.map(Msg::Drawer), extra]);
+                }
+            }
             Msg::Home(home::Msg::Play(id)) => {
                 if let Some(i) = &mut self.inst {
                     i.selected = Some(id.clone());
                 }
-                let t1 = self.launch(id.clone());
-                let t2 = self.update(Msg::Tab(Tab::Instances));
-                let t3 = self.update(Msg::Inst(instances::Msg::OpenConsole(id)));
-                return Task::batch([t1, t2, t3]);
+                return self.launch(id);
             }
             Msg::ViewConsole(id) => {
                 let t1 = self.update(Msg::Tab(Tab::Instances));
@@ -864,6 +918,18 @@ impl App {
             Msg::Home(home::Msg::Go(nav)) => {
                 return match nav {
                     home::Nav::Instances => self.update(Msg::Tab(Tab::Instances)),
+                    home::Nav::EditSelected => {
+                        let sel = self.home.as_ref().and_then(|h| h.selected_id().map(str::to_string));
+                        let t1 = self.update(Msg::Tab(Tab::Instances));
+                        let t2 = if let Some(id) = sel {
+                            let s = self.update(Msg::Inst(instances::Msg::Select(id)));
+                            let e = self.update(Msg::Inst(instances::Msg::Edit));
+                            Task::batch([s, e])
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([t1, t2])
+                    }
                     home::Nav::Mods => {
                         let sel = self.home.as_ref().and_then(|h| h.selected_id().map(str::to_string));
                         if let (Some(id), Some(i)) = (&sel, &mut self.inst) {
@@ -890,9 +956,14 @@ impl App {
                     home::Nav::NewInstance => self.update(Msg::PaletteRun(Cmd::NewInstance)),
                 };
             }
+            Msg::Home(home::Msg::OpenConsole(id)) => return self.update(Msg::ViewConsole(id)),
             Msg::Home(m) => {
                 if let (Some(e), Some(h)) = (&self.engine, &mut self.home) {
-                    return h.update(e, m).map(Msg::Home);
+                    let t = h.update(e, &mut self.companion, m).map(Msg::Home);
+                    if let (Some(d), Some(sel)) = (&mut self.drawer, h.selected_id()) {
+                        d.set_selected_instance(e, Some(sel));
+                    }
+                    return t;
                 }
             }
             Msg::Inst(instances::Msg::Play(id)) => {
@@ -954,19 +1025,52 @@ impl App {
                 if let (Some(e), Some(s)) = (&self.engine, &mut self.inst) {
                     s.refresh(e); // last played / play time
                 }
+                if let (Some(e), Some(h)) = (&self.engine, &mut self.home) {
+                    h.reload_local(e, &mut self.companion);
+                }
+                if let (Some(e), Some(d)) = (&self.engine, &mut self.drawer) {
+                    d.reload_sync(e, None);
+                }
             }
             Msg::Engine(ev) => match ev {
                 Event::Progress(p) => self.run.progress = Some(p),
                 Event::State(st) => {
                     let name = self.engine.as_ref().and_then(|e| e.store.get_instance(&st.instance_id).ok()).map(|i| i.name).unwrap_or_default();
                     let prev = self.last_state.insert(st.instance_id.clone(), st.state.clone());
+                    let mut follow_up = Task::none();
                     if prev.as_deref() != Some(st.state.as_str()) {
                         match st.state.as_str() {
+                            "preparing" | "downloading" | "launching" | "running" => {
+                                self.notch_started.entry(st.instance_id.clone()).or_insert_with(Instant::now);
+                            }
+                            _ => {}
+                        }
+                        match st.state.as_str() {
                             "running" => {
+                                write_trace(&format!("instance {} entered running", st.instance_id));
                                 self.launch_anim = Some((name.clone(), Instant::now()));
                                 self.toast(true, format!("{name} is running"));
+                                let col = self.engine.as_ref().is_some_and(|e| e.store.load_settings().close_on_launch);
+                                if col {
+                                    write_trace("close_on_launch=true triggered begin_close_launcher_only");
+                                    follow_up = self.begin_close_launcher_only();
+                                }
                             }
-                            "stopped" | "crashed" | "error" => self.launch_anim = None,
+                            "stopped" | "crashed" | "error" => {
+                                self.launch_anim = None;
+                                self.launch_target = None;
+                                self.launch_overlay_hidden = false;
+                                self.notch_started.remove(&st.instance_id);
+                                if st.state == "stopped" {
+                                    if let Some((qid, qp)) = self.pending_quick_play.take() {
+                                        if qid == st.instance_id {
+                                            follow_up = self.launch_with_quick_play(qid, Some(qp));
+                                        }
+                                    }
+                                } else {
+                                    self.pending_quick_play = None;
+                                }
+                            }
                             _ => {}
                         }
                         if matches!(st.state.as_str(), "crashed") {
@@ -976,6 +1080,7 @@ impl App {
                         }
                     }
                     self.run.states.insert(st.instance_id.clone(), st);
+                    return follow_up;
                 }
                 Event::Log(l) => {
                     if let Some(t) = clean_log(&l.text) {
@@ -992,6 +1097,7 @@ impl App {
                     t.ttl = t.ttl.saturating_sub(1);
                 }
                 self.toasts.retain(|t| t.ttl > 0);
+                self.telemetry.record_idle_tick(self.animating());
             }
             Msg::DismissToast(idx) => {
                 if idx < self.toasts.len() {
@@ -999,7 +1105,16 @@ impl App {
                 }
             }
             Msg::CursorMoved(p) => {
-                if !self.lite {
+                self.last_cursor = Some(p);
+                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                    self.companion.handle_pointer_moved(p);
+                }
+                let win = self.companion.layout.borrow().window;
+                let eng_ref = self.engine.as_deref();
+                if let Some(d) = &mut self.drawer {
+                    d.handle_cursor_edge(Some(p), win, eng_ref);
+                }
+                if !self.is_low_spec() {
                     self.cursor_pos = Some(p);
                     if self.glow_pos.is_none() {
                         self.glow_pos = Some(p);
@@ -1010,7 +1125,41 @@ impl App {
                 self.cursor_pos = None;
                 self.glow_pos = None;
             }
+            Msg::LeftPressed => {
+                if self.tab == Tab::Home {
+                    if let Some(p) = self.last_cursor {
+                        let modal_open = self.palette.is_some() || self.mods.is_some();
+                        self.companion.handle_pointer_pressed(p, modal_open);
+                    }
+                }
+            }
+            Msg::LeftReleased => {
+                if self.tab == Tab::Home {
+                    self.companion.handle_pointer_released();
+                }
+            }
+            Msg::SkipBoot => self.boot_skipped = true,
+            Msg::HideLaunchOverlay => self.launch_overlay_hidden = true,
+            Msg::CancelLaunch(id) => {
+                if let Some(e) = &self.engine {
+                    e.kill(&id);
+                }
+                self.pending_quick_play = None;
+                self.launch_anim = None;
+                self.launch_target = None;
+                self.launch_overlay_hidden = false;
+            }
             Msg::Frame => {
+                if (self.tab == Tab::Home || self.companion.live) && self.palette.is_none() && self.mods.is_none() {
+                    self.companion.step(self.t0.elapsed().as_secs_f32());
+                }
+                let low = self.is_low_spec();
+                let win = self.companion.layout.borrow().window;
+                let eng_ref = self.engine.as_deref();
+                if let Some(d) = &mut self.drawer {
+                    d.handle_cursor_edge(self.last_cursor, win, eng_ref);
+                    d.step_anim(low);
+                }
                 if let (Some(target), Some(cur)) = (self.cursor_pos, self.glow_pos) {
                     let dx = target.x - cur.x;
                     let dy = target.y - cur.y;
@@ -1020,12 +1169,20 @@ impl App {
                         self.glow_pos = Some(iced::Point::new(cur.x + dx * 0.22, cur.y + dy * 0.22));
                     }
                 }
+                self.dock_spring.step(self.is_low_spec());
+                self.telemetry.record_frame();
                 if self.closing_at.is_some() && self.close_t() >= 1.0 {
                     return iced::exit();
                 }
             }
-            Msg::ForceExit => return iced::exit(),
-            Msg::CloseReq => return self.begin_close(),
+            Msg::ForceExit => {
+                write_trace("Msg::ForceExit triggered");
+                return iced::exit();
+            }
+            Msg::CloseReq => {
+                write_trace("Msg::CloseReq triggered (window close requested)");
+                return self.begin_close();
+            }
             Msg::UpdChecked(r) => {
                 if let Ok(u) = r {
                     if u.available {
@@ -1095,8 +1252,18 @@ impl App {
                     }
                 }
             }
-            Msg::OpenPalette => self.palette = Some(String::new()),
-            Msg::Key(Key::CtrlK) => self.palette = if self.palette.is_some() { None } else { Some(String::new()) },
+            Msg::OpenPalette => {
+                self.palette = Some(String::new());
+                return iced::widget::operation::focus("palette");
+            }
+            Msg::Key(Key::CtrlK) => {
+                if self.palette.is_some() {
+                    self.palette = None;
+                } else {
+                    self.palette = Some(String::new());
+                    return iced::widget::operation::focus("palette");
+                }
+            }
             Msg::Key(Key::Escape) => {
                 if self.palette.take().is_some() {
                     return Task::none();
@@ -1119,8 +1286,23 @@ impl App {
                         return Task::none();
                     }
                 }
-                if let Some(h) = &mut self.home {
-                    h.close_preview();
+                if self.drawer.as_ref().is_some_and(|d| d.open) {
+                    return self.update_inner(Msg::Drawer(drawer::Msg::Close));
+                }
+            }
+            Msg::Key(Key::ArrowLeft) => {
+                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                    return self.update_inner(Msg::Home(home::Msg::PrevDeck));
+                }
+            }
+            Msg::Key(Key::ArrowRight) => {
+                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                    return self.update_inner(Msg::Home(home::Msg::NextDeck));
+                }
+            }
+            Msg::Key(Key::Flip) => {
+                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                    return self.update_inner(Msg::Home(home::Msg::ToggleFlip));
                 }
             }
             Msg::Palette(q) => self.palette = Some(q),
@@ -1128,6 +1310,59 @@ impl App {
                 self.palette = None;
                 match cmd {
                     Cmd::Go(t) => return self.update(Msg::Tab(t)),
+                    Cmd::JumpInstance(id) => {
+                        if let Some(i) = &mut self.inst {
+                            i.selected = Some(id.clone());
+                        }
+                        let t1 = self.update(Msg::Tab(Tab::Home));
+                        let t2 = self.update(Msg::Home(home::Msg::SelectCard(id)));
+                        return Task::batch([t1, t2]);
+                    }
+                    Cmd::ApplyPreset(name) => {
+                        let p = theme::optical_preset(&name);
+                        if let Some(e) = &self.engine {
+                            let mut s = e.store.load_settings();
+                            s.optical_preset = p.name.to_string();
+                            s.accent = p.accent.to_string();
+                            s.glass_glow = p.glass_glow.to_string();
+                            s.ior = p.ior;
+                            s.glass_thickness = p.glass_thickness;
+                            s.dispersion = p.dispersion;
+                            s.corner_tension = p.corner_tension;
+                            s.clamp_optics();
+                            theme::apply_settings(&s);
+                            let _ = e.store.save_settings(&s);
+                            if let Some(set) = &mut self.set {
+                                set.sync_optics_from_settings(&s);
+                            }
+                        } else {
+                            theme::set_preset_meta(p.name);
+                            theme::set_accent(p.accent);
+                            theme::set_glass_glow(p.glass_glow);
+                            theme::set_optics(p.ior, p.glass_thickness, p.dispersion, p.corner_tension);
+                        }
+                        self.toast(true, format!("Optical preset: {}", p.name));
+                    }
+                    Cmd::SetPerfMode(mode) => {
+                        let clean = match mode.as_str() {
+                            "Ultra 60Hz" => "Ultra 60Hz",
+                            "Low Spec" => "Low Spec",
+                            _ => "Eco Smart",
+                        }
+                        .to_string();
+                        self.perf_mode = clean.clone();
+                        self.lite = clean == "Low Spec";
+                        if let Some(e) = &self.engine {
+                            let mut s = e.store.load_settings();
+                            s.perf_mode = clean.clone();
+                            s.lite_mode = self.lite;
+                            let _ = e.store.save_settings(&s);
+                            if let Some(set) = &mut self.set {
+                                set.sync_optics_from_settings(&s);
+                            }
+                        }
+                        self.toast(true, format!("Render mode: {clean}"));
+                    }
                     Cmd::PlayRecent => {
                         let id = self.engine.as_ref().and_then(|e| e.store.list_instances().into_iter().filter(|i| i.last_played.is_some()).max_by_key(|i| i.last_played).map(|i| i.id));
                         match id {
@@ -1156,27 +1391,42 @@ impl App {
             return container(text(format!("SM Craft could not start: {e}")).size(16)).padding(30).into();
         }
 
-        // ---- dock (left rail) with active accent line indicator
-        let mut nav = column![].spacing(6).align_x(iced::Center);
+        // ---- dock (left rail) with spring-physics sliding crystal-lens indicator
+        const NAV_H: f32 = 54.0;
+        const NAV_GAP: f32 = 6.0;
+        let nav_total_h = Tab::ALL.len() as f32 * NAV_H + (Tab::ALL.len().saturating_sub(1)) as f32 * NAV_GAP;
+        let mut nav_buttons = column![].spacing(NAV_GAP).align_x(iced::Center);
         for (t, label, ic) in Tab::ALL {
             let on = self.tab == t;
             let col = if on { Color::WHITE } else { theme::MUTED };
-            let bar: Element<Msg> = if on {
-                container(Space::new()).width(3).height(24).style(|_| container::Style {
-                    background: Some(theme::accent().into()),
-                    border: iced::Border { radius: 999.0.into(), ..Default::default() },
-                    ..Default::default()
-                }).into()
-            } else {
-                Space::new().width(3).height(24).into()
-            };
-            let btn = button(column![icons::icon(ic, 20.0, col), text(label).size(11)].spacing(4).align_x(iced::Center).width(Fill))
-                .width(62)
-                .padding([9, 2])
-                .style(theme::dock_btn(on))
-                .on_press(Msg::Tab(t));
-            nav = nav.push(row![bar, btn].spacing(3).align_y(iced::Center));
+            let btn = button(
+                column![icons::icon(ic, 19.0, col), text(label).size(11)]
+                    .spacing(4)
+                    .align_x(iced::Center)
+                    .width(Fill),
+            )
+            .width(64)
+            .height(NAV_H)
+            .padding([8, 2])
+            .style(theme::dock_btn(on))
+            .on_press(Msg::Tab(t));
+            nav_buttons = nav_buttons.push(container(btn).width(68).center_x(68));
         }
+        let lens_y = (self.dock_spring.pos * (NAV_H + NAV_GAP)).clamp(0.0, nav_total_h - NAV_H);
+        let stretch = (self.dock_spring.vel.abs() * 1.4).min(8.0);
+        let lens_pill = container(Space::new())
+            .width(64)
+            .height(NAV_H + stretch)
+            .style(theme::dock_lens);
+        let lens_layer = container(container(lens_pill).width(68).center_x(68))
+            .width(68)
+            .height(nav_total_h)
+            .padding(iced::Padding { top: lens_y, ..Default::default() });
+        let nav = iced::widget::Stack::new()
+            .push(lens_layer)
+            .push(nav_buttons)
+            .width(68)
+            .height(nav_total_h);
         let active_letter = self
             .engine
             .as_ref()
@@ -1185,67 +1435,42 @@ impl App {
                 a.active.as_ref().and_then(|id| a.accounts.iter().find(|x| &x.id == id).cloned()).or_else(|| a.accounts.first().cloned())
             })
             .map(|a| a.username.chars().next().unwrap_or('?').to_uppercase().to_string())
-            .unwrap_or_else(|| "+".into());
+            .unwrap_or_else(|| "S".into());
         let brand = container(
             iced::widget::image(self.logo_handle.clone())
-                .width(44)
-                .height(44)
-                .border_radius(10.0)
+                .width(46)
+                .height(46)
                 .content_fit(iced::ContentFit::Contain),
         )
-        .width(46)
-        .height(46)
-        .center_x(46)
-        .center_y(46);
-        let foot = column![
-            button(container(icons::icon("search", 18.0, theme::MUTED)).center_x(Fill)).width(44).padding(10).style(theme::pill_btn).on_press(Msg::OpenPalette),
-            button(container(icons::icon("plus", 18.0, theme::on_accent())).center_x(Fill)).width(44).padding(10).style(theme::primary).on_press(Msg::PaletteRun(Cmd::NewInstance)),
-            button(container(text(active_letter).size(16)).center_x(Fill)).width(44).padding(9).style(theme::pill_btn).on_press(Msg::Tab(Tab::Settings)),
-        ]
-        .spacing(8)
-        .align_x(iced::Center);
-        let rail = container(column![brand, Space::new().height(Fill), nav, Space::new().height(Fill), foot].align_x(iced::Center))
-            .padding([12, 8])
-            .width(80)
-            .height(Fill)
-            .style(|_| container::Style {
-                background: Some(theme::glass_fill_gradient(0)),
-                ..Default::default()
-            });
+        .width(48)
+        .height(48)
+        .center_x(48)
+        .center_y(48);
+        let foot = button(container(text(active_letter).size(16).font(theme::bold())).center_x(Fill))
+            .width(44)
+            .padding(9)
+            .style(theme::pill_btn)
+            .on_press(Msg::Tab(Tab::Settings));
+        let nav_capsule = theme::glass_frame(
+            container(nav).width(68).center_x(68),
+            [8, 8],
+            22.0,
+        );
+        let nav_wrap = container(nav_capsule).width(84).center_x(84);
+        let rail = container(column![brand, Space::new().height(Fill), nav_wrap, Space::new().height(Fill), foot].align_x(iced::Center))
+            .padding([16, 8])
+            .width(102)
+            .height(Fill);
 
-        // ---- top bar (flush, no floating bevel)
-        let topbar = container(
-            row![
-                text("SM CRAFT").size(15).font(iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT }),
-                container(text(format!("CLIENT {}", env!("CARGO_PKG_VERSION"))).size(11).color(theme::accent())).padding([3, 9]).style(theme::chip_accent),
-                Space::new().width(Fill),
-                button(
-                    row![icons::icon("search", 14.0, theme::MUTED), text("Quick Command").size(13), container(text("Ctrl+K").size(10).font(iced::Font::MONOSPACE)).padding([2, 6]).style(theme::chip)]
-                        .spacing(8)
-                        .align_y(iced::Center)
-                )
-                .padding([7, 12])
-                .style(theme::pill_btn)
-                .on_press(Msg::OpenPalette),
-            ]
-            .spacing(12)
-            .align_y(iced::Center),
-        )
-        .padding([10, 18])
-        .width(Fill)
-        .style(|_| container::Style {
-            background: Some(theme::glass_fill_gradient(0)),
-            ..Default::default()
-        });
-
-        // ---- page
+        // ---- page (flush shell, top-center seamless notch clears cleanly)
+        let animating_now = self.animating();
         let page: Element<Msg> = match (&self.tab, &self.inst, &self.engine) {
             (Tab::Home, _, _) => match &self.home {
-                Some(h) => h.view(self.engine.as_deref(), &self.run).map(Msg::Home),
+                Some(h) => h.view(self.engine.as_deref(), &self.run, &self.companion).map(Msg::Home),
                 None => text("Loading…").into(),
             },
             (Tab::Fps, _, Some(e)) => match &self.fps {
-                Some(f) => f.view(e, &self.run).map(Msg::Fps),
+                Some(f) => f.view(e, &self.run, &self.telemetry, &self.perf_mode, animating_now).map(Msg::Fps),
                 None => text("Loading…").into(),
             },
             (Tab::Instances, Some(s), Some(e)) => s.view(e, &self.run).map(Msg::Inst),
@@ -1254,7 +1479,7 @@ impl App {
                 None => text("Loading…").into(),
             },
             (Tab::Settings, _, Some(e)) => match &self.set {
-                Some(s) => s.view(e, &self.run).map(Msg::Set),
+                Some(s) => s.view(e, &self.run, &self.telemetry, animating_now).map(Msg::Set),
                 None => text("Loading…").into(),
             },
             _ => text("").into(),
@@ -1269,11 +1494,11 @@ impl App {
         if let Some(lb) = self.launch_banner() {
             body = body.push(lb);
         }
-        // page transition: crisp 18px upward glide + smooth opacity reveal over pure black
         let pt = ease(self.page_t());
         let page: Element<Msg> = if pt < 1.0 {
+            let bg = theme::backdrop_color();
             let veil = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, (1.0 - pt) * 0.90))),
+                background: Some(iced::Background::Color(Color { a: (1.0 - pt) * 0.90, ..bg })),
                 ..Default::default()
             });
             iced::widget::Stack::new()
@@ -1285,67 +1510,70 @@ impl App {
         };
         body = body.push(page);
 
-        let main = column![
-            topbar,
-            container(Space::new()).width(Fill).height(1).style(theme::hairline),
-            container(body).width(Fill).height(Fill).padding([12, 16]),
-        ]
-        .width(Fill)
-        .height(Fill);
+        let main = container(body)
+            .width(Fill)
+            .height(Fill)
+            .padding(iced::Padding { top: 16.0, right: 38.0, bottom: 14.0, left: 10.0 });
         let bt = ease(self.boot_t());
+        let running_ids = self.running_notch_ids();
         let base_layout: Element<Msg> = {
             let shell = row![
                 rail,
-                container(Space::new()).width(1).height(Fill).style(theme::hairline),
                 main,
             ]
             .width(Fill)
             .height(Fill);
             let mut bg_stack = iced::widget::Stack::new().width(Fill).height(Fill);
-            if !self.lite {
-                let orbs_layer = iced::widget::image(self.orbs_handle.clone())
-                    .width(Fill)
-                    .height(Fill)
-                    .content_fit(iced::ContentFit::Cover);
-                bg_stack = bg_stack.push(orbs_layer);
+            if !self.is_low_spec() {
+                let t_secs = self.t0.elapsed().as_secs_f32();
+                let (model_interact, profile_interact) = if self.tab == Tab::Home {
+                    self.companion.shader_targets()
+                } else {
+                    ([0.0; 4], [0.0; 4])
+                };
+                bg_stack = bg_stack.push(liquid::backdrop(
+                    t_secs,
+                    self.glow_pos,
+                    true,
+                    model_interact,
+                    profile_interact,
+                ));
+            } else {
+                let bg = theme::backdrop_color();
+                bg_stack = bg_stack.push(container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
+                    background: Some(iced::Background::Color(bg)),
+                    ..Default::default()
+                }));
             }
-            if let (false, Some(gp)) = (self.lite, self.glow_pos) {
-                let half = GLOW_SIZE as f32 * 0.5;
-                let left = (gp.x - half).max(0.0);
-                let top = (gp.y - half).max(0.0);
-                let glow_layer = container(
-                    iced::widget::image(self.glow_handle.clone())
-                        .width(GLOW_SIZE as f32)
-                        .height(GLOW_SIZE as f32),
-                )
-                .width(Fill)
-                .height(Fill)
-                .padding(iced::Padding { top, left, right: 0.0, bottom: 0.0 })
-                .clip(true);
-                bg_stack = bg_stack.push(glow_layer);
+            bg_stack = bg_stack.push(shell);
+            if let Some(d) = &self.drawer {
+                bg_stack = bg_stack.push(d.view(self.engine.as_deref(), &self.run, &self.notch_started, &running_ids).map(Msg::Drawer));
             }
-            bg_stack.push(shell).into()
+            // Isolated topmost playground layer for the 3D companion (never clips behind cards/drawer)
+            if self.tab == Tab::Home {
+                bg_stack = bg_stack.push(companion::roam_layer(&self.companion, companion::RenderLayer::Front));
+            }
+            bg_stack.into()
         };
-        let layout: Element<Msg> = if bt < 1.0 {
-            let boot_veil = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, (1.0 - bt) * 0.95))),
-                ..Default::default()
-            });
-            iced::widget::Stack::new()
-                .push(container(base_layout).width(Fill).height(Fill).padding(iced::Padding { top: (1.0 - bt) * 16.0, ..Default::default() }))
-                .push(boot_veil)
-                .into()
-        } else {
-            base_layout
-        };
-
-        // ---- overlays: Mods window, toasts, command palette, and closing curtain
-        let mut layers = iced::widget::Stack::new().push(layout);
+        let mut layers = iced::widget::Stack::new().push(base_layout);
+        if let Some(loading_ui) = self.instance_loading_overlay() {
+            layers = layers.push(iced::widget::opaque(loading_ui));
+        }
+        if bt < 1.0 {
+            layers = layers.push(iced::widget::opaque(self.startup_splash_overlay(self.boot_t())));
+        }
         if let Some(mw) = &self.mods {
             let mt = ease(self.modal_t());
             let scrim = move |_: &Theme| container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62 * mt))), ..Default::default() };
             let pad = iced::Padding { top: (1.0 - mt) * 18.0, ..Default::default() };
-            layers = layers.push(iced::widget::opaque(container(container(mw.view().map(Msg::Mods)).padding(pad)).width(Fill).height(Fill).center_x(Fill).center_y(Fill).style(scrim)));
+            layers = layers.push(iced::widget::opaque(
+                container(container(mw.view().map(Msg::Mods)).max_width(860).max_height(640).padding(pad))
+                    .width(Fill)
+                    .height(Fill)
+                    .center_x(Fill)
+                    .center_y(Fill)
+                    .style(scrim),
+            ));
         }
         if !self.toasts.is_empty() {
             let mut col = column![].spacing(8).align_x(iced::alignment::Horizontal::Right);
@@ -1368,55 +1596,103 @@ impl App {
             layers = layers.push(container(col).width(Fill).height(Fill).padding([54, 20]).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom));
         }
         if let Some(q) = &self.palette {
-            let all: [(&str, Cmd); 8] = [
-                ("Go to Play", Cmd::Go(Tab::Home)),
-                ("Go to Instances", Cmd::Go(Tab::Instances)),
-                ("Go to Servers", Cmd::Go(Tab::Servers)),
-                ("Go to FPS Lab (booster, client, maps, logs)", Cmd::Go(Tab::Fps)),
-                ("Go to Settings (includes Java runtimes)", Cmd::Go(Tab::Settings)),
-                ("Launch the last played instance", Cmd::PlayRecent),
-                ("New instance", Cmd::NewInstance),
-                ("Scan this PC for existing installations", Cmd::ScanPc),
-            ];
-            let ql = q.to_lowercase();
-            let mut list = column![].spacing(4);
-            for (label, cmd) in all.iter().filter(|(l, _)| l.to_lowercase().contains(&ql)) {
-                list = list.push(button(text(*label).size(14)).width(Fill).padding([9, 12]).style(theme::row_btn(false)).on_press(Msg::PaletteRun(cmd.clone())));
+            let mut entries: Vec<(String, &'static str, Cmd)> = Vec::new();
+            if let Some(e) = &self.engine {
+                for inst in e.store.list_instances() {
+                    entries.push((
+                        format!("Jump to {} ({} · {})", inst.name, inst.mc_version, inst.loader),
+                        "INSTANCE",
+                        Cmd::JumpInstance(inst.id),
+                    ));
+                }
             }
-            let first = all.iter().find(|(l, _)| l.to_lowercase().contains(&ql)).map(|(_, c)| c.clone());
-            let mut input = iced::widget::text_input("Type a command…", q).id("palette").style(theme::input).padding(10).on_input(Msg::Palette);
+            for p in theme::OPTICAL_PRESETS {
+                entries.push((format!("Optical Preset: {}", p.name), "OPTICS", Cmd::ApplyPreset(p.name.to_string())));
+            }
+            for mode in ["Ultra 60Hz", "Eco Smart", "Low Spec"] {
+                entries.push((format!("Render Mode: {mode}"), "PERF", Cmd::SetPerfMode(mode.to_string())));
+            }
+            entries.extend([
+                ("Go to Play".to_string(), "NAV", Cmd::Go(Tab::Home)),
+                ("Go to FPS Lab (telemetry, booster, RAM)".to_string(), "NAV", Cmd::Go(Tab::Fps)),
+                ("Go to Instances".to_string(), "NAV", Cmd::Go(Tab::Instances)),
+                ("Go to Servers".to_string(), "NAV", Cmd::Go(Tab::Servers)),
+                ("Go to Settings (Optical Studio & Java)".to_string(), "NAV", Cmd::Go(Tab::Settings)),
+                ("Launch the last played instance".to_string(), "PLAY", Cmd::PlayRecent),
+                ("New instance".to_string(), "ACTION", Cmd::NewInstance),
+                ("Scan this PC for existing installations".to_string(), "ACTION", Cmd::ScanPc),
+            ]);
+
+            let ql = q.to_lowercase();
+            let filtered: Vec<_> = entries
+                .iter()
+                .filter(|(label, kind, _)| ql.is_empty() || label.to_lowercase().contains(&ql) || kind.to_lowercase().contains(&ql))
+                .take(14)
+                .collect();
+            let mut list = column![].spacing(4);
+            for (label, kind, cmd) in &filtered {
+                list = list.push(
+                    button(
+                        row![
+                            text(label.clone()).size(13.5).width(Fill),
+                            container(text(*kind).size(9.5).font(theme::bold()).color(theme::accent()))
+                                .padding([2, 6])
+                                .style(theme::chip_accent),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Center),
+                    )
+                    .width(Fill)
+                    .padding([8, 12])
+                    .style(theme::row_btn(false))
+                    .on_press(Msg::PaletteRun(cmd.clone())),
+                );
+            }
+            let first = filtered.first().map(|(_, _, c)| c.clone());
+            let mut input = iced::widget::text_input("Search instances, optical presets, or commands…", q)
+                .id("palette")
+                .style(theme::input)
+                .padding(10)
+                .on_input(Msg::Palette);
             if let Some(c) = first {
                 input = input.on_submit(Msg::PaletteRun(c));
             }
-            let card = container(theme::glass_frame(column![input, list].spacing(10), 14, 14.0)).width(560);
+            let list_view = container(iced::widget::scrollable(list)).max_height(340.0);
+            let card = container(theme::glass_frame(column![input, list_view].spacing(10), 14, 14.0)).width(580);
             layers = layers.push(
-                iced::widget::opaque(container(column![Space::new().height(90), card].align_x(iced::Center)).width(Fill).height(Fill).center_x(Fill).style(theme::scrim)),
+                iced::widget::opaque(container(column![Space::new().height(84), card].align_x(iced::Center)).width(Fill).height(Fill).center_x(Fill).style(theme::scrim)),
             );
         }
         if self.closing_at.is_some() {
-            let ct = ease(self.close_t());
+            let raw_t = self.close_t();
+            let ct = ease(raw_t);
             let close_scrim = move |_: &Theme| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.031, 0.039, 0.063, ct * 0.96))),
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72 + 0.28 * ct))),
                 ..Default::default()
             };
+            let close_card = theme::glass_frame(
+                column![
+                    row![
+                        iced::widget::image(self.logo_handle.clone()).width(28).height(28).content_fit(iced::ContentFit::Contain),
+                        text("Closing SM Craft…").size(15).font(theme::bold()).color(Color::WHITE),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Center),
+                    iced::widget::progress_bar(0.0..=1.0, raw_t).girth(5),
+                    text("Saving profile state cleanly (running games remain untouched unless configured).").size(11).color(theme::MUTED),
+                ]
+                .spacing(10)
+                .align_x(iced::Center),
+                [18, 24],
+                16.0,
+            );
             layers = layers.push(iced::widget::opaque(
-                container(
-                    container(
-                        row![
-                            iced::widget::image(self.logo_handle.clone()).width(22).height(22).content_fit(iced::ContentFit::Contain),
-                            text("Closing SM Craft…").size(14).font(theme::bold()).color(theme::BONE),
-                        ]
-                            .spacing(10)
-                            .align_y(iced::Center),
-                    )
-                    .padding([12, 18])
-                    .style(theme::panel),
-                )
-                .width(Fill)
-                .height(Fill)
-                .center_x(Fill)
-                .center_y(Fill)
-                .style(close_scrim),
+                container(container(close_card).max_width(420))
+                    .width(Fill)
+                    .height(Fill)
+                    .center_x(Fill)
+                    .center_y(Fill)
+                    .style(close_scrim),
             ));
         }
         layers.into()
@@ -1424,7 +1700,194 @@ impl App {
 }
 
 impl App {
+    fn running_notch_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .run
+            .states
+            .iter()
+            .filter(|(_, s)| matches!(s.state.as_str(), "preparing" | "downloading" | "launching" | "running"))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(e) = &self.engine {
+            for rid in e.running_ids() {
+                if !ids.contains(&rid) {
+                    ids.push(rid);
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    fn startup_splash_overlay(&self, raw_t: f32) -> Element<'_, Msg> {
+        let p = raw_t.clamp(0.0, 1.0);
+        let pct = (p * 100.0).round() as u32;
+        let stage = if p < 0.25 {
+            "Initializing Core Engine…"
+        } else if p < 0.55 {
+            "Loading Profiles, Worlds & Servers…"
+        } else if p < 0.85 {
+            "Warming Crystal Glass & 3D Companion…"
+        } else {
+            "Welcome to SM Craft"
+        };
+        let fade_out = if p > 0.88 { 1.0 - ((p - 0.88) / 0.12) } else { 1.0 };
+        let card = theme::glass_frame(
+            column![
+                iced::widget::image(self.logo_handle.clone())
+                    .width(68)
+                    .height(68)
+                    .content_fit(iced::ContentFit::Contain),
+                text("SM CRAFT").size(24).font(theme::bold()).color(Color::WHITE),
+                text(stage).size(12.5).color(theme::MUTED),
+                container(iced::widget::progress_bar(0.0..=1.0, p).girth(6)).width(320),
+                row![
+                    text(format!("{pct}%")).size(11).font(iced::Font::MONOSPACE).color(theme::DIM).width(Fill),
+                    button(text("Skip").size(11).font(theme::bold())).padding([4, 12]).style(theme::mini_btn).on_press(Msg::SkipBoot),
+                ]
+                .width(320)
+                .align_y(iced::Center),
+            ]
+            .spacing(12)
+            .align_x(iced::Center),
+            [28, 36],
+            20.0,
+        );
+        container(container(card).max_width(430))
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.94 * fade_out))),
+                ..Default::default()
+            })
+            .into()
+    }
+
+    fn instance_loading_overlay(&self) -> Option<Element<'_, Msg>> {
+        if !self.launching_active() || self.launch_overlay_hidden || !self.launch_animations {
+            return None;
+        }
+        let active = self.run.states.iter().find(|(_, s)| matches!(s.state.as_str(), "preparing" | "downloading" | "launching" | "running"));
+        let (inst_id, state_str, detail) = match active {
+            Some((id, s)) => (Some(id.clone()), s.state.as_str(), s.detail.as_str()),
+            None => (None, "preparing", "Preparing launch…"),
+        };
+        let inst_name = inst_id
+            .as_deref()
+            .and_then(|id| self.engine.as_ref().and_then(|e| e.store.get_instance(id).ok()).map(|i| i.name))
+            .or_else(|| self.launch_anim.as_ref().map(|(n, _)| n.clone()))
+            .unwrap_or_else(|| "Minecraft".into());
+        let heading = self
+            .launch_target
+            .clone()
+            .unwrap_or_else(|| format!("LAUNCHING {inst_name}"));
+        let t = self.t0.elapsed().as_secs_f32();
+        let bar_val = if state_str == "running" {
+            1.0
+        } else if let Some(p) = self.run.progress.as_ref().filter(|p| p.total > 0) {
+            (p.current as f32 / p.total as f32).clamp(0.08, 1.0)
+        } else {
+            0.22 + 0.62 * (0.5 - 0.5 * (t * 2.4).cos())
+        };
+        let stage_idx: usize = match state_str {
+            "preparing" => 0,
+            "downloading" => 1,
+            "launching" => 2,
+            _ => 3,
+        };
+        let stages = ["Preparing", "Assets & Loader", "Starting JVM", "Live in Game"];
+        let pills = row(stages.into_iter().enumerate().map(|(i, s)| {
+            let active_s = i <= stage_idx;
+            container(text(s).size(10.5).font(theme::bold()).color(if active_s { Color::BLACK } else { theme::MUTED }))
+                .padding([4, 10])
+                .style(if active_s { theme::live_badge } else { theme::chip })
+                .into()
+        }))
+        .spacing(8)
+        .align_y(iced::Center);
+        let elapsed_s = inst_id
+            .as_deref()
+            .and_then(|id| self.notch_started.get(id))
+            .map(|st| st.elapsed().as_secs())
+            .unwrap_or(0);
+        let mut actions = row![
+            button(text("Keep in Background").size(11.5).font(theme::bold()))
+                .padding([7, 13])
+                .style(theme::btn_primary)
+                .on_press(Msg::HideLaunchOverlay),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        if let Some(id) = inst_id {
+            actions = actions.push(
+                button(text("Console").size(11.5).font(theme::bold()))
+                    .padding([7, 12])
+                    .style(theme::sec_btn)
+                    .on_press(Msg::ViewConsole(id.clone())),
+            );
+            actions = actions.push(
+                button(text("Stop").size(11.5).font(theme::bold()))
+                    .padding([7, 12])
+                    .style(theme::notch_stop_btn)
+                    .on_press(Msg::CancelLaunch(id)),
+            );
+        }
+        let card = theme::glass_frame(
+            column![
+                row![
+                    iced::widget::image(self.logo_handle.clone()).width(40).height(40).content_fit(iced::ContentFit::Contain),
+                    column![
+                        text(heading).size(18).font(theme::bold()).color(Color::WHITE),
+                        text(format!("{inst_name} · {}:{:02}", elapsed_s / 60, elapsed_s % 60)).size(11.5).color(theme::MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                ]
+                .spacing(12)
+                .align_y(iced::Center),
+                pills,
+                text(if detail.is_empty() { "Starting game…" } else { detail }).size(12.5).color(Color::WHITE),
+                iced::widget::progress_bar(0.0..=1.0, bar_val).girth(7),
+                actions,
+            ]
+            .spacing(14),
+            [24, 28],
+            20.0,
+        );
+        Some(
+            container(container(card).max_width(560))
+                .width(Fill)
+                .height(Fill)
+                .center_x(Fill)
+                .center_y(Fill)
+                .style(|_| container::Style {
+                    background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.78))),
+                    ..Default::default()
+                })
+                .into(),
+        )
+    }
+
+    fn begin_close_launcher_only(&mut self) -> Task<Msg> {
+        write_trace("begin_close_launcher_only invoked");
+        if self.is_low_spec() || !self.launch_animations {
+            return iced::exit();
+        }
+        if self.closing_at.is_none() {
+            self.closing_at = Some(Instant::now());
+        }
+        Task::perform(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(2400)).await;
+            },
+            |_| Msg::ForceExit,
+        )
+    }
+
     fn begin_close(&mut self) -> Task<Msg> {
+        write_trace("begin_close invoked");
         let mut killed_any = false;
         if let Some(e) = &self.engine {
             if e.store.load_settings().close_games_on_exit {
@@ -1435,14 +1898,14 @@ impl App {
                 }
             }
         }
-        if (self.lite && !killed_any) || self.closing_at.is_some() {
+        if ((self.is_low_spec() || !self.launch_animations) && !killed_any) || self.closing_at.is_some() {
             return iced::exit();
         }
         self.closing_at = Some(Instant::now());
-        // Safety fallback if Wayland pauses Frame callbacks while occluded by a fullscreen game.
+        let wait_ms = if self.launch_animations && !self.is_low_spec() { 2400 } else { 280 };
         Task::perform(
-            async {
-                tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             },
             |_| Msg::ForceExit,
         )

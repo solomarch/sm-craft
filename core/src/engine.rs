@@ -169,6 +169,16 @@ impl Engine {
     /// Runs the full pipeline for one instance and returns when the game exits.
     /// All progress and failures are reported through the sink.
     pub async fn launch(self: &Arc<Self>, id: &str, sink: Arc<dyn EventSink>) {
+        self.launch_with_quick_play(id, None, sink).await;
+    }
+
+    /// Launches an instance and optionally joins a specific world or server directly.
+    pub async fn launch_with_quick_play(
+        self: &Arc<Self>,
+        id: &str,
+        quick_play: Option<launch::QuickPlay>,
+        sink: Arc<dyn EventSink>,
+    ) {
         let (tx, rx) = oneshot::channel();
         {
             let mut r = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -186,7 +196,7 @@ impl Engine {
         // keep a copy of everything the launcher prints in launcher.log
         let sink: Arc<dyn EventSink> = Arc::new(crate::logs::TeeSink::new(sink, &self.store.paths, id));
         emit_state(&*sink, id, "preparing", "Preparing");
-        let res = self.run_pipeline(id, sink.clone(), rx).await;
+        let res = self.run_pipeline(id, quick_play, sink.clone(), rx).await;
         drop(_running_guard);
         if let Err(e) = res {
             let msg = format!("{e:#}");
@@ -202,6 +212,7 @@ impl Engine {
     async fn run_pipeline(
         &self,
         id: &str,
+        quick_play: Option<launch::QuickPlay>,
         sink: Arc<dyn EventSink>,
         mut kill_rx: oneshot::Receiver<()>,
     ) -> Result<()> {
@@ -278,7 +289,7 @@ impl Engine {
             mc_token = Some(tok);
         }
         let settings = self.store.load_settings();
-        let built = launch::build_with_cpu(
+        let built = launch::build_with_options(
             &paths,
             &inst,
             &version,
@@ -288,6 +299,7 @@ impl Engine {
             &natives_dir,
             &game_dir,
             settings.cpu_cores_pct,
+            quick_play.as_ref(),
         );
         if inst.use_nvidia_gpu {
             launch::set_gpu_preference(&java.path);
@@ -305,12 +317,12 @@ impl Engine {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .kill_on_drop(false);
         for (k, v) in &built.env {
             cmd.env(k, v);
         }
         #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000);
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("Could not start Java at {}: {e}", java.path))?;

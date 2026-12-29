@@ -1,6 +1,6 @@
 //! FPS & Performance Lab, ported 1:1 from FpsPage.tsx + Booster.tsx + RamControl.tsx (see the video / screenshot).
 use crate::ops::{self, items, Item, TIERS};
-use crate::{icons, theme, Run};
+use crate::{icons, liquid, theme, Run};
 use iced::widget::{button, column, container, pick_list, progress_bar, responsive, row, scrollable, slider, text, text_input, Space};
 use iced::{Color, Element, Fill, Length, Task};
 use solocraft_core::booster::{self, BoostReport, Plan, SystemReport};
@@ -324,7 +324,14 @@ impl State {
         c.into()
     }
 
-    pub fn view<'a>(&'a self, engine: &'a Engine, run: &'a Run) -> Element<'a, Msg> {
+    pub fn view<'a>(
+        &'a self,
+        engine: &'a Engine,
+        run: &'a Run,
+        telemetry: &'a liquid::Telemetry,
+        perf_mode: &'a str,
+        animating: bool,
+    ) -> Element<'a, Msg> {
         let head = iced::widget::Row::with_children(vec![
             column![text("FPS & Performance Lab").size(24).font(theme::bold()), text("All FPS tuning lives here at the launcher root — the in-game client stays pure HUD & PvP visuals with zero frame-time overhead.").size(13).color(theme::MUTED)].spacing(4).width(Fill).into(),
             row![
@@ -397,7 +404,8 @@ impl State {
                 c.into()
             }
         };
-        let tele = self.card(column![tele_head, tele_body].spacing(10).into());
+        let osc = liquid::oscilloscope_card(telemetry, perf_mode, animating, 128.0);
+        let tele = self.card(column![tele_head, tele_body, osc].spacing(10).into());
 
         // ---- target profile
         let cur = self.sel.as_ref().and_then(|id| self.items.iter().find(|i| i.id == *id)).cloned();

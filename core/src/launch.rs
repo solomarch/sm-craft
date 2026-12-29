@@ -10,6 +10,44 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
+/// Optional direct-join target passed at launch time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickPlay {
+    Singleplayer(String),
+    Multiplayer(String),
+}
+
+fn supports_quick_play(mc_version: &str) -> bool {
+    let clean = mc_version.trim();
+    let mut parts = clean.split('.');
+    let Some(maj) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return true;
+    };
+    let minor_str = parts.next().unwrap_or("0").split(|c: char| !c.is_ascii_digit()).next().unwrap_or("0");
+    let min = minor_str.parse::<u32>().unwrap_or(0);
+    maj > 1 || (maj == 1 && min >= 20)
+}
+
+fn split_host_port(addr: &str) -> (String, Option<String>) {
+    let t = addr.trim();
+    if t.starts_with('[') {
+        if let Some(end) = t.find(']') {
+            let host = &t[1..end];
+            let rest = t[end + 1..].trim();
+            if let Some(port) = rest.strip_prefix(':') {
+                return (host.to_string(), (!port.is_empty()).then(|| port.to_string()));
+            }
+            return (host.to_string(), None);
+        }
+    }
+    if let Some((host, port)) = t.rsplit_once(':') {
+        if !host.contains(':') && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            return (host.to_string(), Some(port.to_string()));
+        }
+    }
+    (t.to_string(), None)
+}
+
 /// Splits a user-typed JVM argument string, honouring double quotes.
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -86,6 +124,22 @@ pub fn build_with_cpu(
     natives_dir: &Path,
     game_dir: &Path,
     cpu_cores_pct: u8,
+) -> Launch {
+    build_with_options(paths, inst, v, plan, acc, access_token, natives_dir, game_dir, cpu_cores_pct, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_options(
+    paths: &Paths,
+    inst: &Instance,
+    v: &McVersion,
+    plan: &InstallPlan,
+    acc: &Account,
+    access_token: Option<&str>,
+    natives_dir: &Path,
+    game_dir: &Path,
+    cpu_cores_pct: u8,
+    quick_play: Option<&QuickPlay>,
 ) -> Launch {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let classpath = plan
@@ -197,6 +251,30 @@ pub fn build_with_cpu(
     };
     args.extend(game_raw.iter().map(|s| substitute(s, &vars)));
 
+    if let Some(qp) = quick_play {
+        match qp {
+            QuickPlay::Singleplayer(world) if !world.trim().is_empty() => {
+                args.push("--quickPlaySingleplayer".into());
+                args.push(world.clone());
+            }
+            QuickPlay::Multiplayer(addr) if !addr.trim().is_empty() => {
+                if supports_quick_play(&inst.mc_version) {
+                    args.push("--quickPlayMultiplayer".into());
+                    args.push(addr.trim().to_string());
+                } else {
+                    let (host, port) = split_host_port(addr);
+                    args.push("--server".into());
+                    args.push(host);
+                    if let Some(p) = port {
+                        args.push("--port".into());
+                        args.push(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let mut env: Vec<(String, String)> = Vec::new();
     if inst.use_nvidia_gpu && cfg!(target_os = "linux") {
         env.push(("__NV_PRIME_RENDER_OFFLOAD".into(), "1".into()));
@@ -302,5 +380,29 @@ mod tests {
             substitute("--user=${auth_player_name} --unknown=${nope}", &vars),
             "--user=${auth_access_token} --unknown=${nope}"
         );
+    }
+
+    #[test]
+    fn quick_play_args_handle_modern_and_legacy_versions() {
+        let j = r#"{"id":"1.21.4","type":"release","mainClass":"net.minecraft.client.main.Main","arguments":{"game":[]}}"#;
+        let v: McVersion = serde_json::from_str(j).unwrap();
+        let plan = InstallPlan {
+            classpath: vec![PathBuf::from("/a.jar")],
+            natives: vec![],
+            asset_index_id: "19".into(),
+            game_assets: PathBuf::from("/assets"),
+            logging_arg: None,
+        };
+        let acc = Account { id: "x".into(), username: "Steve".into(), uuid: "abc".into(), kind: "offline".into() };
+        let paths = Paths::new(PathBuf::from("/root"));
+
+        let inst_new = Instance { mc_version: "1.21.4".into(), min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let l1 = build_with_options(&paths, &inst_new, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100, Some(&QuickPlay::Singleplayer("Survival".into())));
+        assert!(l1.args.windows(2).any(|w| w == ["--quickPlaySingleplayer", "Survival"]));
+
+        let inst_old = Instance { mc_version: "1.19.4".into(), min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let l2 = build_with_options(&paths, &inst_old, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100, Some(&QuickPlay::Multiplayer("mc.example.net:25565".into())));
+        assert!(l2.args.windows(2).any(|w| w == ["--server", "mc.example.net"]));
+        assert!(l2.args.windows(2).any(|w| w == ["--port", "25565"]));
     }
 }

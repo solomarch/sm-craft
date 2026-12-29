@@ -562,21 +562,28 @@ async fn resolve_cf_mods(
                 anyhow!("This CurseForge mod has no file for Minecraft {mc} ({loader})")
             }
         })?;
-        let url = file.download_url.clone().filter(|u| !u.is_empty()).ok_or_else(|| {
-            anyhow!(
-                "CurseForge author disabled third-party downloads for '{}'. Download it from CurseForge in your browser and drop it in mods/.",
-                file.file_name
-            )
-        })?;
-        if !download_url_allowed(&url) {
-            return Err(anyhow!("Disallowed download URL for CurseForge file '{}'", file.file_name));
-        }
         safe_filename(&file.file_name)?;
         let sha1 = file
             .hashes
             .iter()
             .find(|h| h.algo == 1 && !h.value.is_empty())
             .map(|h| h.value.clone());
+        let url = if let Some(u) = file.download_url.clone().filter(|u| !u.is_empty()) {
+            if !download_url_allowed(&u) {
+                return Err(anyhow!("Disallowed download URL for CurseForge file '{}'", file.file_name));
+            }
+            u
+        } else if let Some(mf) = match sha1.as_deref() {
+            Some(h) => crate::modrinth::resolve_cf_mirror(h).await,
+            None => None,
+        } {
+            mf.url
+        } else {
+            return Err(anyhow!(
+                "CurseForge author disabled third-party downloads for '{}', and no Modrinth SHA-1 match exists. Download it in your browser and drop it in mods/.",
+                file.file_name
+            ));
+        };
 
         for dep in &file.dependencies {
             if dep.relation_type == 3 && dep.mod_id > 0 && !seen.contains(&dep.mod_id) {
@@ -880,6 +887,26 @@ async fn fill_cf_pack(
         let files = get_cf_files_batch(key, &file_ids).await?;
         let mut by_id: HashMap<u64, CfFile> = files.into_iter().map(|f| (f.id, f)).collect();
 
+        let mut mirror_hashes: Vec<String> = Vec::new();
+        for mf in &manifest.files {
+            if !mf.required {
+                continue;
+            }
+            if let Some(cf_file) = by_id.get(&mf.file_id) {
+                if cf_file.download_url.as_deref().is_none_or(|u| u.is_empty()) {
+                    if let Some(h) = cf_file.hashes.iter().find(|h| h.algo == 1 && !h.value.is_empty()) {
+                        mirror_hashes.push(h.value.clone());
+                    }
+                }
+            }
+        }
+        let modrinth_mirrors = if mirror_hashes.is_empty() {
+            HashMap::new()
+        } else {
+            emit_progress(sink, task_id, "Resolving blocked files via Modrinth SHA-1", 0, mirror_hashes.len() as u64);
+            crate::modrinth::resolve_files_by_sha1(&mirror_hashes).await
+        };
+
         let mut tasks = vec![];
         let mut planned_records: Vec<(u64, CfFile)> = vec![];
         for mf in &manifest.files {
@@ -888,18 +915,25 @@ async fn fill_cf_pack(
             }
             if let Some(cf_file) = by_id.remove(&mf.file_id) {
                 safe_filename(&cf_file.file_name)?;
-                if let Some(url) = cf_file.download_url.clone().filter(|u| !u.is_empty()) {
+                let sha1 = cf_file
+                    .hashes
+                    .iter()
+                    .find(|h| h.algo == 1 && !h.value.is_empty())
+                    .map(|h| h.value.clone());
+                let direct_url = if let Some(url) = cf_file.download_url.clone().filter(|u| !u.is_empty()) {
                     if !download_url_allowed(&url) {
                         return Err(anyhow!(
                             "Disallowed download URL for CurseForge file '{}'",
                             cf_file.file_name
                         ));
                     }
-                    let sha1 = cf_file
-                        .hashes
-                        .iter()
-                        .find(|h| h.algo == 1 && !h.value.is_empty())
-                        .map(|h| h.value.clone());
+                    Some(url)
+                } else {
+                    sha1.as_deref()
+                        .and_then(|h| modrinth_mirrors.get(&h.to_ascii_lowercase()))
+                        .map(|vf| vf.url.clone())
+                };
+                if let Some(url) = direct_url {
                     tasks.push(
                         DlTask::new(url, mods_folder.join(&cf_file.file_name))
                             .with_sha1(sha1)

@@ -1,6 +1,6 @@
 //! Settings page: accounts (offline + Microsoft), Java, general options and data folder.
 use crate::ops::{self, Item, Res};
-use crate::{icons, theme};
+use crate::{icons, liquid, theme};
 use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler, Space};
 use iced::{Element, Fill, Task};
 use solocraft_core::booster::{self, Hardware, SystemReport, Tier};
@@ -35,13 +35,10 @@ pub enum Msg {
     MaxRam(String),
     CloseOnLaunch(bool),
     CloseGamesOnExit(bool),
-    CfKey(String),
+    LaunchAnimations(bool),
     MsId(String),
     SaveSettings,
     OpenData,
-    Grid(String),
-    Accent(String),
-    GlassGlow(String),
     Lite(bool),
     CpuPct(u8),
     HighPrio(bool),
@@ -213,12 +210,9 @@ pub struct State {
     max_ram: String,
     close_on_launch: bool,
     close_games_on_exit: bool,
-    cf_key: String,
+    launch_animations: bool,
     ms_id: String,
     verifying: Option<String>,
-    grid: String,
-    accent: String,
-    glass_glow: String,
     lite: bool,
     cpu_pct: u8,
     high_prio: bool,
@@ -248,7 +242,8 @@ impl State {
     }
 
     pub fn new(engine: &Engine) -> (Self, Task<Msg>) {
-        let s = engine.store.load_settings();
+        let mut s = engine.store.load_settings();
+        s.clamp_optics();
         let opt_targets = ops::items(engine);
         let def_id = ops::default_instance_id(engine);
         let opt_target = def_id
@@ -268,12 +263,9 @@ impl State {
             max_ram: s.default_max_ram_mb.to_string(),
             close_on_launch: s.close_on_launch,
             close_games_on_exit: s.close_games_on_exit,
-            cf_key: s.curseforge_api_key.clone(),
+            launch_animations: s.launch_animations,
             ms_id: s.ms_client_id.clone(),
             verifying: None,
-            grid: s.grid_density.clone(),
-            accent: if theme::parse_hex(&s.accent).is_some() { s.accent.clone() } else { "#38bdf8".into() },
-            glass_glow: if theme::parse_hex(&s.glass_glow).is_some() { s.glass_glow.clone() } else { "#ffffff".into() },
             lite: s.lite_mode,
             cpu_pct: s.cpu_cores_pct.clamp(10, 100),
             high_prio: s.game_high_priority,
@@ -473,16 +465,18 @@ impl State {
             }
             Msg::MinRam(v) => self.min_ram = v,
             Msg::MaxRam(v) => self.max_ram = v,
-            Msg::CloseOnLaunch(v) => self.close_on_launch = v,
+            Msg::CloseOnLaunch(v) => {
+                self.close_on_launch = v;
+                self.save_with(engine, |s| s.close_on_launch = v);
+            }
             Msg::CloseGamesOnExit(v) => {
                 self.close_games_on_exit = v;
-                let mut s = engine.store.load_settings();
-                s.close_games_on_exit = v;
-                if let Err(e) = engine.store.save_settings(&s) {
-                    self.note = Some(Err(ops::err(e)));
-                }
+                self.save_with(engine, |s| s.close_games_on_exit = v);
             }
-            Msg::CfKey(v) => self.cf_key = v,
+            Msg::LaunchAnimations(v) => {
+                self.launch_animations = v;
+                self.save_with(engine, |s| s.launch_animations = v);
+            }
             Msg::MsId(v) => self.ms_id = v,
             Msg::SaveSettings => {
                 let (Ok(min), Ok(max)) = (self.min_ram.trim().parse::<u32>(), self.max_ram.trim().parse::<u32>()) else {
@@ -498,7 +492,7 @@ impl State {
                 s.default_max_ram_mb = max;
                 s.close_on_launch = self.close_on_launch;
                 s.close_games_on_exit = self.close_games_on_exit;
-                s.curseforge_api_key = self.cf_key.trim().to_string();
+                s.launch_animations = self.launch_animations;
                 s.ms_client_id = self.ms_id.trim().to_string();
                 self.note = Some(match engine.store.save_settings(&s) {
                     Ok(()) => Ok("Settings saved".into()),
@@ -510,29 +504,13 @@ impl State {
                     self.note = Some(Err(e));
                 }
             }
-            Msg::Grid(g) => {
-                self.grid = g.clone();
-                self.save_with(engine, |s| s.grid_density = g);
-            }
-            Msg::Accent(hex) => {
-                self.accent = hex.clone();
-                if theme::set_accent(&hex) {
-                    let clean = if hex.trim().starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
-                    self.accent = clean.clone();
-                    self.save_with(engine, |s| s.accent = clean);
-                }
-            }
-            Msg::GlassGlow(hex) => {
-                self.glass_glow = hex.clone();
-                if theme::set_glass_glow(&hex) {
-                    let clean = if hex.trim().starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
-                    self.glass_glow = clean.clone();
-                    self.save_with(engine, |s| s.glass_glow = clean);
-                }
-            }
             Msg::Lite(v) => {
                 self.lite = v;
-                self.save_with(engine, |s| s.lite_mode = v);
+                let pm = if v { "Low Spec" } else { "Eco Smart" }.to_string();
+                self.save_with(engine, |s| {
+                    s.lite_mode = v;
+                    s.perf_mode = pm;
+                });
             }
             Msg::CpuPct(pct) => {
                 let p = pct.clamp(10, 100);
@@ -726,6 +704,10 @@ impl State {
         self.opt_target = kept.or(def).or_else(|| self.opt_targets.first().cloned());
     }
 
+    pub fn sync_optics_from_settings(&mut self, s: &Settings) {
+        self.lite = s.lite_mode;
+    }
+
     fn save_with(&mut self, engine: &Engine, f: impl FnOnce(&mut Settings)) {
         let mut s = engine.store.load_settings();
         f(&mut s);
@@ -808,7 +790,13 @@ impl State {
     }
 
     /// Settings page (includes embedded Java Runtimes).
-    pub fn view<'a>(&'a self, engine: &'a Engine, run: &'a crate::Run) -> Element<'a, Msg> {
+    pub fn view<'a>(
+        &'a self,
+        engine: &'a Engine,
+        run: &'a crate::Run,
+        _telemetry: &'a liquid::Telemetry,
+        _animating: bool,
+    ) -> Element<'a, Msg> {
         fn card<'a>(title: &'a str, body: Element<'a, Msg>) -> Element<'a, Msg> {
             theme::glass_frame(column![text(title).size(14).font(theme::bold()), body].spacing(10), 16, 14.0)
         }
@@ -1053,80 +1041,6 @@ impl State {
             sys = sys.push(container(text(summary).size(12.5)).padding([8, 12]).width(Fill).style(theme::diag_info));
         }
 
-        // ── small cards
-        let swatch_chips: Vec<Element<'a, Msg>> = theme::ACCENT_PRESETS
-            .iter()
-            .map(|(hex, label)| {
-                let on = self.accent.eq_ignore_ascii_case(hex);
-                let col = theme::css_color(hex);
-                button(
-                    row![
-                        container(Space::new()).width(11).height(11).style(theme::dot(col)),
-                        text(*label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None),
-                    ]
-                    .spacing(6)
-                    .align_y(iced::Center),
-                )
-                .padding([6, 11])
-                .style(theme::gchip(on))
-                .on_press(Msg::Accent((*hex).to_string()))
-                .into()
-            })
-            .collect();
-        let glow_chips: Vec<Element<'a, Msg>> = theme::GLOW_PRESETS
-            .iter()
-            .map(|(hex, label)| {
-                let on = self.glass_glow.eq_ignore_ascii_case(hex);
-                let col = theme::css_color(hex);
-                button(
-                    row![
-                        container(Space::new()).width(11).height(11).style(theme::dot(col)),
-                        text(*label).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None),
-                    ]
-                    .spacing(6)
-                    .align_y(iced::Center),
-                )
-                .padding([6, 11])
-                .style(theme::gchip(on))
-                .on_press(Msg::GlassGlow((*hex).to_string()))
-                .into()
-            })
-            .collect();
-        let pill = |label: &'a str, on: bool, v: &'a str| button(text(label).size(11.5).font(theme::bold())).padding([5, 12]).style(theme::gchip(on)).on_press(Msg::Grid(v.to_string()));
-        let appearance = card(
-            "Appearance",
-            column![
-                column![
-                    text("Element color").size(12).font(theme::bold()).color(theme::MUTED),
-                    iced::widget::Row::with_children(swatch_chips).spacing(6).wrap().vertical_spacing(6.0),
-                    row![
-                        container(Space::new()).width(24).height(24).style(theme::dot(theme::accent())),
-                        text_input("#38bdf8", &self.accent).style(theme::input).padding([6, 10]).width(130).on_input(Msg::Accent),
-                        text("Hex (#RRGGBB)").size(11.5).color(theme::DIM),
-                    ]
-                    .spacing(8)
-                    .align_y(iced::Center),
-                ]
-                .spacing(8),
-                container(Space::new()).width(Fill).height(1).style(theme::hairline),
-                column![
-                    text("Glass rim / corner glow color").size(12).font(theme::bold()).color(theme::MUTED),
-                    iced::widget::Row::with_children(glow_chips).spacing(6).wrap().vertical_spacing(6.0),
-                    row![
-                        container(Space::new()).width(24).height(24).style(theme::dot(theme::glass_glow())),
-                        text_input("#ffffff", &self.glass_glow).style(theme::input).padding([6, 10]).width(130).on_input(Msg::GlassGlow),
-                        text("Hex (#RRGGBB)").size(11.5).color(theme::DIM),
-                    ]
-                    .spacing(8)
-                    .align_y(iced::Center),
-                ]
-                .spacing(8),
-                column![text("Grid density").size(12).font(theme::bold()).color(theme::MUTED), row![pill("Comfortable", self.grid == "comfortable", "comfortable"), pill("Compact", self.grid == "compact", "compact")].spacing(6)].spacing(6),
-                column![text("Lite mode").size(12).font(theme::bold()).color(theme::MUTED), row![toggler(self.lite).size(20).on_toggle(Msg::Lite), text("Disable animations & glow").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center)].spacing(6),
-            ]
-            .spacing(14)
-            .into(),
-        );
         let total_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let cpu_pills: Vec<Element<'a, Msg>> = [25u8, 50, 75, 100]
             .into_iter()
@@ -1140,7 +1054,8 @@ impl State {
             "Game Processing",
             column![
                 column![text("CPU cores").size(12).font(theme::bold()).color(theme::MUTED), iced::widget::Row::with_children(cpu_pills).spacing(6).wrap().vertical_spacing(6.0)].spacing(6),
-                row![toggler(self.high_prio).size(20).on_toggle(Msg::HighPrio), text("High priority").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
+                row![toggler(self.high_prio).size(20).style(theme::toggler).on_toggle(Msg::HighPrio), text("High priority").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
+                row![toggler(self.lite).size(20).style(theme::toggler).on_toggle(Msg::Lite), text("Lite mode (disable background wave animations)").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
             ]
             .spacing(10)
             .into(),
@@ -1171,7 +1086,7 @@ impl State {
         }
         let updates = card(
             "Updates & Publisher",
-            column![urow, text(upd_msg).size(13), row![toggler(self.auto_upd).size(20).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center), row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())]].spacing(8).into(),
+            column![urow, text(upd_msg).size(13), row![toggler(self.auto_upd).size(20).style(theme::toggler).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center), row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())]].spacing(8).into(),
         );
         let data = card("Data", button(row![ico("folder", theme::BONE), text("Open SM Craft data folder").size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenData).into());
 
@@ -1182,13 +1097,13 @@ impl State {
                 iced::widget::Row::with_children(vec![
                     column![text("Default min RAM (MB)").size(12).color(theme::MUTED), field("512", &self.min_ram, Msg::MinRam, 140.0)].spacing(4).into(),
                     column![text("Default max RAM (MB)").size(12).color(theme::MUTED), field("4096", &self.max_ram, Msg::MaxRam, 140.0)].spacing(4).into(),
-                    column![text("CurseForge API key (optional)").size(12).color(theme::MUTED), field("Paste CurseForge API key", &self.cf_key, Msg::CfKey, 320.0)].spacing(4).into(),
                 ])
                 .spacing(12)
                 .wrap()
                 .vertical_spacing(10.0),
-                checkbox(self.close_on_launch).label("Close launcher when game starts").on_toggle(Msg::CloseOnLaunch),
+                checkbox(self.close_on_launch).label("Close launcher automatically once game starts (keeps game running)").on_toggle(Msg::CloseOnLaunch),
                 checkbox(self.close_games_on_exit).label("Close all running instances when launcher closes").on_toggle(Msg::CloseGamesOnExit),
+                checkbox(self.launch_animations).label("Play startup, closing & instance loading screen animations (5s)").on_toggle(Msg::LaunchAnimations),
                 if msauth::builtin_client_id().trim().is_empty() { column![text("Microsoft app (client) ID").size(12).color(theme::MUTED), field("Optional Azure app client ID", &self.ms_id, Msg::MsId, 420.0)].spacing(4) } else { column![] },
                 primary("Save settings", None, Some(Msg::SaveSettings)),
             ]
@@ -1203,9 +1118,8 @@ impl State {
         }
         page = page.push(card("Accounts", acc.into())).push(card("Java Runtimes", self.java_card(run))).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
 
-        let small_pair_1 = row![container(appearance).width(Fill), container(groups).width(Fill)].spacing(14);
-        let small_pair_2 = row![container(updates).width(Fill), container(data).width(Fill)].spacing(14);
-        page = page.push(small_pair_1).push(small_pair_2);
+        let small_pair_1 = row![container(groups).width(Fill), container(updates).width(Fill)].spacing(14);
+        page = page.push(small_pair_1).push(data);
         page = page.push(adv);
         scrollable(container(page).width(Fill).padding(iced::Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 })).width(Fill).height(Fill).into()
     }
