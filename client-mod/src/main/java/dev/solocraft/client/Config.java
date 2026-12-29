@@ -67,10 +67,10 @@ public final class Config {
     public String waypointDim = "";
 
     public static final int[] ACCENTS = {
-        0xFF38BDF8, 0xFFFFFFFF, 0xFF34D399, 0xFFA78BFA, 0xFFFBBF24, 0xFFFB7185, 0xFF60A5FA, 0xFFF97316
+        0xFFFFFFFF, 0xFF38BDF8, 0xFF34D399, 0xFFA78BFA, 0xFFFBBF24, 0xFFFB7185, 0xFF60A5FA, 0xFFF97316
     };
     public static final String[] ACCENT_NAMES = {
-        "Cyan", "White", "Emerald", "Violet", "Amber", "Rose", "Blue", "Orange"
+        "White", "Cyan", "Emerald", "Violet", "Amber", "Rose", "Blue", "Orange"
     };
     public static final int[] GLOW_COLORS = {
         0xFFFFFFFF, 0xFFBAE6FD, 0xFFCBD5E1, 0xFFFECDD3, 0xFFA7F3D0, 0xFFDDD6FE, 0xFFFDE68A, 0xFF67E8F9
@@ -82,16 +82,16 @@ public final class Config {
         "OLED Glass", "Smoky Black", "Midnight", "Crimson", "Ender Void"
     };
     public static final int[] MENU_BG = {
-        0xDE000000, 0xDE08080A, 0xDC060B12, 0xDC0E0507, 0xDC08060F
+        0xEC000000, 0xE8060608, 0xE0050910, 0xE00C0406, 0xE007050D
     };
     public static final int[] MENU_SIDEBAR = {
-        0xE409090B, 0xE40E0E10, 0xE00A1018, 0xE014080A, 0xE00E0A16
+        0xF2050507, 0xEC0B0B0D, 0xE6080E16, 0xE6110609, 0xE60C0813
     };
     public static final int[] MENU_CARD = {
-        0xCC111113, 0xCC161618, 0xCC101824, 0xCC1C0C10, 0xCC161122
+        0xD80A0A0D, 0xD4121215, 0xD40E1622, 0xD4180A0E, 0xD4130F1E
     };
     public static final int[] MENU_CARD_HOVER = {
-        0xE61D1D21, 0xE6222226, 0xE6192536, 0xE6281218, 0xE6211933
+        0xEC16161C, 0xEA1D1D22, 0xEA162232, 0xEA241016, 0xEA1D162E
     };
     public static final String[] TIME_MODES = {"Real", "Day", "Dawn", "Sunset", "Midnight", "Cycle"};
     public static final long[] TIME_TICKS = {-1L, 6000L, 23200L, 12600L, 18000L, -2L};

@@ -93,6 +93,20 @@ pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
     find_jar_info(paths, mc).map(|(_, p)| p)
 }
 
+const BUNDLED_JAR_121: &[u8] = include_bytes!("../assets/solocraft-client-1.21.x.jar");
+const BUNDLED_JAR_121_NAME: &str = "solocraft-client-1.21.x-1.8.0.jar";
+
+fn ensure_bundled_jar(paths: &Paths, mc: &str) {
+    if !is_121(mc) {
+        return;
+    }
+    let dir = paths.root.join("client");
+    let dst = dir.join(BUNDLED_JAR_121_NAME);
+    if !dst.is_file() && std::fs::create_dir_all(&dir).is_ok() {
+        let _ = crate::paths::atomic_write(&dst, BUNDLED_JAR_121);
+    }
+}
+
 fn find_jar_info(paths: &Paths, mc: &str) -> Option<(Vec<u64>, PathBuf)> {
     if let Ok(p) = std::env::var("SOLOCRAFT_CLIENT_JAR") {
         let p = PathBuf::from(p);
@@ -100,6 +114,7 @@ fn find_jar_info(paths: &Paths, mc: &str) -> Option<(Vec<u64>, PathBuf)> {
             return Some((vec![u64::MAX], p));
         }
     }
+    ensure_bundled_jar(paths, mc);
     let mut cands = vec![];
     for base in [paths.root.clone(), crate::storage::default_root()] {
         cands.extend(jars_in(&base.join("client"), mc));

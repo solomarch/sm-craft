@@ -1187,7 +1187,7 @@ impl App {
                 if let Ok(u) = r {
                     if u.available {
                         let auto = self.engine.as_ref().map(|e| e.store.load_settings().auto_update).unwrap_or(false);
-                        let busy = self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running();
+                        let busy = self.launching_active() || self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running();
                         if auto && !busy {
                             return self.start_update(u.latest);
                         }
@@ -1225,7 +1225,7 @@ impl App {
             },
             Msg::UpdLater => self.upd = Upd::None,
             Msg::UpdRestart => {
-                if self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running() {
+                if self.launching_active() || self.engine.as_ref().is_some_and(|e| !e.running_ids().is_empty()) || self.any_server_running() {
                     self.toast(false, "Close running games and servers before restarting to update.".into());
                     return Task::none();
                 }

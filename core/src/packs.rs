@@ -158,6 +158,34 @@ pub fn install_shaderpack(paths: &Paths, instance: &str, src: &Path) -> Result<S
     install_pack_into(paths, instance, "shaderpacks", src)
 }
 
+pub const BUNDLED_RESOURCEPACK_NAME: &str = "SM-Craft-OLED-Pack.zip";
+pub const BUNDLED_SHADERPACK_NAME: &str = "SM-Craft-OLED-Lite.zip";
+
+const BUNDLED_RESOURCEPACK_BYTES: &[u8] = include_bytes!("../assets/smcraft-oled-resources.zip");
+const BUNDLED_SHADERPACK_BYTES: &[u8] = include_bytes!("../assets/smcraft-oled-lite-shaders.zip");
+
+/// Ensures the bundled SM Craft OLED resource pack and lightweight shader pack exist in an instance.
+/// Safe to call repeatedly; leaves user-removed or customized files untouched once written unless missing.
+pub fn ensure_bundled_packs(paths: &Paths, instance: &str) -> Result<(bool, bool)> {
+    let rp_dir = pack_dir(paths, instance, "resourcepacks")?;
+    let sp_dir = pack_dir(paths, instance, "shaderpacks")?;
+    std::fs::create_dir_all(&rp_dir)?;
+    std::fs::create_dir_all(&sp_dir)?;
+    let rp_path = rp_dir.join(BUNDLED_RESOURCEPACK_NAME);
+    let sp_path = sp_dir.join(BUNDLED_SHADERPACK_NAME);
+    let mut wrote_rp = false;
+    let mut wrote_sp = false;
+    if !rp_path.exists() {
+        atomic_write(&rp_path, BUNDLED_RESOURCEPACK_BYTES)?;
+        wrote_rp = true;
+    }
+    if !sp_path.exists() {
+        atomic_write(&sp_path, BUNDLED_SHADERPACK_BYTES)?;
+        wrote_sp = true;
+    }
+    Ok((wrote_rp, wrote_sp))
+}
+
 pub fn remove_shaderpack(paths: &Paths, instance: &str, name: &str) -> Result<()> {
     remove_pack_from(paths, instance, "shaderpacks", name)
 }
@@ -514,6 +542,11 @@ mod tests {
         remove_shaderpack(&paths, inst_id, "Complementary.zip").unwrap();
         assert!(list_resourcepacks(&paths, inst_id).is_empty());
         assert!(list_shaderpacks(&paths, inst_id).is_empty());
+
+        let (wrote_rp, wrote_sp) = ensure_bundled_packs(&paths, inst_id).unwrap();
+        assert!(wrote_rp && wrote_sp);
+        assert!(list_resourcepacks(&paths, inst_id).iter().any(|p| p.name == BUNDLED_RESOURCEPACK_NAME));
+        assert!(list_shaderpacks(&paths, inst_id).iter().any(|p| p.name == BUNDLED_SHADERPACK_NAME));
 
         let _ = std::fs::remove_dir_all(&root);
     }

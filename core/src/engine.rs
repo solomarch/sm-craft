@@ -270,6 +270,7 @@ impl Engine {
         emit_state(&*sink, id, "downloading", "Downloading game files");
         let game_dir = paths.game_dir(id);
         tokio::fs::create_dir_all(&game_dir).await?;
+        let _ = crate::packs::ensure_bundled_packs(&paths, id);
         let plan = install::install_version(&paths, &version, &game_dir, &*sink, id).await?;
 
         emit_progress(&*sink, id, "Preparing natives", 0, 0);
