@@ -2819,7 +2819,7 @@ fn emit_box_textured(
                 if let (Some((s00, z0)), Some((s10, z1)), Some((s11, z2)), Some((s01, z3))) =
                     (cam.project(p00), cam.project(p10), cam.project(p11), cam.project(p01))
                 {
-                    let avg_z = (z0 + z1 + z2 + z3) * 0.25 + if is_overlay { 0.45 } else { 0.0 };
+                    let avg_z = (z0 + z1 + z2 + z3) * 0.25 + if is_overlay { 0.08 } else { 0.0 };
                     out.push(ProjectedQuad {
                         pts: [s00, s10, s11, s01],
                         depth: avg_z,

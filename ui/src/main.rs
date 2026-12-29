@@ -422,6 +422,12 @@ impl App {
                 app.lite = s.lite_mode;
                 app.launch_animations = s.launch_animations;
                 app.perf_mode = s.perf_mode.clone();
+                for inst in engine.store.list_instances() {
+                    let _ = solocraft_core::packs::ensure_bundled_packs(engine.paths(), &inst.id);
+                    if solocraft_core::clientmod::is_installed(engine.paths(), &inst.id) {
+                        let _ = solocraft_core::clientmod::refresh(engine.paths(), &inst);
+                    }
+                }
                 let inst_state = instances::State::new(&engine);
                 let sel_id = inst_state.selected.clone();
                 app.inst = Some(inst_state);

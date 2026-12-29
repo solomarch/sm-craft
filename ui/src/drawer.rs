@@ -225,6 +225,7 @@ impl State {
         }
 
         if let Some(sel) = &self.selected {
+            let _ = packs::ensure_bundled_packs(paths, &sel.id);
             self.worlds = maps::installed(paths, &sel.id);
             self.servers = packs::list_servers(paths, &sel.id);
             self.resourcepacks = packs::list_resourcepacks(paths, &sel.id);
@@ -581,20 +582,20 @@ impl State {
         let ease_t = 1.0 - (1.0 - self.anim_t.clamp(0.0, 1.0)).powi(3);
         let any_live = !running_ids.is_empty();
 
-        // Enlarged centered OLED edge notch (no arrow glyphs; subtle flush strip widening cleanly on hover/open)
+        // Prominent centered OLED edge notch (widens cleanly on hover/open)
         let grip_bar = container(Space::new())
-            .width(3)
-            .height(118)
+            .width(4)
+            .height(128)
             .style(move |_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, if self.open { 0.96 } else { 0.78 }))),
+                background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, if self.open { 1.0 } else { 0.90 }))),
                 border: iced::Border {
                     radius: 999.0.into(),
                     ..Default::default()
                 },
                 shadow: iced::Shadow {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.50),
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.65),
                     offset: iced::Vector::ZERO,
-                    blur_radius: 10.0,
+                    blur_radius: 12.0,
                 },
                 ..Default::default()
             });
@@ -603,7 +604,7 @@ impl State {
             container(
                 column![
                     if any_live {
-                        Element::from(container(Space::new()).width(5).height(5).style(theme::dot(Color::WHITE)))
+                        Element::from(container(Space::new()).width(6).height(6).style(theme::dot(Color::WHITE)))
                     } else {
                         Element::from(Space::new().height(0))
                     },
@@ -617,17 +618,17 @@ impl State {
             .center_x(Fill)
             .center_y(Fill),
         )
-        .width(if self.open { 13 } else { 11 })
-        .height(330)
+        .width(if self.open { 18 } else { 16 })
+        .height(340)
         .padding(0)
         .style(move |_, s| {
             let hover = matches!(s, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.96))),
+                background: Some(iced::Background::Color(Color::from_rgba(0.03, 0.03, 0.04, 0.98))),
                 text_color: Color::WHITE,
                 border: iced::Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, if hover || self.open { 0.95 } else { 0.62 }),
-                    width: 1.5,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, if hover || self.open { 1.0 } else { 0.85 }),
+                    width: 1.75,
                     radius: iced::border::Radius {
                         top_left: 14.0,
                         bottom_left: 14.0,
