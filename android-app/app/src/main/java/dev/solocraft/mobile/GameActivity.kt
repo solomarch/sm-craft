@@ -213,14 +213,14 @@ fun GameSurfaceScreen(
             launchError = null
             val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
             val res = withContext(Dispatchers.IO) {
-                runCatching { NativeBridge.unwrap(NativeBridge.nativeDownloadRuntime(abi, runtimeDir.absolutePath)) }
+                runCatching { NativeBridge.ensureOk(NativeBridge.nativeDownloadRuntime(abi, runtimeDir.absolutePath)) }
             }
             res.onSuccess {
                 hasRuntime = detectRuntime(runtimeDir)
                 if (hasRuntime) {
                     launchState = "Starting JVM..."
                     val jres = withContext(Dispatchers.IO) {
-                        runCatching { NativeBridge.unwrap(NativeBridge.nativeLaunchJvm(runtimeDir.absolutePath, rawSpec)) }
+                        runCatching { NativeBridge.ensureOk(NativeBridge.nativeLaunchJvm(runtimeDir.absolutePath, rawSpec)) }
                     }
                     jres.onSuccess {
                         jvmStarted = true
@@ -372,7 +372,7 @@ fun GameSurfaceScreen(
                                         launchState = "Starting JVM..."
                                         launchError = null
                                         val res = withContext(Dispatchers.IO) {
-                                            runCatching { NativeBridge.unwrap(NativeBridge.nativeLaunchJvm(runtimeDir.absolutePath, rawSpec)) }
+                                            runCatching { NativeBridge.ensureOk(NativeBridge.nativeLaunchJvm(runtimeDir.absolutePath, rawSpec)) }
                                         }
                                         res.onSuccess {
                                             jvmStarted = true
