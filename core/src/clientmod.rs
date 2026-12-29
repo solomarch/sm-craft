@@ -94,7 +94,7 @@ pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
 }
 
 const BUNDLED_JAR_121: &[u8] = include_bytes!("../assets/solocraft-client-1.21.x.jar");
-const BUNDLED_JAR_121_NAME: &str = "solocraft-client-1.21.x-1.8.0.jar";
+const BUNDLED_JAR_121_NAME: &str = "solocraft-client-1.21.x-1.8.1.jar";
 
 fn ensure_bundled_jar(paths: &Paths, mc: &str) {
     if !is_121(mc) {

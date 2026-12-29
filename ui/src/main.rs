@@ -74,6 +74,10 @@ fn main() -> iced::Result {
         ..Default::default()
     };
     #[cfg(target_os = "windows")]
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        unsafe { std::env::set_var("WGPU_POWER_PREF", "low"); }
+    }
+    #[cfg(target_os = "windows")]
     spawn_win32_taskbar_icon_fix();
     let res = iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
@@ -563,12 +567,13 @@ impl App {
         if self.is_low_spec() { 1.0 } else { (self.modal_at.elapsed().as_secs_f32() / 0.20).min(1.0) }
     }
 
-    /// Frames run continuously on Ultra 60Hz, for the monochrome wave backdrop, interactive companion, or active springs.
+    /// Frames run continuously on Ultra 60Hz when no game is running, or for active transitions/live companion.
     fn animating(&self) -> bool {
+        let game_running = !self.running_notch_ids().is_empty();
         self.closing_at.is_some()
             || (!self.is_low_spec()
-                && (self.perf_mode == "Ultra 60Hz"
-                    || (matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && self.mods.is_none())
+                && ((!game_running && self.perf_mode == "Ultra 60Hz")
+                    || (!game_running && matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && self.mods.is_none())
                     || self.companion.live
                     || self.boot_t() < 1.0
                     || self.page_t() < 1.0
@@ -1519,7 +1524,7 @@ impl App {
         let main = container(body)
             .width(Fill)
             .height(Fill)
-            .padding(iced::Padding { top: 16.0, right: 38.0, bottom: 14.0, left: 10.0 });
+            .padding(iced::Padding { top: 44.0, right: 38.0, bottom: 14.0, left: 10.0 });
         let bt = ease(self.boot_t());
         let running_ids = self.running_notch_ids();
         let base_layout: Element<Msg> = {
@@ -1552,6 +1557,7 @@ impl App {
                 }));
             }
             bg_stack = bg_stack.push(shell);
+            bg_stack = bg_stack.push(self.top_notch_bar(&running_ids));
             if let Some(d) = &self.drawer {
                 bg_stack = bg_stack.push(d.view(self.engine.as_deref(), &self.run, &self.notch_started, &running_ids).map(Msg::Drawer));
             }
@@ -1874,6 +1880,79 @@ impl App {
                 })
                 .into(),
         )
+    }
+
+    fn top_notch_bar(&self, running_ids: &[String]) -> Element<'_, Msg> {
+        let mut r = row![].spacing(10).align_y(iced::Center);
+        if let Some(id) = running_ids.first() {
+            let name = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.store.get_instance(id).ok())
+                .map(|i| i.name)
+                .unwrap_or_else(|| id.clone());
+            let state = self
+                .run
+                .states
+                .get(id)
+                .map(|s| s.state.as_str())
+                .unwrap_or("running");
+            let secs = self
+                .notch_started
+                .get(id)
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            let uptime = format!("{:02}:{:02}", secs / 60, secs % 60);
+            r = r
+                .push(container(Space::new()).width(7).height(7).style(theme::dot(Color::WHITE)))
+                .push(text(name).size(12).font(theme::bold()).color(Color::WHITE))
+                .push(text(format!("{state} · {uptime}")).size(11).color(theme::MUTED))
+                .push(
+                    button(text("Console").size(10.5).font(theme::bold()))
+                        .padding([3, 9])
+                        .style(theme::ghost_btn)
+                        .on_press(Msg::ViewConsole(id.clone())),
+                )
+                .push(
+                    button(text("Stop").size(10.5).font(theme::bold()))
+                        .padding([3, 9])
+                        .style(theme::notch_stop_btn)
+                        .on_press(Msg::Drawer(drawer::Msg::StopInst(id.clone()))),
+                );
+        } else {
+            r = r
+                .push(container(Space::new()).width(6).height(6).style(theme::dot(Color::from_rgba(1.0, 1.0, 1.0, 0.72))))
+                .push(text("SM Craft").size(11.5).font(theme::bold()).color(Color::WHITE))
+                .push(text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(theme::MUTED));
+        }
+        let pill = container(r)
+            .padding([5, 14])
+            .style(|_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.96))),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
+                    width: 1.25,
+                    radius: iced::border::Radius {
+                        top_left: 0.0,
+                        top_right: 0.0,
+                        bottom_left: 14.0,
+                        bottom_right: 14.0,
+                    },
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.85),
+                    offset: iced::Vector::new(0.0, 4.0),
+                    blur_radius: 16.0,
+                },
+                ..Default::default()
+            });
+        let tracked = companion::track_box(self.companion.layout.clone(), companion::TargetKind::Notch, pill);
+        container(tracked)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .align_y(iced::alignment::Vertical::Top)
+            .into()
     }
 
     fn begin_close_launcher_only(&mut self) -> Task<Msg> {
