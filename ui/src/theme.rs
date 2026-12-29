@@ -376,30 +376,30 @@ pub fn glass_frame<'a, M: 'a>(
     base_radius: f32,
 ) -> Element<'a, M> {
     let r = radius(base_radius);
-    let lip_r = (r - 1.5).max(1.0);
-    let inner_r = (r - 3.0).max(1.0);
+    let lip_r = (r - 1.0).max(1.0);
+    let inner_r = (r - 2.0).max(1.0);
     let inner = container(content)
         .padding(pad)
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(glass_fill_gradient(1)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
                 width: 1.0,
                 radius: inner_r.into(),
             },
             ..Default::default()
         });
     let lip = container(inner)
-        .padding(1.5)
+        .padding(1.0)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.88))),
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.90))),
             border: Border { radius: lip_r.into(), ..Default::default() },
             ..Default::default()
         });
     container(lip)
-        .padding(2)
+        .padding(1.25)
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(glass_rim_bg()),

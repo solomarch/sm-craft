@@ -358,25 +358,11 @@ impl State {
                 .on_exit(Msg::LaunchHover(false))
                 .into()
         };
-        let mut cluster_els: Vec<Element<Msg>> = Vec::new();
-        match sel {
-            Some(i) if running => cluster_els.push(cta("stop", "STOP GAME", true, Msg::Stop(i.id.clone()))),
-            Some(i) => cluster_els.push(cta("play", "LAUNCH GAME", false, Msg::Play(i.id.clone()))),
-            None => cluster_els.push(cta("plus", "CREATE PROFILE", false, Msg::Go(Nav::NewInstance))),
-        }
-        if let Some(i) = sel {
-            let items: Vec<Item> = self
-                .instances
-                .iter()
-                .map(|x| Item {
-                    id: x.id.clone(),
-                    label: format!("{} · {}", truncate_label(&x.name, 20), x.mc_version),
-                })
-                .collect();
-            let cur = items.iter().find(|x| x.id == i.id).cloned();
-            cluster_els.push(pick_list(items, cur, Msg::Pick).padding([12, 14]).width(230).style(theme::pick).into());
-        }
-        let cluster = iced::widget::Row::with_children(cluster_els).spacing(8).wrap().vertical_spacing(8.0);
+        let launch_cta: Element<Msg> = match sel {
+            Some(i) if running => cta("stop", "STOP GAME", true, Msg::Stop(i.id.clone())),
+            Some(i) => cta("play", "LAUNCH GAME", false, Msg::Play(i.id.clone())),
+            None => cta("plus", "CREATE PROFILE", false, Msg::Go(Nav::NewInstance)),
+        };
 
         let sub = text(match sel {
             Some(i) => format!(
@@ -429,7 +415,7 @@ impl State {
         .wrap()
         .vertical_spacing(7.0);
 
-        let mut cmd = column![badges, title, cluster, sub, ram_row, actions].spacing(10);
+        let mut cmd = column![badges, title, sub, ram_row, actions].spacing(12);
         if let Some(err) = &self.folder_note {
             cmd = cmd.push(text(err.clone()).size(11.5).color(theme::DANGER));
         }
@@ -818,9 +804,13 @@ impl State {
         .into();
 
         let profiles = column![deck_head, deck_row].spacing(10);
+        let floating_launch = container(launch_cta)
+            .width(Fill)
+            .center_x(Fill)
+            .padding(iced::Padding { top: 2.0, bottom: 8.0, ..Default::default() });
 
         scrollable(
-            container(column![hero, profiles, Space::new().height(8)].spacing(16).max_width(1260))
+            container(column![hero, profiles, floating_launch].spacing(14).max_width(1260))
                 .center_x(Fill)
                 .padding(iced::Padding { right: 14.0, ..Default::default() }),
         )

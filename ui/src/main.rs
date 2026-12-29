@@ -1926,22 +1926,22 @@ impl App {
                 .push(text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(theme::MUTED));
         }
         let pill = container(r)
-            .padding([5, 14])
+            .padding([6, 26])
             .style(|_| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.96))),
+                background: Some(iced::Background::Color(Color::BLACK)),
                 border: iced::Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
-                    width: 1.25,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: iced::border::Radius {
                         top_left: 0.0,
                         top_right: 0.0,
-                        bottom_left: 14.0,
-                        bottom_right: 14.0,
+                        bottom_left: 22.0,
+                        bottom_right: 22.0,
                     },
                 },
                 shadow: iced::Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.85),
-                    offset: iced::Vector::new(0.0, 4.0),
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                    offset: iced::Vector::new(0.0, 2.0),
                     blur_radius: 16.0,
                 },
                 ..Default::default()
