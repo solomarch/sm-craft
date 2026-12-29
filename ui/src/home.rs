@@ -1,9 +1,9 @@
 //! Streamlined Liquid Glass Home page + Borderless 3D Companion Stage + 3D Flip-Card Deck Carousel.
 use crate::companion::{self, CompanionState, TargetKind};
-use crate::ops::{self, Item, Res};
+use crate::ops::{self, Res};
 use crate::{icons, theme, Run};
 use iced::widget::image::Handle;
-use iced::widget::{button, column, container, image, mouse_area, pick_list, responsive, row, scrollable, slider, text, Space, Stack};
+use iced::widget::{button, column, container, image, mouse_area, responsive, row, scrollable, slider, text, Space, Stack};
 use iced::{Color, ContentFit, Element, Fill, Length, Rectangle, Task};
 use solocraft_core::home::{self, SkinInfo};
 use solocraft_core::models::{Account, Instance};
@@ -35,7 +35,6 @@ pub enum Nav {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Skin(Res<SkinInfo>),
-    Pick(Item),
     SelectCard(String),
     PrevDeck,
     NextDeck,
@@ -165,11 +164,6 @@ impl State {
     pub fn update(&mut self, engine: &Arc<Engine>, companion: &mut CompanionState, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Play(_) | Msg::Stop(_) | Msg::Go(_) | Msg::OpenConsole(_) => {}
-            Msg::Pick(it) => {
-                if let Some(idx) = self.instances.iter().position(|x| x.id == it.id) {
-                    self.select_idx(idx, companion);
-                }
-            }
             Msg::SelectCard(id) => {
                 if let Some(idx) = self.instances.iter().position(|x| x.id == id) {
                     if self.selected.as_deref() == Some(id.as_str()) {
@@ -526,7 +520,7 @@ impl State {
         let hero = companion::track_box(
             comp.layout.clone(),
             TargetKind::Hero,
-            container(theme::glass_frame(container(hero_stack).width(Fill).height(326), 0, 18.0))
+            container(theme::glass_frame(container(hero_stack).width(Fill).height(300), 0, 18.0))
                 .padding(iced::Padding { top: hero_bump, ..Default::default() }),
         );
 
@@ -790,7 +784,7 @@ impl State {
                 .center_y(Fill),
             )
             .width(168)
-            .height(246)
+            .height(222)
             .style(theme::add_card)
             .on_press(Msg::Go(Nav::NewInstance));
 

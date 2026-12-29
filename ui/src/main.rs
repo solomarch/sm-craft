@@ -50,7 +50,46 @@ fn write_trace(line: &str) {
     }
 }
 
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn seh_crash_filter(info: *const std::ffi::c_void) -> i32 {
+    if !info.is_null() {
+        #[repr(C)]
+        struct ExceptionPointers {
+            record: *const ExceptionRecord,
+            _context: *const std::ffi::c_void,
+        }
+        #[repr(C)]
+        struct ExceptionRecord {
+            code: u32,
+            flags: u32,
+            _next: *const std::ffi::c_void,
+            addr: *const std::ffi::c_void,
+        }
+        let ptrs = &*(info as *const ExceptionPointers);
+        if !ptrs.record.is_null() {
+            let rec = &*ptrs.record;
+            write_trace(&format!("NATIVE_SEH_CRASH code=0x{:08X} flags=0x{:X} addr={:?}", rec.code, rec.flags, rec.addr));
+        }
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+#[cfg(target_os = "windows")]
+fn install_seh_crash_hook() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetUnhandledExceptionFilter(
+            handler: Option<unsafe extern "system" fn(*const std::ffi::c_void) -> i32>,
+        ) -> *const std::ffi::c_void;
+    }
+    unsafe {
+        let _ = SetUnhandledExceptionFilter(Some(seh_crash_filter));
+    }
+}
+
 fn main() -> iced::Result {
+    #[cfg(target_os = "windows")]
+    install_seh_crash_hook();
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let loc = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();

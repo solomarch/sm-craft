@@ -179,7 +179,11 @@ pub fn ensure_bundled_packs(paths: &Paths, instance: &str) -> Result<(bool, bool
         atomic_write(&rp_path, BUNDLED_RESOURCEPACK_BYTES)?;
         wrote_rp = true;
     }
-    if !sp_path.exists() {
+    let sp_needs_upgrade = sp_path
+        .metadata()
+        .map(|m| m.len() < 3000)
+        .unwrap_or(true);
+    if sp_needs_upgrade {
         atomic_write(&sp_path, BUNDLED_SHADERPACK_BYTES)?;
         wrote_sp = true;
     }

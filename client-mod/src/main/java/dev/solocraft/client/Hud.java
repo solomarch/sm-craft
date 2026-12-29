@@ -110,12 +110,16 @@ public final class Hud {
         int bw = w + padX * 2 + barOff;
         int bh = count * lh + padY * 2 - (glass ? 2 : 1);
         if (glass) {
-            c.fillGradient(x, y, x + bw, y + bh, 0x7A161618, 0x8A000000);
+            // Fast 4-quad rounded OLED glass card (zero per-pixel loops for 900+ FPS)
+            c.fillGradient(x + 1, y, x + bw - 1, y + bh, 0xCC0D0D10, 0xD8000000);
+            c.fill(x, y + 1, x + 1, y + bh - 1, 0xCC08080A);
+            c.fill(x + bw - 1, y + 1, x + bw, y + bh - 1, 0xCC08080A);
+            roundBorder(c, x, y, bw, bh, 0x22FFFFFF);
             if (accentBar) {
-                c.fill(x + 1, y + 2, x + 3, y + bh - 2, cfg.accentColor());
+                c.fill(x + 2, y + 3, x + 4, y + bh - 3, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x, y, x + bw, y + bh, 0x55000000);
+            c.fill(x + 1, y, x + bw - 1, y + bh, 0x66000000);
         }
         int tx = x + padX + barOff;
         if (single != null) {
@@ -174,12 +178,16 @@ public final class Hud {
         boolean glass = cfg.background && cfg.glassHud;
         boolean accentBar = glass && cfg.hudAccentBar;
         if (glass) {
-            c.fillGradient(x, y, x + w, y + h, 0x7A161618, 0x8A000000);
+            // Fast 4-quad rounded OLED glass card (zero per-pixel loops for 900+ FPS)
+            c.fillGradient(x + 1, y, x + w - 1, y + h, 0xCC0D0D10, 0xD8000000);
+            c.fill(x, y + 1, x + 1, y + h - 1, 0xCC08080A);
+            c.fill(x + w - 1, y + 1, x + w, y + h - 1, 0xCC08080A);
+            roundBorder(c, x, y, w, h, 0x22FFFFFF);
             if (accentBar) {
-                c.fill(x + 1, y + 2, x + 3, y + h - 2, cfg.accentColor());
+                c.fill(x + 2, y + 3, x + 4, y + h - 3, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x, y, x + w, y + h, 0x55000000);
+            c.fill(x + 1, y, x + w - 1, y + h, 0x66000000);
         }
         return cardInset();
     }
