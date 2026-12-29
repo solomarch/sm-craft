@@ -16,7 +16,7 @@ import java.util.List;
  * search, module cards, keybind manager, and scrollable categorized settings.
  */
 public class MenuScreen extends Screen {
-    private static final int BASE_W = 580, BASE_H = 368;
+    private static final int BASE_W = 636, BASE_H = 382;
     private static final int BORDER = 0x18FFFFFF;
     private static final int TEXT = 0xFFF2F2F2;
     private static final int MUTED = 0xFFA3A3A8;
@@ -179,103 +179,92 @@ public class MenuScreen extends Screen {
         // Outer pure OLED glassmorphism frame with opposite-corner faded rim glow
         Hud.glassPanel(c, px, py, pw, ph, bgCol(), cfg.glassGlowWithAlpha(0x28));
 
-        // Header bar & hairline divider
-        c.fill(px + 1, py + 31, px + pw - 1, py + 32, 0x1FFFFFFF);
-        if (!Gfx.drawLogo(c, px + 10, py + 7, 18)) {
-            drawBrandCrest(c, px + 10, py + 7, accent);
+        // Header bar & hairline divider (Lunar Client style: crest left, centered tabs, search + close right)
+        c.fill(px + 1, py + 34, px + pw - 1, py + 35, 0x1FFFFFFF);
+        if (!Gfx.drawLogo(c, px + 12, py + 8, 18)) {
+            drawBrandCrest(c, px + 12, py + 8, accent);
         }
-        Gfx.text(c, tr, "SM Craft", px + 34, py + 12, TEXT, false);
-        Gfx.text(c, tr, "CLIENT", px + 84, py + 12, accent, false);
+        Gfx.text(c, tr, "SM CRAFT", px + 36, py + 13, TEXT, false);
 
-        int tx = px + 132;
-        tx = tabButton(c, tx, py + 7, "Mods", Tab.MODS, mx, my, accent);
-        tx = tabButton(c, tx, py + 7, "Keybinds", Tab.KEYBINDS, mx, my, accent);
-        tx = tabButton(c, tx, py + 7, "Settings", Tab.SETTINGS, mx, my, accent);
+        int tabTotalW = 196;
+        int tx = px + (pw - tabTotalW) / 2 - 20;
+        tx = tabButton(c, tx, py + 8, "MODS", Tab.MODS, mx, my, accent);
+        tx = tabButton(c, tx, py + 8, "SETTINGS", Tab.SETTINGS, mx, my, accent);
+        tx = tabButton(c, tx, py + 8, "KEYBINDS", Tab.KEYBINDS, mx, my, accent);
 
         if (!statusBanner.isEmpty() && System.currentTimeMillis() < statusBannerUntil) {
             int bw = tr.getWidth(statusBanner) + 12;
-            int bx = px + pw - 26 - bw;
-            if (bx > tx + 6) {
-                Hud.glassPanel(c, bx, py + 8, bw, 16, cfg.accentWithAlpha(0x2A), accent);
-                Gfx.text(c, tr, statusBanner, bx + 6, py + 12, accent, false);
+            int bx = tx + 6;
+            if (bx + bw < px + pw - 150) {
+                Hud.glassPanel(c, bx, py + 9, bw, 16, cfg.accentWithAlpha(0x2A), accent);
+                Gfx.text(c, tr, statusBanner, bx + 6, py + 13, accent, false);
             }
         }
 
-        int cx = px + pw - 22;
-        boolean closeHov = mx >= cx && mx < cx + 16 && my >= py + 8 && my < py + 24;
-        Hud.glassPanel(c, cx, py + 8, 16, 16, closeHov ? 0x55FB7185 : cardCol(), closeHov ? 0xFFFB7185 : BORDER);
-        Gfx.text(c, tr, "x", cx + 5, py + 12, closeHov ? 0xFFFFFFFF : MUTED, false);
-        hits.add(new Hit(cx, py + 8, 16, 16, this::close));
+        int cx = px + pw - 24;
+        boolean closeHov = mx >= cx && mx < cx + 16 && my >= py + 9 && my < py + 25;
+        Hud.glassPanel(c, cx, py + 9, 16, 16, closeHov ? 0x55FB7185 : cardCol(), closeHov ? 0xFFFB7185 : BORDER);
+        Gfx.text(c, tr, "x", cx + 5, py + 13, closeHov ? 0xFFFFFFFF : MUTED, false);
+        hits.add(new Hit(cx, py + 9, 16, 16, this::close));
 
-        // Left sidebar surface
-        int sbW = 120;
-        c.fill(px + 1, py + 32, px + sbW, py + ph - 1, sidebarCol());
-        c.fill(px + sbW, py + 32, px + sbW + 1, py + ph - 1, 0x1FFFFFFF);
+        if (searchable) {
+            drawSearch(c, tr, px + pw - 168, 138, mx, my, accent);
+        }
 
-        int sy = py + 39;
-        Gfx.text(c, tr, "CATEGORIES", px + 11, sy, DIM, false);
-        sy += 12;
-
-        String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility"};
-        String[] labels = {"All Features", "Favourites", "HUD", "Visual", "Utility"};
-        for (int i = 0; i < cats.length; i++) {
-            final String cat = cats[i];
-            boolean on = tab == Tab.MODS && category.equals(cat);
-            int bx = px + 8, bw = sbW - 16;
-            boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 19;
-            if (on) {
-                Hud.glassPanel(c, bx, sy, bw, 19, cfg.accentWithAlpha(0x22), cfg.accentWithAlpha(0x66));
-                c.fill(bx + 1, sy + 3, bx + 3, sy + 16, accent);
-            } else if (hov) {
-                Hud.glassPanel(c, bx, sy, bw, 19, cardHoverCol(), BORDER);
+        int cx0 = px + 14, cw0 = pw - 28;
+        if (tab == Tab.MODS) {
+            // Top horizontal category pills + quick profiles bar (Lunar style)
+            int catX = cx0, catY = py + 42;
+            String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility"};
+            String[] labels = {"All", "Favs", "HUD", "Visual", "Utility"};
+            for (int i = 0; i < cats.length; i++) {
+                final String cat = cats[i];
+                boolean on = category.equals(cat);
+                int bw = tr.getWidth(labels[i]) + 16;
+                boolean hov = mx >= catX && mx < catX + bw && my >= catY && my < catY + 18;
+                if (on) {
+                    Hud.glassPanel(c, catX, catY, bw, 18, cfg.accentWithAlpha(0x2C), accent);
+                } else if (hov) {
+                    Hud.glassPanel(c, catX, catY, bw, 18, cardHoverCol(), BORDER);
+                } else {
+                    Hud.glassPanel(c, catX, catY, bw, 18, cardCol(), BORDER);
+                }
+                Gfx.text(c, tr, labels[i], catX + 8, catY + 5, on ? TEXT : MUTED, false);
+                hits.add(new Hit(catX, catY, bw, 18, () -> { category = cat; scrollRows = 0; }));
+                catX += bw + 6;
             }
-            Gfx.text(c, tr, labels[i], bx + 8, sy + 6, on ? TEXT : MUTED, false);
-            String n = String.valueOf(count(cat));
-            Gfx.text(c, tr, n, bx + bw - 7 - tr.getWidth(n), sy + 6, on ? accent : DIM, false);
-            hits.add(new Hit(bx, sy, bw, 19, () -> { tab = Tab.MODS; category = cat; scrollRows = 0; }));
-            sy += 21;
-        }
 
-        // Quick Profiles section in sidebar
-        sy += 8;
-        Gfx.text(c, tr, "QUICK PROFILES", px + 11, sy, DIM, false);
-        sy += 12;
-        String[][] profiles = {
-            {"pvp", "PvP Minimal"},
-            {"smp", "SMP Clean"}
-        };
-        for (String[] p : profiles) {
-            if (sy + 18 > py + ph - 48) break;
-            int bx = px + 8, bw = sbW - 16;
-            boolean hov = mx >= bx && mx < bx + bw && my >= sy && my < sy + 17;
-            Hud.glassPanel(c, bx, sy, bw, 17, hov ? cardHoverCol() : cardCol(), hov ? cfg.accentWithAlpha(0x70) : BORDER);
-            Gfx.text(c, tr, p[1], bx + 8, sy + 5, hov ? TEXT : MUTED, false);
-            final String pid = p[0], plabel = p[1];
-            hits.add(new Hit(bx, sy, bw, 17, () -> {
-                Modules.applyProfile(pid, MinecraftClient.getInstance());
-                statusBanner = plabel + " applied";
-                statusBannerUntil = System.currentTimeMillis() + 2600;
-            }));
-            sy += 19;
-        }
+            // Right-aligned Quick Profiles
+            String[][] profiles = {{"smp", "SMP Clean"}, {"pvp", "PvP Minimal"}};
+            int pxRight = px + pw - 14;
+            for (String[] p : profiles) {
+                int bw = tr.getWidth(p[1]) + 14;
+                int bx = pxRight - bw;
+                boolean hov = mx >= bx && mx < bx + bw && my >= catY && my < catY + 18;
+                Hud.glassPanel(c, bx, catY, bw, 18, hov ? cardHoverCol() : cardCol(), hov ? cfg.accentWithAlpha(0x70) : BORDER);
+                Gfx.text(c, tr, p[1], bx + 7, catY + 5, hov ? TEXT : MUTED, false);
+                final String pid = p[0], plabel = p[1];
+                hits.add(new Hit(bx, catY, bw, 18, () -> {
+                    Modules.applyProfile(pid, MinecraftClient.getInstance());
+                    statusBanner = plabel + " applied";
+                    statusBannerUntil = System.currentTimeMillis() + 2600;
+                }));
+                pxRight = bx - 6;
+            }
 
-        // Bottom Publisher attribution & Edit HUD Layout pill
-        int ey = py + ph - 31;
-        Gfx.text(c, tr, "by SoLoMarch", px + 11, ey - 11, DIM, false);
-        boolean eh = mx >= px + 8 && mx < px + sbW - 8 && my >= ey && my < ey + 23;
-        Hud.glassPanel(c, px + 8, ey, sbW - 16, 23, eh ? cfg.accentWithAlpha(0x3E) : cfg.accentWithAlpha(0x22), accent);
-        String el = "Edit HUD Layout";
-        Gfx.text(c, tr, el, px + 8 + (sbW - 16 - tr.getWidth(el)) / 2, ey + 8, TEXT, false);
-        hits.add(new Hit(px + 8, ey, sbW - 16, 23, () -> MinecraftClient.getInstance().setScreen(new HudEditorScreen(this))));
+            drawMods(c, tr, cx0, cw0, mx, my, accent);
 
-        // Main panel area
-        int cx0 = px + sbW + 10, cw0 = pw - sbW - 20;
-        if (searchable) drawSearch(c, tr, cx0, cw0, mx, my, accent);
-
-        if (tab == Tab.MODS) drawMods(c, tr, cx0, cw0, mx, my, accent);
-        else if (tab == Tab.KEYBINDS) {
+            // Bottom centered Edit HUD Layout pill (Lunar style)
+            int ew = 136, eh2 = 22;
+            int ex = px + (pw - ew) / 2, ey = py + ph - 30;
+            boolean eh = mx >= ex && mx < ex + ew && my >= ey && my < ey + eh2;
+            Hud.glassPanel(c, ex, ey, ew, eh2, eh ? cfg.accentWithAlpha(0x42) : cfg.accentWithAlpha(0x26), accent);
+            String el = "EDIT HUD LAYOUT";
+            Gfx.text(c, tr, el, ex + (ew - tr.getWidth(el)) / 2, ey + 7, TEXT, false);
+            hits.add(new Hit(ex, ey, ew, eh2, () -> MinecraftClient.getInstance().setScreen(new HudEditorScreen(this))));
+        } else if (tab == Tab.KEYBINDS) {
             try {
-                keys.draw(c, cx0, py + 64, cw0, ph - 64 - 10, mx, my, search.text.toString(),
+                keys.draw(c, cx0, py + 44, cw0, ph - 54, mx, my, search.text.toString(),
                         (hx, hy, hw, hh, a) -> hits.add(new Hit(hx, hy, hw, hh, a)));
             } catch (Throwable t) {
                 String msg = Chat.brief(t);
@@ -283,7 +272,7 @@ public class MenuScreen extends Screen {
                     lastKeybindError = msg;
                     SoloClient.LOG.error("Keybind Manager error", t);
                 }
-                int ey2 = py + 68;
+                int ey2 = py + 54;
                 Gfx.text(c, tr, "The Keybind Manager hit an error on this Minecraft version:", cx0, ey2, 0xFFFB7185, false);
                 int yy = ey2 + 14;
                 for (OrderedText line : tr.wrapLines(Text.literal(msg), cw0)) {
@@ -298,21 +287,21 @@ public class MenuScreen extends Screen {
     }
 
     private void drawSearch(DrawContext c, TextRenderer tr, int x, int w, int mx, int my, int accent) {
-        int y = py + 39, h = 19;
-        Hud.glassPanel(c, x, y, w, h, 0xE60A0A0C, searchFocused ? accent : BORDER);
+        int y = py + 8, h = 18;
+        Hud.glassPanel(c, x, y, w, h, 0xE608080A, searchFocused ? accent : BORDER);
         String t = search.text.toString();
         if (t.isEmpty() && !searchFocused) {
-            Gfx.text(c, tr, "Search modules & binds...", x + 8, y + 6, DIM, false);
+            Gfx.text(c, tr, "Search...", x + 8, y + 5, DIM, false);
         } else {
             boolean caret = searchFocused && (System.currentTimeMillis() / 500) % 2 == 0;
-            Gfx.text(c, tr, t + (caret ? "_" : ""), x + 8, y + 6, TEXT, false);
+            Gfx.text(c, tr, t + (caret ? "_" : ""), x + 8, y + 5, TEXT, false);
         }
-        hits.add(new Hit(x, y, w - (t.isEmpty() ? 0 : 20), h, () -> searchFocused = true));
+        hits.add(new Hit(x, y, w - (t.isEmpty() ? 0 : 18), h, () -> searchFocused = true));
         if (!t.isEmpty()) {
-            int clx = x + w - 18;
+            int clx = x + w - 16;
             boolean chov = mx >= clx && mx < x + w && my >= y && my < y + h;
-            Gfx.text(c, tr, "x", clx + 6, y + 6, chov ? TEXT : MUTED, false);
-            hits.add(new Hit(clx, y, 18, h, () -> {
+            Gfx.text(c, tr, "x", clx + 5, y + 5, chov ? TEXT : MUTED, false);
+            hits.add(new Hit(clx, y, 16, h, () -> {
                 search.text.setLength(0);
                 scrollRows = 0;
             }));
@@ -336,11 +325,11 @@ public class MenuScreen extends Screen {
     }
 
     private void drawMods(DrawContext c, TextRenderer tr, int gx, int gw, int mx, int my, int accent) {
-        int gy = py + 64, gh = ph - 64 - 12;
-        int cols = gw >= 360 ? 3 : 2;
+        int gy = py + 68, gh = ph - 68 - 38;
+        int cols = gw >= 480 ? 4 : 3;
         int gap = 8;
         int cw = (gw - gap * (cols - 1)) / cols;
-        int chh = 56;
+        int chh = 62;
         List<Module> list = visible();
         int rows = (list.size() + cols - 1) / cols;
         int visRows = Math.max(1, (gh + gap) / (chh + gap));
@@ -355,32 +344,35 @@ public class MenuScreen extends Screen {
             boolean on = !action && m.isEnabled();
             boolean hov = mx >= x && mx < x + cw && my >= y && my < y + chh;
             int bg = hov ? cardHoverCol() : cardCol();
-            int border = on ? Config.get().accentWithAlpha(0x66) : (hov ? 0x38FFFFFF : BORDER);
+            int border = on ? Config.get().accentWithAlpha(0x88) : (hov ? 0x38FFFFFF : BORDER);
             Hud.glassPanel(c, x, y, cw, chh, bg, border);
-            if (on) c.fill(x + 2, y + 1, x + cw - 2, y + 2, Config.get().accentWithAlpha(0x50));
 
-            Gfx.text(c, tr, m.name, x + 8, y + 7, on ? TEXT : 0xFFD6DEE8, false);
-            List<OrderedText> lines = tr.wrapLines(Text.literal(m.description), cw - 16);
-            for (int l = 0; l < Math.min(2, lines.size()); l++) {
-                Gfx.text(c, tr, lines.get(l), x + 8, y + 20 + l * 10, MUTED, false);
-            }
-
-            int tw = 22, th = 10, tx2 = x + cw - tw - 8, ty = y + 7;
-            if (action) {
-                String actionLabel = "RUN";
-                int aw = tr.getWidth(actionLabel) + 10;
-                Hud.glassPanel(c, tx2 - aw + tw, ty - 1, aw, th + 2, Config.get().accentWithAlpha(0x36), accent);
-                Gfx.text(c, tr, actionLabel, tx2 - aw + tw + 5, ty + 1, accent, false);
-            } else {
-                Hud.round(c, tx2, ty, tw, th, on ? accent : 0xFF26262A);
-                int kx = on ? tx2 + tw - th + 1 : tx2 + 1;
-                Hud.round(c, kx, ty + 1, th - 2, th - 2, on ? Config.get().onAccentColor() : 0xFFF2F2F2);
-            }
-
+            // Top-left star favourite & top-right category tag
             boolean fav = Config.get().favourites.contains(m.id);
-            Gfx.text(c, tr, fav ? "★" : "☆", x + 8, y + chh - 13, fav ? 0xFFFBBF24 : DIM, false);
+            Gfx.text(c, tr, fav ? "★" : "☆", x + 7, y + 6, fav ? 0xFFFBBF24 : DIM, false);
             String catTag = m.category.toUpperCase();
-            Gfx.text(c, tr, catTag, x + cw - 8 - tr.getWidth(catTag), y + chh - 13, DIM, false);
+            Gfx.text(c, tr, catTag, x + cw - 7 - tr.getWidth(catTag), y + 6, DIM, false);
+
+            // Centered Module Title (Lunar style)
+            String title = m.name;
+            if (tr.getWidth(title) > cw - 12) {
+                title = tr.trimToWidth(title, cw - 18) + "...";
+            }
+            Gfx.text(c, tr, title, x + (cw - tr.getWidth(title)) / 2, y + 20, on ? TEXT : 0xFFE2E8F0, false);
+
+            // Centered Lunar-style ENABLED / DISABLED / RUN pill button at bottom
+            int bw = cw - 20, bh = 16, bx = x + 10, by = y + chh - bh - 7;
+            if (action) {
+                Hud.glassPanel(c, bx, by, bw, bh, Config.get().accentWithAlpha(0x36), accent);
+                String lbl = "RUN";
+                Gfx.text(c, tr, lbl, bx + (bw - tr.getWidth(lbl)) / 2, by + 4, accent, false);
+            } else {
+                int pillBg = on ? Config.get().accentWithAlpha(0x38) : 0xB80A0A0D;
+                int pillBorder = on ? accent : 0x24FFFFFF;
+                Hud.glassPanel(c, bx, by, bw, bh, pillBg, pillBorder);
+                String lbl = on ? "ENABLED" : "DISABLED";
+                Gfx.text(c, tr, lbl, bx + (bw - tr.getWidth(lbl)) / 2, by + 4, on ? TEXT : MUTED, false);
+            }
 
             final Module mod = m;
             hits.add(new Hit(x, y, cw, chh, () -> {
@@ -390,7 +382,7 @@ public class MenuScreen extends Screen {
                     Config.save();
                 }
             }));
-            hits.add(new Hit(x, y + chh - 16, 20, 16, () -> {
+            hits.add(new Hit(x, y, 22, 18, () -> {
                 if (!Config.get().favourites.remove(mod.id)) Config.get().favourites.add(mod.id);
                 Config.save();
             }));
@@ -400,7 +392,7 @@ public class MenuScreen extends Screen {
             Gfx.text(c, tr, s, gx + 8, gy + 8, MUTED, false);
         } else if (rows > visRows) {
             String s = "Scroll " + (scrollRows + 1) + "/" + (rows - visRows + 1);
-            Gfx.text(c, tr, s, gx + gw - tr.getWidth(s), py + ph - 11, DIM, false);
+            Gfx.text(c, tr, s, gx + gw - tr.getWidth(s), py + ph - 22, DIM, false);
         }
     }
 
