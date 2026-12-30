@@ -12,8 +12,8 @@ android {
         applicationId = "dev.solocraft.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1808
-        versionName = "1.8.8"
+        versionCode = 1809
+        versionName = "1.8.9"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

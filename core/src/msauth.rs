@@ -419,10 +419,23 @@ pub async fn ensure_token(store: &Store, acc: &Account) -> Result<(String, McSes
         .cloned()
         .ok_or_else(|| anyhow!("This Microsoft account needs to sign in again (Settings → Accounts)."))?;
     if !sec.mc_token.is_empty() && sec.expires_at > now() + 300 {
-        return Ok((
-            sec.mc_token.clone(),
-            McSession { token: sec.mc_token, expires_at: sec.expires_at, username: acc.username.clone(), uuid: acc.uuid.clone() },
-        ));
+        let ep = endpoints();
+        let still_valid = match client()
+            .get(&ep.profile)
+            .bearer_auth(&sec.mc_token)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            Ok(resp) => !matches!(resp.status().as_u16(), 401 | 403),
+            Err(_) => true,
+        };
+        if still_valid {
+            return Ok((
+                sec.mc_token.clone(),
+                McSession { token: sec.mc_token, expires_at: sec.expires_at, username: acc.username.clone(), uuid: acc.uuid.clone() },
+            ));
+        }
     }
     let client_id = effective_client_id(store);
     let ms = refresh_ms(&client_id, &sec.refresh_token).await?;

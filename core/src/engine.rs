@@ -9,7 +9,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::oneshot;
 
 const TAIL_LINES: usize = 600;
@@ -80,18 +79,19 @@ fn emit_pumped_line(
     });
 }
 
-async fn pump<R: AsyncRead + Unpin>(
+fn pump_sync<R: std::io::Read>(
     reader: R,
     sink: Arc<dyn EventSink>,
     id: String,
     tail: Arc<Mutex<VecDeque<String>>>,
     from_stderr: bool,
 ) {
-    let mut r = BufReader::new(reader);
+    use std::io::BufRead;
+    let mut r = std::io::BufReader::new(reader);
     let mut buf: Vec<u8> = Vec::new();
     let mut truncated = false;
     loop {
-        let avail = match r.fill_buf().await {
+        let avail = match r.fill_buf() {
             Ok(b) if b.is_empty() => {
                 if !buf.is_empty() || truncated {
                     emit_pumped_line(&mut buf, truncated, &sink, &id, &tail, from_stderr);
@@ -314,22 +314,25 @@ impl Engine {
             id,
             format!("[SM Craft] Starting {} as {}", version.id, account.username),
         );
-        let mut cmd = tokio::process::Command::new(&java.path);
+        let mut cmd = std::process::Command::new(&java.path);
         cmd.args(&built.args)
             .current_dir(&game_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(false);
+            .stderr(Stdio::piped());
         for (k, v) in &built.env {
             cmd.env(k, v);
         }
         #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("Could not start Java at {}: {e}", java.path))?;
-        if let Some(pid) = child.id() {
+        let pid = child.id();
+        {
             let cpu_pct = settings.cpu_cores_pct;
             let high_prio = settings.game_high_priority;
             if let Ok(note) = tokio::task::spawn_blocking(move || apply_process_cpu_tuning(pid, cpu_pct, high_prio)).await {
@@ -338,31 +341,76 @@ impl Engine {
         }
 
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let h_out = child.stdout.take().map(|s| {
-            tokio::spawn(pump(s, sink.clone(), id.to_string(), tail.clone(), false))
-        });
-        let h_err = child.stderr.take().map(|s| {
-            tokio::spawn(pump(s, sink.clone(), id.to_string(), tail.clone(), true))
-        });
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let (out_tx, out_rx) = oneshot::channel();
+        if let Some(s) = stdout_pipe {
+            let sink_c = sink.clone();
+            let id_s = id.to_string();
+            let tail_c = tail.clone();
+            std::thread::spawn(move || {
+                pump_sync(s, sink_c, id_s, tail_c, false);
+                let _ = out_tx.send(());
+            });
+        } else {
+            let _ = out_tx.send(());
+        }
+        let (err_tx, err_rx) = oneshot::channel();
+        if let Some(s) = stderr_pipe {
+            let sink_c = sink.clone();
+            let id_s = id.to_string();
+            let tail_c = tail.clone();
+            std::thread::spawn(move || {
+                pump_sync(s, sink_c, id_s, tail_c, true);
+                let _ = err_tx.send(());
+            });
+        } else {
+            let _ = err_tx.send(());
+        }
 
         emit_state(&*sink, id, "running", "Minecraft is running");
         let started = std::time::Instant::now();
         let mut killed = false;
-        let pid = child.id();
+        let (kill_fwd_tx, kill_fwd_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, mut done_rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let res = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(st),
+                    Ok(None) => {
+                        if kill_fwd_rx.try_recv().is_ok() {
+                            kill_tree(Some(pid));
+                            if let Err(e) = child.kill() {
+                                match child.try_wait() {
+                                    Ok(Some(st)) => break Ok(st),
+                                    _ => {
+                                        let _ = done_tx.send(Err(anyhow!("Could not terminate game process: {e}")));
+                                        return;
+                                    }
+                                }
+                            }
+                            break child.wait().map_err(anyhow::Error::from);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                    }
+                    Err(e) => break Err(anyhow::Error::from(e)),
+                }
+            };
+            let _ = done_tx.send(res);
+        });
         let status = tokio::select! {
-            s = child.wait() => s?,
+            res = &mut done_rx => res??,
             r = &mut kill_rx => {
                 if r.is_ok() {
                     killed = true;
-                    let _ = tokio::task::spawn_blocking(move || kill_tree(pid)).await;
-                    let _ = child.kill().await;
+                    let _ = kill_fwd_tx.send(());
                 }
-                child.wait().await?
+                done_rx.await??
             }
         };
         // A helper process left behind by the game can keep the output pipes open
         // forever, which used to leave the instance stuck on "Running".
-        for h in [h_out, h_err].into_iter().flatten() {
+        for h in [out_rx, err_rx] {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), h).await;
         }
 

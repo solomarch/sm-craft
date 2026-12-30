@@ -524,7 +524,7 @@ impl Telemetry {
             Some(prev) => {
                 let dt = now.duration_since(prev).as_secs_f32();
                 if dt > 0.001 && dt < 0.5 {
-                    (1.0 / dt).clamp(1.0, 65.0)
+                    (1.0 / dt).max(1.0)
                 } else {
                     60.0
                 }

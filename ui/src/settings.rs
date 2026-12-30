@@ -65,6 +65,8 @@ pub enum Msg {
     CheckUpd,
     UpdRes(Res<UpdateInfo>),
     OpenUpdate,
+    OpenReleases,
+    OpenUrlDone(Res<()>),
     Quit,
 }
 
@@ -692,6 +694,24 @@ impl State {
                     }
                 }
             }
+            Msg::OpenReleases => {
+                let url = match &self.upd {
+                    Some(Ok(u)) if !u.page_url.is_empty() && solocraft_core::update::url_allowed(&u.page_url) => u.page_url.clone(),
+                    _ => format!("https://github.com/{}/releases", solocraft_core::update::repo()),
+                };
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || open::that(url).map_err(|e| e.to_string())),
+                    |res| match res {
+                        Ok(r) => Msg::OpenUrlDone(r),
+                        Err(e) => Msg::OpenUrlDone(Err(e.to_string())),
+                    },
+                );
+            }
+            Msg::OpenUrlDone(r) => {
+                if let Err(e) = r {
+                    self.note = Some(Err(format!("Could not open releases page: {e}")));
+                }
+            }
             Msg::Quit => {}
         }
         Task::none()
@@ -1083,6 +1103,8 @@ impl State {
         let mut urow = row![btn(if self.upd_busy { "Checking…" } else { "Check for updates" }, (!self.upd_busy).then_some(Msg::CheckUpd))].spacing(8);
         if matches!(&self.upd, Some(Ok(u)) if u.available) {
             urow = urow.push(primary("Update now", Some("download"), Some(Msg::OpenUpdate)));
+        } else {
+            urow = urow.push(btn("Releases", (!self.upd_busy).then_some(Msg::OpenReleases)));
         }
         let updates = card(
             "Updates & Publisher",

@@ -1010,6 +1010,103 @@ pub async fn check_updates(paths: &Paths, inst: &Instance) -> Result<Vec<ModUpda
     Ok(out)
 }
 
+/// Checks for Modrinth updates matching the instance's loader and Minecraft version,
+/// skips any update marked incompatible with another installed mod, and applies all
+/// compatible updates automatically. Returns `(updated_count, skipped_incompatible_count)`.
+pub async fn check_and_update_all(
+    paths: &Paths,
+    inst: &Instance,
+    sink: &dyn EventSink,
+) -> Result<(usize, usize)> {
+    let updates = check_updates(paths, inst).await?;
+    if updates.is_empty() {
+        return Ok((0, 0));
+    }
+    let installed_mods = list_mods(paths, &inst.id).await?;
+    let enabled_mods: Vec<_> = installed_mods.into_iter().filter(|m| m.enabled).collect();
+    let installed_pids: std::collections::HashSet<String> = enabled_mods
+        .iter()
+        .filter_map(|m| m.project_id.clone())
+        .collect();
+    let mut installed_vids: std::collections::HashSet<String> = enabled_mods
+        .iter()
+        .filter_map(|m| m.version_id.clone())
+        .collect();
+    let mut deps_by_owner: std::collections::HashMap<String, Vec<Dependency>> =
+        std::collections::HashMap::new();
+    for m in &enabled_mods {
+        if m.project_id.as_deref().is_some_and(|p| p.starts_with("cf:")) {
+            continue;
+        }
+        let Some(vid) = m.version_id.as_deref() else {
+            continue;
+        };
+        let iv = get_version(vid).await?;
+        deps_by_owner.insert(vid.to_string(), iv.dependencies);
+    }
+    let allowed_loaders = loader_filter(&inst.loader);
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+    for u in updates {
+        let from_vid = enabled_mods
+            .iter()
+            .find(|m| m.filename == u.filename)
+            .and_then(|m| m.version_id.as_deref());
+        let is_pinned = from_vid.is_some_and(|fv| {
+            deps_by_owner
+                .values()
+                .flatten()
+                .any(|d| d.dependency_type == "required" && d.version_id.as_deref() == Some(fv))
+        });
+        if is_pinned {
+            skipped += 1;
+            continue;
+        }
+        let v = get_version(&u.to_version_id).await?;
+        let mc_ok = v.game_versions.iter().any(|g| g == &inst.mc_version);
+        let loader_ok = allowed_loaders.is_empty()
+            || v.loaders.iter().any(|l| allowed_loaders.contains(&l.as_str()));
+        let existing_conflict = deps_by_owner.values().flatten().any(|d| {
+            d.dependency_type == "incompatible"
+                && match (d.version_id.as_deref(), d.project_id.as_deref()) {
+                    (Some(dvid), _) => dvid == u.to_version_id,
+                    (None, Some(pid)) => pid == u.project_id,
+                    (None, None) => false,
+                }
+        });
+        let has_conflict = existing_conflict
+            || v.dependencies.iter().any(|d| {
+                d.dependency_type == "incompatible"
+                    && match (d.version_id.as_deref(), d.project_id.as_deref()) {
+                        (Some(vid), _) => installed_vids.contains(vid),
+                        (None, Some(pid)) => installed_pids.contains(pid),
+                        (None, None) => false,
+                    }
+            });
+        let missing_req = v.dependencies.iter().any(|d| {
+            d.dependency_type == "required"
+                && match (d.version_id.as_ref(), d.project_id.as_ref()) {
+                    (Some(vid), _) => !installed_vids.contains(vid),
+                    (None, Some(pid)) => !installed_pids.contains(pid),
+                    (None, None) => false,
+                }
+        });
+        if !mc_ok || !loader_ok || has_conflict || missing_req {
+            skipped += 1;
+            continue;
+        }
+        update_mod(paths, inst, &u.filename, &u.to_version_id, sink).await?;
+        if let Some(fv) = from_vid {
+            installed_vids.remove(fv);
+            deps_by_owner.remove(fv);
+        }
+        installed_vids.insert(u.to_version_id.clone());
+        deps_by_owner.insert(u.to_version_id.clone(), v.dependencies);
+        updated += 1;
+    }
+    Ok((updated, skipped))
+}
+
 /// Replaces one mod with a newer version. The new file is downloaded and
 /// verified first; the old jar is moved to `mods-backup` rather than deleted,
 /// so an update can always be rolled back by hand.

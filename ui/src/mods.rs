@@ -31,7 +31,7 @@ pub enum Msg {
     Toggle(String, bool),
     Remove(String),
     CheckUpdates,
-    Updates(Res<Vec<ModUpdate>>),
+    UpdatesApplied(Res<(usize, usize)>),
     UpdateOne(ModUpdate),
     Updated(Res<()>),
     OpenFolder,
@@ -300,19 +300,28 @@ impl State {
                     return Task::none();
                 }
                 let Some(inst) = self.inst(engine) else { return Task::none() };
-                self.busy = Some("Checking for updates…".into());
+                self.busy = Some("Checking & updating compatible mods…".into());
                 let paths = engine.paths().clone();
-                return Task::perform(async move { modrinth::check_updates(&paths, &inst).await.map_err(ops::err) }, Msg::Updates);
+                let sink = crate::sink();
+                return Task::perform(
+                    async move { modrinth::check_and_update_all(&paths, &inst, &*sink).await.map_err(ops::err) },
+                    Msg::UpdatesApplied,
+                );
             }
-            Msg::Updates(r) => {
+            Msg::UpdatesApplied(r) => {
                 self.busy = None;
-                match r {
-                    Ok(u) => {
-                        self.note = Some(Ok(if u.is_empty() { "All mods are up to date".into() } else { format!("{} update(s) available", u.len()) }));
-                        self.updates = Some(u);
+                let suffix = if engine.is_running(&self.id) { " (relaunch game to load)" } else { "" };
+                self.note = Some(r.map(|(updated, skipped)| {
+                    if updated == 0 && skipped == 0 {
+                        "All mods are up to date".into()
+                    } else if skipped == 0 {
+                        format!("Updated {updated} compatible mod(s){suffix}")
+                    } else {
+                        format!("Updated {updated} mod(s), skipped {skipped} incompatible{suffix}")
                     }
-                    Err(e) => self.note = Some(Err(e)),
-                }
+                }));
+                self.updates = None;
+                return self.load_mods(engine);
             }
             Msg::UpdateOne(u) => {
                 if self.busy.is_some() {
@@ -601,7 +610,7 @@ impl State {
         let tools = row![
             container(row![{ let i: Element<'static, Msg> = icons::icon("search", 13.0, theme::MUTED).into(); i }, text_input("Filter installed mods", &self.filter).on_input(Msg::Filter).padding([8, 4]).size(13).style(|t, s| { let mut st = theme::search_input(t, s); st.border.width = 0.0; st.background = iced::Background::Color(Color::TRANSPARENT); st })].spacing(8).align_y(iced::Center)).padding([0, 12]).width(Fill).style(theme::gb_box),
             button(text("+ Add .jar").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([9, 12]).style(theme::sec_btn).on_press_maybe(idle.then_some(Msg::AddJar)),
-            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Updates").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 12]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::CheckUpdates)),
+            button(row![{ let i: Element<'static, Msg> = icons::icon("refresh", 13.0, theme::BONE).into(); i }, text("Check & Update").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 12]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::CheckUpdates)),
             button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, theme::on_accent()).into(); i }, text(if idle { "FPS Booster" } else { "Working…" }).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([9, 14]).style(theme::btn_primary).on_press_maybe(idle.then_some(Msg::InstallFps)),
         ]
         .spacing(8)

@@ -894,6 +894,36 @@ pub async fn apply(
             pending_writes.push(("config/sodium-extra-options.json".into(), bytes));
         }
 
+        if t == Tier::MaxFps {
+            let iris_rel = "config/iris.properties";
+            let iris_path = game.join(iris_rel);
+            if iris_path.is_file() {
+                if let Ok(orig) = std::fs::read_to_string(&iris_path) {
+                    remember_file(&mut backup, &game, iris_rel)?;
+                    let mut found = false;
+                    let mut lines: Vec<String> = orig
+                        .lines()
+                        .map(|l| {
+                            let trimmed = l.trim_start();
+                            if trimmed.starts_with("enableShaders")
+                                && trimmed["enableShaders".len()..].trim_start().starts_with('=')
+                            {
+                                found = true;
+                                "enableShaders=false".to_string()
+                            } else {
+                                l.to_string()
+                            }
+                        })
+                        .collect();
+                    if !found {
+                        lines.push("enableShaders=false".to_string());
+                    }
+                    let patched = lines.join("\n") + "\n";
+                    pending_writes.push((iris_rel.into(), patched.into_bytes()));
+                }
+            }
+        }
+
         // Write backup atomically BEFORE mutating options.txt or config/*.json.
         save_backup(&paths_save, &inst_save.id, &backup)?;
 

@@ -566,7 +566,7 @@ impl App {
             } else {
                 iced::Subscription::none()
             },
-            if self.animating() { iced::time::every(std::time::Duration::from_millis(16)).map(|_| Msg::Frame) } else { iced::Subscription::none() },
+            if self.animating() { iced::window::frames().map(|_| Msg::Frame) } else { iced::Subscription::none() },
         ])
     }
 
@@ -627,7 +627,7 @@ impl App {
             || (!self.is_low_spec()
                 && ((!game_running && self.perf_mode == "Ultra 60Hz")
                     || (!game_running && matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && self.mods.is_none())
-                    || self.companion.live
+                    || (!game_running && self.companion.live)
                     || self.boot_t() < 1.0
                     || self.page_t() < 1.0
                     || self.drawer.as_ref().is_some_and(|d| d.animating())

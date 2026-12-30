@@ -199,16 +199,31 @@ pub fn build_with_options(
         args.push(l.clone());
     }
 
-    // Universal multi-core JVM thread allocation (works across all MC versions, loaders, and modpacks).
-    // Cap GC/ForkJoin pool threads at 8 on high-thread CPUs so background pauses never starve the desktop compositor.
+    let jvm_raw: Vec<String> = match v.arguments.as_ref() {
+        Some(a) if !a.jvm.is_empty() => flatten_args(&a.jvm, &features),
+        _ => vec![
+            "-Djava.library.path=${natives_directory}".into(),
+            "-cp".into(),
+            "${classpath}".into(),
+        ],
+    };
+
+    // Universal multi-core JVM thread allocation (scales dynamically to allocated host cores).
     let total_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let cores = allocated_cores(total_cores, cpu_cores_pct);
-    let pool_cores = cores.min(8);
-    let conc = (pool_cores / 2).max(1);
-    if !has_flag_prefix(&args, "-XX:ParallelGCThreads=") {
+    let pool_cores = cores;
+    let eff_parallel = args
+        .iter()
+        .chain(jvm_raw.iter())
+        .rev()
+        .find_map(|a| a.strip_prefix("-XX:ParallelGCThreads=").and_then(|v| v.parse::<usize>().ok()))
+        .unwrap_or(pool_cores)
+        .max(1);
+    let conc = (eff_parallel / 2).max(1).min(eff_parallel);
+    if !has_flag_prefix(&args, "-XX:ParallelGCThreads=") && !has_flag_prefix(&jvm_raw, "-XX:ParallelGCThreads=") {
         args.push(format!("-XX:ParallelGCThreads={pool_cores}"));
     }
-    if !has_flag_prefix(&args, "-XX:ConcGCThreads=") {
+    if !has_flag_prefix(&args, "-XX:ConcGCThreads=") && !has_flag_prefix(&jvm_raw, "-XX:ConcGCThreads=") {
         args.push(format!("-XX:ConcGCThreads={conc}"));
     }
     if !has_flag_prefix(&args, "-Djava.util.concurrent.ForkJoinPool.common.parallelism=") {
@@ -218,14 +233,6 @@ pub fn build_with_options(
     if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {
         args.push(format!("-XX:ActiveProcessorCount={cores}"));
     }
-    let jvm_raw: Vec<String> = match v.arguments.as_ref() {
-        Some(a) if !a.jvm.is_empty() => flatten_args(&a.jvm, &features),
-        _ => vec![
-            "-Djava.library.path=${natives_directory}".into(),
-            "-cp".into(),
-            "${classpath}".into(),
-        ],
-    };
     let is_gc_flag = |a: &str| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC");
     let has_gc = args.iter().any(|a| is_gc_flag(a)) || jvm_raw.iter().any(|a| is_gc_flag(a));
     if java_11_plus && !has_gc {
