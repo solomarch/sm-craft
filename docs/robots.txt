@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://solomarch.github.io/sm-craft/sitemap.xml

@@ -668,7 +668,20 @@ impl ImportTab {
             row![btn(if self.busy { "Importing…" } else { "Import" }, Some("download"), (!self.busy && !self.path.trim().is_empty()).then_some(IMsg::Go), theme::btn_primary)],
         ]
         .spacing(10);
-        if let Some(n) = &self.note {
+        if self.busy {
+            c = c.push(
+                container(
+                    column![
+                        text("Importing modpack archive & verifying checksums…").size(12).font(theme::bold()).color(theme::BONE),
+                        iced::widget::progress_bar(0.0..=1.0, 0.5).girth(5),
+                    ]
+                    .spacing(6),
+                )
+                .padding([10, 12])
+                .width(Fill)
+                .style(theme::diag_info),
+            );
+        } else if let Some(n) = &self.note {
             c = c.push(text(match n { Ok(s) | Err(s) => s.clone() }).size(12).color(if n.is_ok() { theme::OK } else { theme::DANGER }));
         }
         let li = |s: &'a str| text(format!("•  {s}")).size(12);

@@ -117,6 +117,17 @@ fn main() -> iced::Result {
         unsafe { std::env::set_var("WGPU_POWER_PREF", "low"); }
     }
     #[cfg(target_os = "windows")]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+        }
+        let app_id: Vec<u16> = "SMCraft.Launcher.1.8.10\0".encode_utf16().collect();
+        unsafe {
+            let _ = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+        }
+    }
+    #[cfg(target_os = "windows")]
     spawn_win32_taskbar_icon_fix();
     let res = iced::application(App::boot, App::update, App::view)
         .title("SM Craft")
@@ -134,32 +145,44 @@ fn main() -> iced::Result {
 #[cfg(target_os = "windows")]
 fn spawn_win32_taskbar_icon_fix() {
     use std::ffi::c_void;
-    const IMAGE_ICON: u32 = 1;
-    const LR_SHARED: u32 = 0x8000;
     const WM_SETICON: u32 = 0x0080;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const GCLP_HICON: i32 = -14;
     const GCLP_HICONSM: i32 = -34;
-    const SM_CXICON: i32 = 11;
-    const SM_CYICON: i32 = 12;
-    const SM_CXSMICON: i32 = 49;
-    const SM_CYSMICON: i32 = 50;
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
         fn GetCurrentProcessId() -> u32;
     }
     #[link(name = "user32")]
     extern "system" {
-        fn LoadImageW(hinst: *mut c_void, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
-        fn GetSystemMetrics(index: i32) -> i32;
         fn EnumWindows(cb: extern "system" fn(*mut c_void, isize) -> i32, lparam: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
         fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
+        fn CreateIconFromResourceEx(
+            presbits: *const u8,
+            dw_res_size: u32,
+            f_icon: i32,
+            dw_ver: u32,
+            cx_desired: i32,
+            cy_desired: i32,
+            flags: u32,
+        ) -> *mut c_void;
+    }
+
+    unsafe fn hicon_from_png(size: i32) -> *mut c_void {
+        CreateIconFromResourceEx(
+            LOGO_BYTES.as_ptr(),
+            LOGO_BYTES.len() as u32,
+            1,
+            0x0003_0000,
+            size,
+            size,
+            0,
+        )
     }
 
     struct Ctx {
@@ -189,24 +212,20 @@ fn spawn_win32_taskbar_icon_fix() {
     }
 
     std::thread::spawn(|| unsafe {
-        let hinst = GetModuleHandleW(std::ptr::null());
-        let big_w = GetSystemMetrics(SM_CXICON).max(32);
-        let big_h = GetSystemMetrics(SM_CYICON).max(32);
-        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
-        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
-        let big = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, big_w, big_h, LR_SHARED);
-        let small = LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, sm_w, sm_h, LR_SHARED);
+        let big = hicon_from_png(64);
+        let small = hicon_from_png(32);
+        write_trace(&format!("taskbar icon handles: big_ok={} small_ok={}", !big.is_null(), !small.is_null()));
         if big.is_null() && small.is_null() {
             return;
         }
         let pid = GetCurrentProcessId();
-        for attempt in 0..40 {
+        for attempt in 0..100 {
             let mut ctx = Ctx { pid, big, small, applied: false };
             EnumWindows(cb, &mut ctx as *mut Ctx as isize);
-            if ctx.applied && attempt >= 4 {
+            if ctx.applied && attempt >= 40 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
     });
 }
@@ -333,6 +352,7 @@ struct App {
     inst: Option<instances::State>,
     servers: Option<servers::State>,
     mods: Option<mods::State>,
+    mods_open: bool,
     fps: Option<fps::State>,
     set: Option<settings::State>,
     drawer: Option<drawer::State>,
@@ -433,6 +453,7 @@ impl App {
             inst: None,
             servers: None,
             mods: None,
+            mods_open: false,
             fps: None,
             set: None,
             drawer: None,
@@ -626,7 +647,7 @@ impl App {
         self.closing_at.is_some()
             || (!self.is_low_spec()
                 && ((!game_running && self.perf_mode == "Ultra 60Hz")
-                    || (!game_running && matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && self.mods.is_none())
+                    || (!game_running && matches!(self.tab, Tab::Home | Tab::Settings) && self.palette.is_none() && !self.mods_open)
                     || (!game_running && self.companion.live)
                     || self.boot_t() < 1.0
                     || self.page_t() < 1.0
@@ -634,7 +655,7 @@ impl App {
                     || self.glow_moving()
                     || self.dock_spring.moving()
                     || self.launching_active()
-                    || (self.mods.is_some() && self.modal_t() < 1.0)
+                    || (self.mods_open && self.modal_t() < 1.0)
                     || matches!(self.upd, Upd::Installing(_))))
     }
 
@@ -653,9 +674,21 @@ impl App {
             self.toast(false, "Create an instance first".into());
             return Task::none();
         };
+        if let Some(m) = &self.mods {
+            if m.is_busy() {
+                if m.id == id {
+                    self.mods_open = true;
+                    self.modal_at = Instant::now();
+                } else {
+                    self.toast(false, format!("Wait for {}'s mod task to finish first", m.name));
+                }
+                return Task::none();
+            }
+        }
         match mods::State::new(&e, &id) {
             Some((s, t)) => {
                 self.mods = Some(s);
+                self.mods_open = true;
                 self.modal_at = Instant::now();
                 t.map(Msg::Mods)
             }
@@ -704,6 +737,14 @@ impl App {
     }
 
     fn launch_with_quick_play(&mut self, id: String, qp: Option<solocraft_core::launch::QuickPlay>) -> Task<Msg> {
+        if self.inst.as_ref().is_some_and(|i| i.is_editing_busy(&id)) {
+            self.toast(false, "Wait for the active instance edit to finish before launching".into());
+            return Task::none();
+        }
+        if let Some(mods) = self.mods.as_ref().filter(|mods| mods.is_busy() && mods.id == id) {
+            self.toast(false, format!("Wait for {}'s active Mods task to finish before launching", mods.name));
+            return Task::none();
+        }
         let Some(engine) = self.engine.clone() else { return Task::none() };
         if engine.is_running(&id) {
             if let Some(target_qp) = qp {
@@ -735,6 +776,9 @@ impl App {
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         let t = self.update_inner(msg);
         self.collect_notes();
+        if !self.mods_open && self.mods.as_ref().is_some_and(|m| !m.is_busy()) {
+            self.mods = None;
+        }
         t
     }
 
@@ -934,6 +978,11 @@ impl App {
                 return Task::batch([t1, t2]);
             }
             Msg::Fps(fps::Msg::Apply) => {
+                let sel = self.fps.as_ref().and_then(|f| f.selected());
+                if let Some(mods) = self.mods.as_ref().filter(|mods| mods.is_busy() && Some(mods.id.as_str()) == sel) {
+                    self.toast(false, format!("Wait for {}'s active Mods task to finish before applying FPS Lab", mods.name));
+                    return Task::none();
+                }
                 if let Some(e) = self.engine.clone().filter(|_| self.fps.is_some()) {
                     let (sink, ev_task) = self.event_sink();
                     if let Some(f) = &mut self.fps {
@@ -949,11 +998,20 @@ impl App {
                 }
             }
             Msg::Fps(m) => {
+                if matches!(m, fps::Msg::Undo | fps::Msg::MinMb(_) | fps::Msg::MaxMb(_) | fps::Msg::MinGb(_) | fps::Msg::MaxGb(_)) {
+                    let sel = self.fps.as_ref().and_then(|f| f.selected());
+                    if let Some(mods) = self.mods.as_ref().filter(|mods| mods.is_busy() && Some(mods.id.as_str()) == sel) {
+                        self.toast(false, format!("Wait for {}'s active Mods task to finish before changing FPS Lab", mods.name));
+                        return Task::none();
+                    }
+                }
                 if let (Some(e), Some(f)) = (&self.engine, &mut self.fps) {
                     return f.update(e, m).map(Msg::Fps);
                 }
             }
-            Msg::Mods(mods::Msg::Close) => self.mods = None,
+            Msg::Mods(mods::Msg::Close) => {
+                self.mods_open = false;
+            }
             Msg::Mods(mods::Msg::InstallFps) => {
                 if let Some(e) = self.engine.clone().filter(|_| self.mods.is_some()) {
                     let (sink, ev_task) = self.event_sink();
@@ -1081,6 +1139,18 @@ impl App {
                 }
             }
             Msg::Inst(m) => {
+                let target_id = match m {
+                    instances::Msg::ConfirmDelete => self.inst.as_ref().and_then(|i| i.selected.as_deref()),
+                    instances::Msg::Save => self.inst.as_ref().and_then(|i| i.editing_instance_id()),
+                    _ => None,
+                };
+                if let Some(tid) = target_id {
+                    if let Some(mods) = self.mods.as_ref().filter(|mods| mods.is_busy() && mods.id == tid) {
+                        let act = if matches!(m, instances::Msg::ConfirmDelete) { "deleting" } else { "saving edits to" };
+                        self.toast(false, format!("Wait for {}'s active Mods task to finish before {act} it", mods.name));
+                        return Task::none();
+                    }
+                }
                 if let (Some(e), Some(s)) = (&self.engine, &mut self.inst) {
                     return s.update(e, m).map(Msg::Inst);
                 }
@@ -1196,7 +1266,7 @@ impl App {
             }
             Msg::CursorMoved(p) => {
                 self.last_cursor = Some(p);
-                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                if self.tab == Tab::Home && self.palette.is_none() && !self.mods_open {
                     self.companion.handle_pointer_moved(p);
                 }
                 let win = self.companion.layout.borrow().window;
@@ -1218,7 +1288,7 @@ impl App {
             Msg::LeftPressed => {
                 if self.tab == Tab::Home {
                     if let Some(p) = self.last_cursor {
-                        let modal_open = self.palette.is_some() || self.mods.is_some();
+                        let modal_open = self.palette.is_some() || self.mods_open;
                         self.companion.handle_pointer_pressed(p, modal_open);
                     }
                 }
@@ -1240,7 +1310,7 @@ impl App {
                 self.launch_overlay_hidden = false;
             }
             Msg::Frame => {
-                if (self.tab == Tab::Home || self.companion.live) && self.palette.is_none() && self.mods.is_none() {
+                if (self.tab == Tab::Home || self.companion.live) && self.palette.is_none() && !self.mods_open {
                     self.companion.step(self.t0.elapsed().as_secs_f32());
                 }
                 let low = self.is_low_spec();
@@ -1358,10 +1428,8 @@ impl App {
                 if self.palette.take().is_some() {
                     return Task::none();
                 }
-                if let Some(m) = &self.mods {
-                    if !m.is_busy() {
-                        self.mods = None;
-                    }
+                if self.mods_open {
+                    self.mods_open = false;
                     return Task::none();
                 }
                 if let Some(s) = &mut self.servers {
@@ -1381,17 +1449,17 @@ impl App {
                 }
             }
             Msg::Key(Key::ArrowLeft) => {
-                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                if self.tab == Tab::Home && self.palette.is_none() && !self.mods_open {
                     return self.update_inner(Msg::Home(home::Msg::PrevDeck));
                 }
             }
             Msg::Key(Key::ArrowRight) => {
-                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                if self.tab == Tab::Home && self.palette.is_none() && !self.mods_open {
                     return self.update_inner(Msg::Home(home::Msg::NextDeck));
                 }
             }
             Msg::Key(Key::Flip) => {
-                if self.tab == Tab::Home && self.palette.is_none() && self.mods.is_none() {
+                if self.tab == Tab::Home && self.palette.is_none() && !self.mods_open {
                     return self.update_inner(Msg::Home(home::Msg::ToggleFlip));
                 }
             }
@@ -1526,12 +1594,27 @@ impl App {
             })
             .map(|a| a.username.chars().next().unwrap_or('?').to_uppercase().to_string())
             .unwrap_or_else(|| "S".into());
+        let pulse = if self.lite { 0.5 } else { 0.5 + 0.5 * (self.t0.elapsed().as_secs_f32() * 2.1).sin() };
+        let bob_pad = if self.lite { 0.0 } else { (1.0 - pulse) * 2.2 };
         let brand = container(
-            iced::widget::image(self.logo_handle.clone())
-                .width(46)
-                .height(46)
-                .content_fit(iced::ContentFit::Contain),
+            container(
+                iced::widget::image(self.logo_handle.clone())
+                    .width(44)
+                    .height(44)
+                    .content_fit(iced::ContentFit::Contain),
+            )
+            .padding(2)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.85))),
+                border: iced::Border {
+                    color: Color::from_rgba(0.22, 0.74, 0.97, 0.22 + 0.34 * pulse),
+                    width: 1.2,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            }),
         )
+        .padding(iced::Padding { top: bob_pad, ..Default::default() })
         .width(48)
         .height(48)
         .center_x(48)
@@ -1653,7 +1736,8 @@ impl App {
         if bt < 1.0 {
             layers = layers.push(iced::widget::opaque(self.startup_splash_overlay(self.boot_t())));
         }
-        if let Some(mw) = &self.mods {
+        if self.mods_open {
+            if let Some(mw) = &self.mods {
             let mt = ease(self.modal_t());
             let scrim = move |_: &Theme| container::Style { background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62 * mt))), ..Default::default() };
             let pad = iced::Padding { top: (1.0 - mt) * 18.0, ..Default::default() };
@@ -1665,6 +1749,7 @@ impl App {
                     .center_y(Fill)
                     .style(scrim),
             ));
+            }
         }
         if !self.toasts.is_empty() {
             let mut col = column![].spacing(8).align_x(iced::alignment::Horizontal::Right);

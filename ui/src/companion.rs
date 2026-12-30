@@ -2819,7 +2819,7 @@ fn emit_box_textured(
                 if let (Some((s00, z0)), Some((s10, z1)), Some((s11, z2)), Some((s01, z3))) =
                     (cam.project(p00), cam.project(p10), cam.project(p11), cam.project(p01))
                 {
-                    let avg_z = (z0 + z1 + z2 + z3) * 0.25 + if is_overlay { 0.65 } else { 0.0 };
+                    let avg_z = (z0 + z1 + z2 + z3) * 0.25 + if is_overlay { 0.22 } else { 0.0 };
                     out.push(ProjectedQuad {
                         pts: [s00, s10, s11, s01],
                         depth: avg_z,
@@ -2846,20 +2846,20 @@ fn draw_rig(
     let waist = m_mul(pel, m_euler_xyz(pose.w_x, pose.w_y, pose.w_z));
     let head = m_mul(waist, m_mul(m_trans(0.0, 12.15, 0.0), m_euler_xyz(pose.h_x + look_pitch, pose.h_y + look_yaw, pose.h_z)));
 
-    let r_sh = m_mul(waist, m_mul(m_trans(-6.25, 10.0, 0.0), m_euler_xyz(pose.r_sh_x, pose.r_sh_y, pose.r_sh_z)));
-    let r_el = m_mul(r_sh, m_mul(m_trans(0.0, -4.0, 0.0), m_euler_xyz(pose.r_el_x, 0.0, 0.0)));
-    let l_sh = m_mul(waist, m_mul(m_trans(6.25, 10.0, 0.0), m_euler_xyz(pose.l_sh_x, pose.l_sh_y, pose.l_sh_z)));
-    let l_el = m_mul(l_sh, m_mul(m_trans(0.0, -4.0, 0.0), m_euler_xyz(pose.l_el_x, 0.0, 0.0)));
+    let r_sh = m_mul(waist, m_mul(m_trans(-6.3, 10.0, 0.0), m_euler_xyz(pose.r_sh_x, pose.r_sh_y, pose.r_sh_z)));
+    let r_el = m_mul(r_sh, m_mul(m_trans(0.0, -4.04, 0.0), m_euler_xyz(pose.r_el_x, 0.0, 0.0)));
+    let l_sh = m_mul(waist, m_mul(m_trans(6.3, 10.0, 0.0), m_euler_xyz(pose.l_sh_x, pose.l_sh_y, pose.l_sh_z)));
+    let l_el = m_mul(l_sh, m_mul(m_trans(0.0, -4.04, 0.0), m_euler_xyz(pose.l_el_x, 0.0, 0.0)));
 
-    let r_hip = m_mul(pel, m_mul(m_trans(-2.05, -0.15, 0.0), m_euler_xyz(pose.r_hip_x, 0.0, pose.r_hip_z)));
-    let r_knee = m_mul(r_hip, m_mul(m_trans(0.0, -6.0, 0.0), m_euler_xyz(pose.r_knee_x, 0.0, 0.0)));
-    let l_hip = m_mul(pel, m_mul(m_trans(2.05, -0.15, 0.0), m_euler_xyz(pose.l_hip_x, 0.0, pose.l_hip_z)));
-    let l_knee = m_mul(l_hip, m_mul(m_trans(0.0, -6.0, 0.0), m_euler_xyz(pose.l_knee_x, 0.0, 0.0)));
+    let r_hip = m_mul(pel, m_mul(m_trans(-2.1, -0.15, 0.0), m_euler_xyz(pose.r_hip_x, 0.0, pose.r_hip_z)));
+    let r_knee = m_mul(r_hip, m_mul(m_trans(0.0, -6.04, 0.0), m_euler_xyz(pose.r_knee_x, 0.0, 0.0)));
+    let l_hip = m_mul(pel, m_mul(m_trans(2.1, -0.15, 0.0), m_euler_xyz(pose.l_hip_x, 0.0, pose.l_hip_z)));
+    let l_knee = m_mul(l_hip, m_mul(m_trans(0.0, -6.04, 0.0), m_euler_xyz(pose.l_knee_x, 0.0, 0.0)));
 
     emit_box_textured(out, waist, [8.0, 12.0, 4.0], [0.0, 6.0, 0.0], UV_TORSO, skin, cam, accent, false);
     emit_box_textured(out, waist, [8.35, 12.25, 4.4], [0.0, 6.0, 0.0], UV_JACKET, skin, cam, accent, true);
     emit_box_textured(out, head, [8.0, 8.0, 8.0], [0.0, 4.0, 0.0], UV_HEAD, skin, cam, accent, false);
-    emit_box_textured(out, head, [8.85, 8.85, 8.85], [0.0, 4.15, 0.0], UV_HAT, skin, cam, accent, true);
+    emit_box_textured(out, head, [8.85, 8.85, 8.85], [0.0, 4.45, 0.0], UV_HAT, skin, cam, accent, true);
 
     emit_box_textured(out, r_sh, [4.0, 6.0, 4.0], [0.0, -1.0, 0.0], UV_R_ARM_UP, skin, cam, accent, false);
     emit_box_textured(out, r_el, [4.0, 6.0, 4.0], [0.0, -3.0, 0.0], UV_R_ARM_LO, skin, cam, accent, false);

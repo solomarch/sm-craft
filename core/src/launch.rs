@@ -236,13 +236,37 @@ pub fn build_with_options(
     let is_gc_flag = |a: &str| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC");
     let has_gc = args.iter().any(|a| is_gc_flag(a)) || jvm_raw.iter().any(|a| is_gc_flag(a));
     if java_11_plus && !has_gc {
+        let exp_locked = args
+            .iter()
+            .chain(jvm_raw.iter())
+            .any(|a| a == "-XX:-UnlockExperimentalVMOptions");
+        let has_young_bounds = has_flag_prefix(&args, "-XX:G1NewSizePercent=")
+            || has_flag_prefix(&jvm_raw, "-XX:G1NewSizePercent=")
+            || has_flag_prefix(&args, "-XX:G1MaxNewSizePercent=")
+            || has_flag_prefix(&jvm_raw, "-XX:G1MaxNewSizePercent=");
+        if !exp_locked && !has_young_bounds && !args.iter().any(|a| a == "-XX:+UnlockExperimentalVMOptions") {
+            args.push("-XX:+UnlockExperimentalVMOptions".into());
+        }
         for flag in [
             "-XX:+UseG1GC",
             "-XX:+ParallelRefProcEnabled",
-            "-XX:MaxGCPauseMillis=50",
+            "-XX:MaxGCPauseMillis=20",
             "-XX:+DisableExplicitGC",
             "-XX:+AlwaysPreTouch",
+            "-XX:G1NewSizePercent=30",
+            "-XX:G1MaxNewSizePercent=40",
+            "-XX:G1HeapRegionSize=16M",
+            "-XX:G1ReservePercent=15",
+            "-XX:G1HeapWastePercent=5",
+            "-XX:InitiatingHeapOccupancyPercent=20",
+            "-XX:+UseStringDeduplication",
+            "-XX:+PerfDisableSharedMem",
         ] {
+            if (exp_locked || has_young_bounds)
+                && (flag.starts_with("-XX:G1NewSizePercent=") || flag.starts_with("-XX:G1MaxNewSizePercent="))
+            {
+                continue;
+            }
             let skip = if let Some(name) = flag.strip_prefix("-XX:+") {
                 args.iter().chain(jvm_raw.iter()).any(|a| a.strip_prefix("-XX:+").or_else(|| a.strip_prefix("-XX:-")) == Some(name))
             } else {
@@ -304,12 +328,14 @@ pub fn build_with_options(
     }
 
     let mut env: Vec<(String, String)> = Vec::new();
-    if inst.use_nvidia_gpu && cfg!(target_os = "linux") {
-        env.push(("__NV_PRIME_RENDER_OFFLOAD".into(), "1".into()));
-        env.push(("__GLX_VENDOR_LIBRARY_NAME".into(), "nvidia".into()));
-        env.push(("__VK_LAYER_NV_optimus".into(), "NVIDIA_only".into()));
+    if inst.use_nvidia_gpu {
         env.push(("__GL_SYNC_TO_VBLANK".into(), "0".into()));
-        env.push(("__GL_THREADED_OPTIMIZATIONS".into(), "0".into()));
+        if cfg!(target_os = "linux") {
+            env.push(("__NV_PRIME_RENDER_OFFLOAD".into(), "1".into()));
+            env.push(("__GLX_VENDOR_LIBRARY_NAME".into(), "nvidia".into()));
+            env.push(("__VK_LAYER_NV_optimus".into(), "NVIDIA_only".into()));
+            env.push(("__GL_THREADED_OPTIMIZATIONS".into(), "0".into()));
+        }
     }
     Launch { args, env }
 }
@@ -451,8 +477,9 @@ mod tests {
         let default_inst = Instance { min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
         let l1 = build_with_cpu(&paths, &default_inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
         assert!(l1.args.contains(&"-XX:+UseG1GC".to_string()));
-        assert!(l1.args.contains(&"-XX:MaxGCPauseMillis=50".to_string()));
+        assert!(l1.args.contains(&"-XX:MaxGCPauseMillis=20".to_string()));
         assert!(l1.args.contains(&"-XX:+DisableExplicitGC".to_string()));
+        assert!(l1.args.contains(&"-XX:+UseStringDeduplication".to_string()));
 
         let custom_inst = Instance { jvm_args: "-XX:+UseZGC".into(), min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
         let l2 = build_with_cpu(&paths, &custom_inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
@@ -464,7 +491,7 @@ mod tests {
         assert!(l3.args.contains(&"-XX:-AlwaysPreTouch".to_string()));
         assert!(!l3.args.contains(&"-XX:+AlwaysPreTouch".to_string()));
         assert!(!l3.args.contains(&"-XX:+DisableExplicitGC".to_string()));
-        assert!(!l3.args.contains(&"-XX:MaxGCPauseMillis=50".to_string()));
+        assert!(!l3.args.contains(&"-XX:MaxGCPauseMillis=20".to_string()));
 
         let profile_gc_json = r#"{"id":"1.21.4","type":"release","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":21},"arguments":{"jvm":["-XX:+UseZGC","-cp","${classpath}"]}}"#;
         let v_profile: McVersion = serde_json::from_str(profile_gc_json).unwrap();

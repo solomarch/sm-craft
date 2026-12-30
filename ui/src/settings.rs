@@ -1108,7 +1108,13 @@ impl State {
         }
         let updates = card(
             "Updates & Publisher",
-            column![urow, text(upd_msg).size(13), row![toggler(self.auto_upd).size(20).style(theme::toggler).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center), row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())]].spacing(8).into(),
+            column![
+                urow,
+                text(upd_msg).size(13),
+                row![toggler(self.auto_upd).size(20).style(theme::toggler).on_toggle(Msg::AutoUpd), text("Update automatically in the background").size(12.5).color(theme::MUTED).width(Fill)].spacing(10).align_y(iced::Center),
+                row![text("Published by ").size(12.5).color(theme::MUTED), text("SoLoMarch").size(12.5).font(theme::bold())],
+                text("License: Free & Non-Commercial (PolyForm Noncommercial 1.0.0) · Attribution required").size(11.5).color(theme::MUTED),
+            ].spacing(8).into(),
         );
         let data = card("Data", button(row![ico("folder", theme::BONE), text("Open SM Craft data folder").size(12.5).font(theme::bold())].spacing(7).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenData).into());
 

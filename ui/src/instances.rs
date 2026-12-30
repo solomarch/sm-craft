@@ -112,6 +112,7 @@ pub enum GoTo {
 
 #[derive(Default, Clone)]
 struct Form {
+    edit_id: Option<String>,
     name: String,
     group: String,
     mc: Option<String>,
@@ -162,6 +163,7 @@ pub struct State {
     packs: dialogs::Packs,
     imp: dialogs::ImportTab,
     found: Option<dialogs::FoundState>,
+    modal_hidden: bool,
     pub note: Option<Result<String, String>>,
 }
 
@@ -189,6 +191,7 @@ impl State {
             packs: dialogs::Packs::default(),
             imp: dialogs::ImportTab::default(),
             found: None,
+            modal_hidden: false,
             server_port,
             groups: engine.store.load_settings().groups,
             accounts: vec![],
@@ -196,8 +199,19 @@ impl State {
         }
     }
 
+    pub fn editing_instance_id(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Edit(f) => f.edit_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn is_editing_busy(&self, id: &str) -> bool {
+        matches!(&self.mode, Mode::Edit(f) if f.busy && f.edit_id.as_deref() == Some(id))
+    }
+
     pub fn has_modal(&self) -> bool {
-        self.found.is_some() || !matches!(self.mode, Mode::View)
+        self.found.is_some() || (!matches!(self.mode, Mode::View) && !self.modal_hidden)
     }
 
     pub fn close_modal(&mut self) {
@@ -207,8 +221,11 @@ impl State {
             }
             return;
         }
-        if !self.add_or_edit_busy() {
+        if self.add_or_edit_busy() {
+            self.modal_hidden = true;
+        } else {
             self.mode = Mode::View;
+            self.modal_hidden = false;
         }
     }
 
@@ -258,7 +275,10 @@ impl State {
                 self.last_click = Some((id.clone(), now));
                 self.server_port = Some(solocraft_core::server::config(engine.paths(), &id).port);
                 self.selected = Some(id.clone());
-                self.mode = Mode::View;
+                if !self.add_or_edit_busy() {
+                    self.mode = Mode::View;
+                    self.modal_hidden = false;
+                }
                 self.confirm = false;
                 self.note = None;
                 if dbl {
@@ -277,8 +297,13 @@ impl State {
                 }
             }
             Msg::New => {
+                if self.add_or_edit_busy() {
+                    self.modal_hidden = false;
+                    return Task::none();
+                }
                 let s = engine.store.load_settings();
                 self.confirm = false;
+                self.modal_hidden = false;
                 self.mode = Mode::New(Form {
                     loader: "vanilla".into(),
                     fps: true,
@@ -315,10 +340,16 @@ impl State {
                 }
             }
             Msg::Edit => {
+                if self.add_or_edit_busy() {
+                    self.note = Some(Err("Wait for the active instance task to finish first".into()));
+                    return Task::none();
+                }
                 if let Some(i) = self.current().cloned() {
                     self.confirm = false;
+                    self.modal_hidden = false;
                     self.accounts = engine.store.load_accounts().accounts.into_iter().map(|a| (a.id, a.username)).collect();
                     self.mode = Mode::Edit(Form {
+                        edit_id: Some(i.id.clone()),
                         name: i.name.clone(),
                         group: i.group.clone(),
                         mc: Some(i.mc_version.clone()),
@@ -346,8 +377,11 @@ impl State {
                 }
             }
             Msg::Cancel => {
-                if !self.add_or_edit_busy() {
+                if self.add_or_edit_busy() {
+                    self.modal_hidden = true;
+                } else {
                     self.mode = Mode::View;
+                    self.modal_hidden = false;
                 }
             }
             Msg::Name(v) => self.with_form(|f| f.name = v),
@@ -385,25 +419,40 @@ impl State {
             Msg::Nvidia(v) => self.with_form(|f| f.nvidia = v),
             Msg::Fps(v) => self.with_form(|f| f.fps = v),
             Msg::AddTab(t) => {
-                if self.add_or_edit_busy() {
-                    return Task::none();
-                }
                 self.add_tab = t;
                 if t == AddTab::Packs {
                     return self.packs.start(engine).map(Msg::Packs);
                 }
             }
             Msg::Packs(m) => {
+                if matches!(m, dialogs::PMsg::Install(_, _)) && self.add_or_edit_busy() {
+                    self.note = Some(Err("Wait for the active install/import to finish first".into()));
+                    return Task::none();
+                }
+                let is_err = matches!(&m, dialogs::PMsg::Installed(Err(_)));
                 let g = self.add_group();
                 let (t, out) = self.packs.update(engine, &g, m);
+                if is_err {
+                    self.modal_hidden = false;
+                    self.add_tab = AddTab::Packs;
+                }
                 if let dialogs::POut::Installed(id) = out {
                     self.after_add(engine, id, "Modpack installed");
                 }
                 return t.map(Msg::Packs);
             }
             Msg::Imp(m) => {
+                if matches!(m, dialogs::IMsg::Go) && self.add_or_edit_busy() {
+                    self.note = Some(Err("Wait for the active install/import to finish first".into()));
+                    return Task::none();
+                }
+                let is_err = matches!(&m, dialogs::IMsg::Done(Err(_)));
                 let g = self.add_group();
                 let (t, out) = self.imp.update(engine, &g, m);
+                if is_err {
+                    self.modal_hidden = false;
+                    self.add_tab = AddTab::Import;
+                }
                 if let Some(id) = out {
                     self.after_add(engine, id, "Imported");
                 }
@@ -483,10 +532,13 @@ impl State {
                     Ok(inst) => {
                         self.refresh(engine);
                         self.selected = Some(inst.id.clone());
+                        self.confirm = false;
+                        self.modal_hidden = false;
                         self.mode = Mode::View;
                         self.note = Some(Ok(format!("Saved {}", inst.name)));
                     }
                     Err(e) => {
+                        self.modal_hidden = false;
                         self.with_form(|f| f.busy = false);
                         self.note = Some(Err(e));
                     }
@@ -537,6 +589,8 @@ impl State {
     fn after_add(&mut self, engine: &Arc<Engine>, id: String, what: &str) {
         self.refresh(engine);
         self.selected = Some(id);
+        self.confirm = false;
+        self.modal_hidden = false;
         self.mode = Mode::View;
         self.note = Some(Ok(what.to_string()));
     }
@@ -554,7 +608,7 @@ impl State {
             Mode::Edit(f) => (f.clone(), false),
             _ => return Task::none(),
         };
-        if form.busy {
+        if form.busy || self.add_or_edit_busy() {
             return Task::none();
         }
         let name = form.name.trim().to_string();
@@ -620,7 +674,7 @@ impl State {
                 Msg::Saved,
             )
         } else {
-            let Some(id) = self.selected.clone() else {
+            let Some(id) = form.edit_id.clone() else {
                 self.with_form(|f| f.busy = false);
                 self.note = Some(Err("No instance selected".into()));
                 return Task::none();
@@ -769,13 +823,17 @@ impl State {
         let base: Element<Msg> = row![center, container(Space::new()).width(1).height(Fill).style(theme::vline), panel].into();
 
         // ---- modal
-        let modal: Option<Element<Msg>> = match &self.mode {
-            Mode::New(f) => Some(match self.add_tab {
-                AddTab::Custom => self.form_modal(f, true),
-                _ => self.add_shell(f, run),
-            }),
-            Mode::Edit(f) => Some(self.form_modal(f, false)),
-            Mode::View => None,
+        let modal: Option<Element<Msg>> = if self.modal_hidden {
+            None
+        } else {
+            match &self.mode {
+                Mode::New(f) => Some(match self.add_tab {
+                    AddTab::Custom => self.form_modal(f, true),
+                    _ => self.add_shell(f, run),
+                }),
+                Mode::Edit(f) => Some(self.form_modal(f, false)),
+                Mode::View => None,
+            }
         };
         let modal = if let Some(f) = &self.found { Some(f.view().map(Msg::Found)) } else { modal };
         match modal {
@@ -1072,7 +1130,7 @@ impl State {
     /// "Add instance" with the Modpacks / Import file tabs.
     fn add_shell<'a>(&'a self, f: &'a Form, run: &'a crate::Run) -> Element<'a, Msg> {
         let busy_add = self.add_or_edit_busy();
-        let tab = |label: &'a str, t: AddTab| button(text(label).size(13).wrapping(iced::widget::text::Wrapping::None)).padding([7, 14]).style(theme::row_btn(self.add_tab == t)).on_press_maybe((!busy_add).then_some(Msg::AddTab(t)));
+        let tab = |label: &'a str, t: AddTab| button(text(label).size(13).wrapping(iced::widget::text::Wrapping::None)).padding([7, 14]).style(theme::row_btn(self.add_tab == t)).on_press(Msg::AddTab(t));
         let mut gopts: Vec<String> = vec!["No group".into()];
         gopts.extend(self.groups.iter().cloned());
         let gsel = if f.group.is_empty() { "No group".to_string() } else { f.group.clone() };
@@ -1081,8 +1139,8 @@ impl State {
             AddTab::Packs => self.packs.view(run).map(Msg::Packs),
             _ => self.imp.view().map(Msg::Imp),
         };
-        let head = row![text("Add instance").size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press_maybe((!busy_add).then_some(Msg::Cancel))].align_y(iced::Center);
-        let foot = row![text("Install into group").size(12).color(theme::MUTED), group, Space::new().width(Fill), button("Close").style(theme::pill_btn).padding([8, 18]).on_press_maybe((!busy_add).then_some(Msg::Cancel))].spacing(10).align_y(iced::Center);
+        let head = row![text("Add instance").size(18).font(theme::bold()), Space::new().width(Fill), button(icons::icon("x", 14.0, theme::MUTED)).padding(8).style(theme::pill_btn).on_press(Msg::Cancel)].align_y(iced::Center);
+        let foot = row![text("Install into group").size(12).color(theme::MUTED), group, Space::new().width(Fill), button(if busy_add { "Hide" } else { "Close" }).style(theme::pill_btn).padding([8, 18]).on_press(Msg::Cancel)].spacing(10).align_y(iced::Center);
         container(column![head, row![tab("Custom", AddTab::Custom), tab("Modpacks", AddTab::Packs), tab("Import file", AddTab::Import)].spacing(6), container(body).height(Fill), foot].spacing(14))
             .padding(22)
             .width(Fill)
@@ -1114,7 +1172,7 @@ impl State {
                 button(icons::icon("x", 14.0, theme::MUTED))
                     .padding(8)
                     .style(theme::pill_btn)
-                    .on_press_maybe((!f.busy).then_some(Msg::Cancel)),
+                    .on_press(Msg::Cancel),
             ]
             .align_y(iced::Center),
         )
@@ -1137,8 +1195,8 @@ impl State {
             };
             col = col.push(row![
                 tab("Custom", true, None),
-                tab("Modpacks", false, (!f.busy).then_some(Msg::AddTab(AddTab::Packs))),
-                tab("Import file", false, (!f.busy).then_some(Msg::AddTab(AddTab::Import))),
+                tab("Modpacks", false, Some(Msg::AddTab(AddTab::Packs))),
+                tab("Import file", false, Some(Msg::AddTab(AddTab::Import))),
             ].spacing(6));
         }
 
@@ -1295,17 +1353,18 @@ impl State {
         }
 
         // pinned footer
+        let busy_any = f.busy || self.add_or_edit_busy();
         let go = button(text(if f.busy { "Saving…" } else if creating { "Create instance" } else { "Save changes" }).size(13.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
             .style(theme::btn_primary)
             .padding([9, 22])
-            .on_press_maybe((!f.busy).then_some(Msg::Save));
+            .on_press_maybe((!busy_any).then_some(Msg::Save));
         let foot = container(
             row![
                 Space::new().width(Fill),
-                button(text("Cancel").size(13).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                button(text(if busy_any { "Hide" } else { "Cancel" }).size(13).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
                     .style(theme::plain_btn)
                     .padding([9, 18])
-                    .on_press_maybe((!f.busy).then_some(Msg::Cancel)),
+                    .on_press(Msg::Cancel),
                 go,
             ]
             .spacing(10)

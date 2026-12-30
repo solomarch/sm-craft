@@ -1,0 +1,67 @@
+# PolyForm Noncommercial License 1.0.0
+
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
+
+## Acceptance
+
+In order to get any license under these terms, you must agree
+to them as both strict obligations and conditions to all
+your licenses.
+
+## Copyright License
+
+The licensor grants you a copyright license for the
+software to do everything you might otherwise do with
+the software that does not violate the copyright laws of
+the country where you live, provided you follow all
+conditions of this license, and only for **noncommercial purposes**.
+
+## Patent License
+
+The licensor grants you a patent license for the
+software that covers patent claims the licensor can
+license, or becomes able to license, that you would
+infringe by using the software, only for **noncommercial purposes**.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the
+law. These terms do not limit them in any way.
+
+## Required Notices
+
+You must ensure that anyone who gets a copy of any part of
+the software from you also gets a copy of these terms or the
+URL for them above, as well as copies of any plain-text lines
+beginning with `Required Notice:` that the licensor provided
+with the software (see `NOTICE`).
+
+## Noncommercial Purposes
+
+Any **noncommercial purpose** is permitted, including personal
+use, education, research, and free community distribution.
+You **may NOT** use this software, or any derivative or fork
+of it, for any commercial purpose—including selling the
+software, bundling it inside a paid product or subscription,
+monetizing closed-source builds, or offering paid hosting/SaaS
+built on this codebase—without a separate written commercial
+license from the licensor (**solomarch**).
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of
+your licenses to anyone else, or prevent the licensor from
+granting licenses to anyone else.
+
+## No Liability
+
+**As far as the law allows, the software comes as is, without
+any warranty or condition, and the licensor will not be
+liable to you for any damages arising out of these terms or
+the use or nature of the software, under any kind of legal
+claim.**
+
+## Definitions
+
+- **Licensor:** solomarch (SM Craft)
+- **Software:** SM Craft Launcher (`solocraft-core`, `smcraft-ui`, `android-app`, `android-bridge`, `client-mod`, and associated assets).

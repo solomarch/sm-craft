@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SM Craft — Free High-FPS Minecraft Launcher (Windows, Linux, Android)</title>
+  <meta name="description" content="SM Craft is a 100% free, pure-Rust Minecraft Java Edition launcher with zero-mod G1GC FPS tuning, Modrinth & CurseForge modpacks, one-click Check & Update, and a 3D skin companion." />
+  <meta name="author" content="solomarch" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://solomarch.github.io/sm-craft/" />
+  <meta property="og:title" content="SM Craft — Free High-FPS Minecraft Launcher" />
+  <meta property="og:description" content="Pure-Rust OLED Minecraft launcher with zero-mod FPS tuning, Modrinth & CurseForge modpacks, and 3D skin companion. 100% free & non-commercial." />
+  <meta property="og:image" content="https://solomarch.github.io/sm-craft/logo.png" />
+  <link rel="icon" type="image/png" href="logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Startup Splash -->
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-inner">
+      <div class="splash-emblem-wrap">
+        <img src="logo.png" alt="" class="splash-logo" />
+        <span class="splash-sheen"></span>
+      </div>
+      <div class="splash-wordmark">SM CRAFT</div>
+      <div class="splash-bar"><span class="splash-fill"></span></div>
+    </div>
+  </div>
+
+  <!-- Floating Glass Pill Header -->
+  <header class="floating-nav">
+    <a class="nav-brand" href="#top">
+      <img src="logo.png" alt="SM Craft logo" class="brand-icon" />
+      <span>SM Craft</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#showcase">Launcher</a>
+      <a href="#bento">Features</a>
+      <a href="#walkthrough">Mods &amp; FPS</a>
+      <a href="#trust">Trust</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-actions">
+      <button type="button" class="theme-toggle" id="themeToggle" role="switch" aria-checked="true" aria-label="Toggle Light/Dark theme">
+        <span id="themeIcon">☾</span>
+      </button>
+      <a class="btn btn-pill-primary" id="navDownload" href="#download">Download</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Asymmetric Editorial Hero -->
+    <section class="hero">
+      <div class="hero-left">
+        <span class="eyebrow">THE LIGHTWEIGHT MINECRAFT LAUNCHER, BUILT IN RUST</span>
+        <h1 class="display-xl">
+          NO BLOAT.<br />
+          <span class="muted-ink">PURE FPS.</span>
+        </h1>
+        <p class="hero-lead">
+          Pure-Rust &amp; Iced 0.14 launcher for Windows, Linux, and Android. Tuned Java&nbsp;21 G1GC frame pacing,
+          one-click Modrinth &amp; CurseForge modpacks, automatic mod updates, and an interactive 3D companion.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" id="primaryDownload" href="#download">Download for Windows</a>
+          <a class="btn btn-outline" href="#showcase">Watch Real Launcher</a>
+        </div>
+        <div class="hero-meta" id="releaseMeta">v1.8.10 · Free &amp; Non-Commercial · Windows, Linux, Android</div>
+      </div>
+
+      <div class="hero-right">
+        <div class="hero-showcase-card">
+          <div class="showcase-notch">
+            <span class="notch-dot"></span>
+            <span>SM Craft</span>
+            <span class="notch-ver" id="notchVer">v1.8.10</span>
+          </div>
+          <video
+            class="hero-video"
+            src="media/launcher-demo.mp4"
+            poster="media/launcher-preview.png"
+            autoplay
+            loop
+            muted
+            playsinline
+          ></video>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-Width Marquee Strip -->
+    <div class="marquee-wrap" aria-hidden="true">
+      <div class="marquee-track">
+        <span>PURE RUST ENGINE</span><span>·</span>
+        <span>JAVA 21 G1GC TUNING</span><span>·</span>
+        <span>ALL OF MODRINTH &amp; CURSEFORGE</span><span>·</span>
+        <span>CHECK &amp; UPDATE</span><span>·</span>
+        <span>3D SKIN COMPANION</span><span>·</span>
+        <span>144+ HZ OLED UI</span><span>·</span>
+        <span>100% FREE FOREVER</span><span>·</span>
+        <span>PURE RUST ENGINE</span><span>·</span>
+        <span>JAVA 21 G1GC TUNING</span><span>·</span>
+        <span>ALL OF MODRINTH &amp; CURSEFORGE</span><span>·</span>
+        <span>CHECK &amp; UPDATE</span><span>·</span>
+        <span>3D SKIN COMPANION</span><span>·</span>
+        <span>144+ HZ OLED UI</span><span>·</span>
+        <span>100% FREE FOREVER</span><span>·</span>
+      </div>
+    </div>
+
+    <!-- Real Desktop Launcher Showcase -->
+    <section id="showcase" class="section reveal">
+      <div class="section-center-head">
+        <h2>It looks this sharp.<br />On every setup you run.</h2>
+        <p>Zero Electron. Zero Chromium. Native Pure OLED <code>#000000</code> Crystal Glass captured directly from <code>smcraft-ui.exe</code>.</p>
+      </div>
+      <div class="showcase-frame">
+        <video
+          class="demo-video"
+          src="media/launcher-demo.mp4"
+          poster="media/launcher-preview.png"
+          autoplay
+          loop
+          muted
+          playsinline
+          controls
+        ></video>
+      </div>
+    </section>
+
+    <!-- Bento Feature Grid (with Inverted Contrast Cards + Live 3D Companion) -->
+    <section id="bento" class="section reveal">
+      <div class="section-head">
+        <span class="eyebrow">BUILT FOR EVERY PLAYER, AND EVERY PC</span>
+        <h2>Everything you need.<br />Zero background drag.</h2>
+      </div>
+
+      <div class="bento-grid">
+        <article class="bento-card bento-tall reveal">
+          <span class="card-kicker">MODS &amp; PACKS</span>
+          <h3>All of Modrinth &amp; CurseForge, one click away.</h3>
+          <p>Browse and install <code>.mrpack</code>, CurseForge <code>.zip</code>, and Prism exports with checksum verification—or update your mods in one click with <strong>Check &amp; Update</strong>.</p>
+          <div class="loader-chips">
+            <span>Vanilla</span><span>Fabric</span><span>NeoForge</span><span>Forge</span><span>Quilt</span>
+          </div>
+        </article>
+
+        <article class="bento-card bento-inverted reveal">
+          <span class="card-kicker-dark">ZERO-MOD BOOST</span>
+          <div class="big-stat">20ms</div>
+          <h3>Tighter G1GC frame pacing.</h3>
+          <p>Tuned young-generation bounds, string deduplication, and <code>PerfDisableSharedMem</code> built into every launch.</p>
+        </article>
+
+        <article class="bento-card bento-companion reveal">
+          <div class="companion-info">
+            <span class="card-kicker">3D COMPANION</span>
+            <h3>Live 3D Skin Model.</h3>
+            <p>Drag to rotate 360° or switch poses right here—matching the launcher's Home canvas.</p>
+            <div class="pose-bar" role="group" aria-label="3D Companion Pose">
+              <button type="button" class="pose-btn active" data-pose="idle">Idle</button>
+              <button type="button" class="pose-btn" data-pose="walk">Walk</button>
+              <button type="button" class="pose-btn" data-pose="wave">Wave</button>
+            </div>
+          </div>
+          <canvas id="companion3d" width="240" height="260" aria-label="Interactive 3D Minecraft Player Companion"></canvas>
+        </article>
+
+        <article class="bento-card reveal">
+          <span class="card-kicker">NON-BLOCKING UI</span>
+          <h3>Never freezes during installs.</h3>
+          <p>Hide modpack installs or mod updates anytime, switch tabs freely, and get notified the moment background tasks finish.</p>
+        </article>
+
+        <article class="bento-card reveal">
+          <span class="card-kicker">NATIVE STABILITY</span>
+          <h3>Stays open with Minecraft.</h3>
+          <p>Uses native synchronous OS pipe readers so the launcher remains active alongside your game with zero silent aborts.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Scroll-Driven Walkthrough Split -->
+    <section id="walkthrough" class="section reveal">
+      <div class="section-head">
+        <span class="eyebrow">HOW IT WORKS</span>
+        <h2>Pick a version. Press play. That's it.</h2>
+      </div>
+      <div class="walkthrough-grid">
+        <div class="walkthrough-steps">
+          <button type="button" class="step-card active" data-step="0">
+            <span class="step-num">01</span>
+            <h3>System &amp; GPU Detection</h3>
+            <p>Automatically detects your discrete GPU, CPU cores, and RAM—and routes Java onto your high-performance GPU.</p>
+          </button>
+          <button type="button" class="step-card" data-step="1">
+            <span class="step-num">02</span>
+            <h3>144+ Hz Native Render Pacing</h3>
+            <p>Uncapped UI refresh pacing with live telemetry—zero artificial 60 Hz caps anywhere in the launcher.</p>
+          </button>
+          <button type="button" class="step-card" data-step="2">
+            <span class="step-num">03</span>
+            <h3>One-Click Check &amp; Update</h3>
+            <p>Verifies MC version, loader compatibility, and dependency pins before updating mods automatically.</p>
+          </button>
+          <button type="button" class="step-card" data-step="3">
+            <span class="step-num">04</span>
+            <h3>Live Desktop Capture</h3>
+            <p>See the real `smcraft-ui.exe` window running live on Windows.</p>
+          </button>
+        </div>
+        <div class="walkthrough-stage">
+          <div class="stage-frame">
+            <div class="stage-bar">
+              <span class="stage-label" id="stageLabel">01 · System &amp; GPU Detection</span>
+              <div class="stage-controls">
+                <button type="button" class="mini-btn" id="prevStep" aria-label="Previous step">←</button>
+                <button type="button" class="mini-btn" id="nextStep" aria-label="Next step">→</button>
+              </div>
+            </div>
+            <div class="stage-viewport" id="stageViewport">
+              <img src="media/launcher-preview.png" alt="SM Craft Launcher" class="stage-img" id="stageImg" />
+              <video class="stage-video" id="stageVideo" src="media/launcher-demo.mp4" poster="media/launcher-preview.png" autoplay loop muted playsinline></video>
+            </div>
+            <div class="stage-progress"><span class="stage-progress-fill" id="stageProgress"></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-Bleed High-Contrast Inverted Band (like dokiclient's signature band) -->
+    <section class="inverted-band reveal">
+      <div class="band-inner">
+        <div class="band-left">
+          <h2 class="display-lg">MADE FOR<br />EVERY PC.<br />FREE FOREVER.</h2>
+          <p>No paywalls, no ads, no bloated telemetry. Built for players who just want maximum FPS and clean mod management.</p>
+        </div>
+        <div class="band-grid">
+          <div class="band-cell">
+            <h3>Zero-Mod G1GC</h3>
+            <p>Tuned Java 21 flags + string deduplication on every Vanilla and modded launch.</p>
+          </div>
+          <div class="band-cell">
+            <h3>Microsoft &amp; Offline</h3>
+            <p>Pre-launch token validation + offline profiles for local play.</p>
+          </div>
+          <div class="band-cell">
+            <h3>Checksum Verified</h3>
+            <p>Every mod, asset, and modpack archive is hash-verified before install.</p>
+          </div>
+          <div class="band-cell">
+            <h3>Windows, Linux, Android</h3>
+            <p>Native Rust core shared across desktop installers and Android APK builds.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Trust & License Split -->
+    <section id="trust" class="section reveal">
+      <div class="split-2col">
+        <div>
+          <span class="eyebrow">TRUST &amp; LICENSING</span>
+          <h2>Safe to install.<br />Free to build.</h2>
+          <p class="muted-p">Protected under the <strong>PolyForm Noncommercial License 1.0.0</strong> so anyone can use and build it for free, while commercial resale is prohibited.</p>
+        </div>
+        <div class="trust-table">
+          <div class="trust-row"><strong>Open Source Core</strong><span>Full Rust workspace inspectable on GitHub</span></div>
+          <div class="trust-row"><strong>Encrypted Accounts</strong><span>Microsoft OAuth tokens validated before launch</span></div>
+          <div class="trust-row"><strong>Non-Commercial Protection</strong><span>Selling or paid bundling is strictly prohibited</span></div>
+          <div class="trust-row"><strong>Required Attribution</strong><span><code>LICENSE</code> &amp; <code>NOTICE</code> preserved across forks</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ Section -->
+    <section id="faq" class="section reveal">
+      <div class="split-2col">
+        <div>
+          <span class="eyebrow">FAQ</span>
+          <h2>Questions players ask first.</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Is SM Craft really 100% free?</summary>
+            <p>Yes. SM Craft is free forever for personal, educational, and non-commercial use under the PolyForm Noncommercial License 1.0.0.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does the FPS boost work without mods?</summary>
+            <p>Yes. Universal G1GC tuning, discrete GPU preference, and high-priority scheduling improve frame pacing on Vanilla and modded instances alike.</p>
+          </details>
+          <details class="faq-item">
+            <summary>How does Check &amp; Update work?</summary>
+            <p>One click checks Modrinth for newer versions matching your Minecraft version and loader while checking dependency pins and conflicts.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Can I import existing Modrinth or CurseForge packs?</summary>
+            <p>Yes. Import <code>.mrpack</code>, CurseForge <code>.zip</code>, and Prism/MultiMC archives, or scan existing launchers on your PC.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA Band -->
+    <section id="download" class="section cta-band reveal">
+      <h2 class="display-lg">READY WHEN<br />YOU ARE.</h2>
+      <div class="cta-downloads">
+        <a class="dl-pill recommended" id="dlWin" href="https://github.com/solomarch/sm-craft/releases/latest" target="_blank" rel="noopener">
+          <strong>Windows</strong><span>Installer (.exe)</span>
+        </a>
+        <a class="dl-pill" id="dlLinux" href="https://github.com/solomarch/sm-craft/releases/latest" target="_blank" rel="noopener">
+          <strong>Linux</strong><span>AppImage</span>
+        </a>
+        <a class="dl-pill" id="dlAndroid" href="https://github.com/solomarch/sm-craft/releases/latest" target="_blank" rel="noopener">
+          <strong>Android</strong><span>Universal APK</span>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-brand">
+      <strong>SM Craft</strong> · Free &amp; Non-Commercial · Copyright &copy; 2026 <strong>solomarch</strong>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/solomarch/sm-craft" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/solomarch/sm-craft/releases/latest" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/solomarch/sm-craft/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>
+      <a href="https://github.com/solomarch/sm-craft/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>
+    </div>
+  </footer>
+
+  <script src="player3d.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

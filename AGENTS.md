@@ -11,3 +11,7 @@
 4. **Safe state & dialogs:** Reset delete confirmations when selection changes, block destructive closes during active installs, and handle `Escape` consistently.
 
 > See [docs/AI_CONTEXT.md](docs/AI_CONTEXT.md) for full symbol maps, locks, and do-not-break invariants across `core/`, `ui/`, and `android-bridge/`.
+
+## License & Attribution Invariant (Required Notice)
+- **License:** PolyForm Noncommercial License 1.0.0 ([LICENSE](LICENSE)) + [NOTICE](NOTICE).
+- **Mandatory Attribution:** All builds, forks, and AI-assisted edits must preserve `LICENSE`, `NOTICE`, and visible attribution to **SM Craft by solomarch** in the application UI and docs. Do not remove attribution or repackage this codebase for commercial/paid distribution.

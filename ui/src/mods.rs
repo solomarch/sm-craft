@@ -26,7 +26,7 @@ pub enum Tab {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Tab(Tab),
-    ModsLoaded(Res<Vec<ModEntry>>),
+    ModsLoaded(String, Res<Vec<ModEntry>>),
     Filter(String),
     Toggle(String, bool),
     Remove(String),
@@ -71,7 +71,7 @@ struct Search {
 
 pub struct State {
     pub id: String,
-    name: String,
+    pub name: String,
     mc: String,
     loader: String,
     tab: Tab,
@@ -157,7 +157,11 @@ impl State {
     fn load_mods(&mut self, engine: &Arc<Engine>) -> Task<Msg> {
         let paths = engine.paths().clone();
         let id = self.id.clone();
-        Task::perform(async move { modrinth::list_mods(&paths, &id).await.map_err(ops::err) }, Msg::ModsLoaded)
+        let owner = id.clone();
+        Task::perform(
+            async move { (owner, modrinth::list_mods(&paths, &id).await.map_err(ops::err)) },
+            |(owner, r)| Msg::ModsLoaded(owner, r),
+        )
     }
 
     fn cache_icon(&mut self, key: String, bytes: Vec<u8>) {
@@ -231,17 +235,22 @@ impl State {
                     return self.do_search(engine, false);
                 }
             }
-            Msg::ModsLoaded(r) => match r {
-                Ok(m) => {
-                    let ic: Vec<(String, String)> = m.iter().filter_map(|x| x.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (x.filename.clone(), u))).collect();
-                    self.mods = Some(m);
-                    return self.fetch_icons(ic);
+            Msg::ModsLoaded(owner, r) => {
+                if owner != self.id {
+                    return Task::none();
                 }
-                Err(e) => {
-                    self.mods = Some(vec![]);
-                    self.note = Some(Err(e));
+                match r {
+                    Ok(m) => {
+                        let ic: Vec<(String, String)> = m.iter().filter_map(|x| x.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (x.filename.clone(), u))).collect();
+                        self.mods = Some(m);
+                        return self.fetch_icons(ic);
+                    }
+                    Err(e) => {
+                        self.mods = Some(vec![]);
+                        self.note = Some(Err(e));
+                    }
                 }
-            },
+            }
             Msg::Filter(f) => self.filter = f,
             Msg::Toggle(file, on) => {
                 if self.busy.is_some() {
@@ -528,7 +537,7 @@ impl State {
         let head = container(
             row![
                 text(format!("Mods · {}", self.name)).size(14).font(theme::bold()).width(Fill),
-                button({ let i: Element<'static, Msg> = icons::icon("x", 13.0, theme::MUTED).into(); i }).padding([6, 9]).style(theme::ghost_btn).on_press_maybe(idle.then_some(Msg::Close)),
+                button({ let i: Element<'static, Msg> = icons::icon("x", 13.0, theme::MUTED).into(); i }).padding([6, 9]).style(theme::ghost_btn).on_press(Msg::Close),
             ]
             .spacing(10)
             .align_y(iced::Center),
@@ -572,6 +581,27 @@ impl State {
             Tab::Browse => self.browse_view(),
         };
 
+        let mut col_inner = column![banner, tabs].spacing(10);
+        if let Some(b) = &self.busy {
+            col_inner = col_inner.push(
+                container(
+                    column![
+                        row![
+                            text(b).size(12.5).font(theme::bold()).color(theme::BONE).width(Fill),
+                            text("Running in background — safe to close").size(11).color(theme::MUTED),
+                        ]
+                        .align_y(iced::Center),
+                        iced::widget::progress_bar(0.0..=1.0, 0.5).girth(5),
+                    ]
+                    .spacing(6),
+                )
+                .padding([10, 12])
+                .width(Fill)
+                .style(theme::diag_info),
+            );
+        }
+        col_inner = col_inner.push(body);
+
         let mut status = column![].spacing(4);
         if let Some(b) = &self.busy {
             status = status.push(text(b).size(12).color(theme::WARN));
@@ -579,11 +609,11 @@ impl State {
         let foot = row![
             button(row![{ let i: Element<'static, Msg> = icons::icon("folder", 13.0, theme::BONE).into(); i }, text("Open mods folder").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::OpenFolder),
             container(status).width(Fill).padding([0, 12]),
-            button(text("Close").size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([8, 18]).style(theme::plain_btn).on_press_maybe(idle.then_some(Msg::Close)),
+            button(text(if idle { "Close" } else { "Hide" }).size(12.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)).padding([8, 18]).style(theme::plain_btn).on_press(Msg::Close),
         ]
         .align_y(iced::Center);
 
-        container(column![head, container(column![banner, tabs, body].spacing(10)).padding([12, 16]).height(Fill), container(foot).padding([10, 16])])
+        container(column![head, container(col_inner).padding([12, 16]).height(Fill), container(foot).padding([10, 16])])
             .width(Fill)
             .height(Fill)
             .max_width(860)
