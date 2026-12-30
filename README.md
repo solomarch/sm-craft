@@ -59,6 +59,8 @@ cargo test -p solocraft-core  # run core Rust tests
 | `client-mod/` | Fabric in-game HUD mod (`./gradlew build -Pmc=1.21.4`) |
 | `android-app/` + `android-bridge/` | Jetpack Compose Android companion app + Rust JNI bridge |
 
+See [docs/FIXES_AND_GUARDRAILS.md](docs/FIXES_AND_GUARDRAILS.md) for what was fixed and what not to touch, and [docs/AI_CONTEXT.md](docs/AI_CONTEXT.md) for AI-agent architecture context.
+
 ---
 
 ## Disclaimer

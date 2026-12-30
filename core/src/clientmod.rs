@@ -361,7 +361,14 @@ fn files_equal(a: &Path, b: &Path) -> std::io::Result<bool> {
 
 /// Before the game starts: when SM Craft Client is installed and a different build of it is found
 /// (for example after you rebuilt the mod), copy the newer one in. Returns true when it was updated.
+static CLIENTMOD_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub(crate) fn io_lock() -> std::sync::MutexGuard<'static, ()> {
+    CLIENTMOD_IO_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn refresh(paths: &Paths, inst: &Instance) -> bool {
+    let _guard = io_lock();
     let dest = target(paths, &inst.id);
     if !dest.exists() {
         return false; // not installed (or switched off): leave it alone
@@ -433,6 +440,7 @@ pub async fn install(paths: &Paths, inst: &Instance, sink: &dyn EventSink) -> Re
 }
 
 pub fn remove(paths: &Paths, id: &str) -> Result<()> {
+    let _guard = io_lock();
     let t = target(paths, id);
     for f in [t.clone(), t.with_extension("jar.disabled")] {
         if f.exists() {

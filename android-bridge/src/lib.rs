@@ -523,6 +523,8 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_prepareLaunch(
 
 static SURFACE_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_INPUT: std::sync::Mutex<(i32, i32, f32, f32, bool)> = std::sync::Mutex::new((0, 0, 0.0, 0.0, false));
+#[cfg(target_os = "android")]
+static JVM_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[no_mangle]
 pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSetSurface(
@@ -573,6 +575,21 @@ struct LaunchPayload {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeIsJvmRunning(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jboolean {
+    #[cfg(target_os = "android")]
+    {
+        return u8::from(JVM_ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        0
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
     mut env: JNIEnv,
     _cls: JClass,
@@ -609,8 +626,12 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
 
         #[cfg(target_os = "android")]
         {
-            use std::ffi::CString;
-            let cp = spec.classpath.join(":");
+            use std::ffi::{CStr, CString};
+            use std::sync::atomic::Ordering;
+            if JVM_ACTIVE.swap(true, Ordering::SeqCst) {
+                return Err("JVM is already running in this process".to_string());
+            }
+
             let mut argv_strings = vec![
                 rt_dir.join("bin").join("java").to_string_lossy().to_string(),
                 format!("-Djava.library.path={}", spec.natives_dir),
@@ -621,10 +642,13 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
                 std::env::set_var("LIBGL_ES", "2");
                 std::env::set_var("LIBGL_MIPMAP", "3");
             }
-            argv_strings.push("-cp".to_string());
-            argv_strings.push(cp);
-            argv_strings.push(spec.main_class.clone());
-            argv_strings.extend(spec.args.clone());
+            if spec.args.is_empty() {
+                argv_strings.push("-cp".to_string());
+                argv_strings.push(spec.classpath.join(":"));
+                argv_strings.push(spec.main_class.clone());
+            } else {
+                argv_strings.extend(spec.args.clone());
+            }
 
             let ld_paths = format!(
                 "{}:{}:{}:{}",
@@ -637,58 +661,93 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
             std::env::set_var("LD_LIBRARY_PATH", &ld_paths);
 
             let jli_c = CString::new(jli_path.to_string_lossy().as_bytes())
-                .map_err(|e| format!("Invalid JLI path: {e}"))?;
-            std::thread::spawn(move || unsafe {
+                .map_err(|e| {
+                    JVM_ACTIVE.store(false, Ordering::SeqCst);
+                    format!("Invalid JLI path: {e}")
+                })?;
+            let (handle_addr, fn_addr) = unsafe {
                 let handle = libc::dlopen(jli_c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
                 if handle.is_null() {
-                    return;
+                    let err = libc::dlerror();
+                    let msg = if err.is_null() {
+                        "dlopen(libjli.so) failed".to_string()
+                    } else {
+                        CStr::from_ptr(err).to_string_lossy().into_owned()
+                    };
+                    JVM_ACTIVE.store(false, Ordering::SeqCst);
+                    return Err(msg);
                 }
                 let sym = CString::new("JLI_Launch").unwrap();
                 let fn_ptr = libc::dlsym(handle, sym.as_ptr());
                 if fn_ptr.is_null() {
-                    return;
+                    let err = libc::dlerror();
+                    let msg = if err.is_null() {
+                        "dlsym(JLI_Launch) failed".to_string()
+                    } else {
+                        CStr::from_ptr(err).to_string_lossy().into_owned()
+                    };
+                    libc::dlclose(handle);
+                    JVM_ACTIVE.store(false, Ordering::SeqCst);
+                    return Err(msg);
                 }
-                type JliLaunchFn = unsafe extern "C" fn(
-                    argc: libc::c_int,
-                    argv: *mut *mut libc::c_char,
-                    jargc: libc::c_int,
-                    jargv: *const *const libc::c_char,
-                    appclassc: libc::c_int,
-                    appclassv: *const *const libc::c_char,
-                    fullversion: *const libc::c_char,
-                    dotversion: *const libc::c_char,
-                    pname: *const libc::c_char,
-                    lname: *const libc::c_char,
-                    javaargs: u8,
-                    cpwildcard: u8,
-                    javaw: u8,
-                    ergo: libc::c_int,
-                ) -> libc::c_int;
-                let jli_launch: JliLaunchFn = std::mem::transmute(fn_ptr);
-                let c_args: Vec<CString> = argv_strings
-                    .into_iter()
-                    .filter_map(|s| CString::new(s).ok())
-                    .collect();
-                let mut ptrs: Vec<*mut libc::c_char> = c_args.iter().map(|s| s.as_ptr() as *mut libc::c_char).collect();
-                let empty = CString::new("").unwrap();
-                let pname = CString::new("java").unwrap();
-                let _ = jli_launch(
-                    ptrs.len() as libc::c_int,
-                    ptrs.as_mut_ptr(),
-                    0,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                    empty.as_ptr(),
-                    empty.as_ptr(),
-                    pname.as_ptr(),
-                    pname.as_ptr(),
-                    0,
-                    0,
-                    0,
-                    0,
-                );
-            });
+                (handle as usize, fn_ptr as usize)
+            };
+
+            std::thread::Builder::new()
+                .name("smcraft-jvm".into())
+                .spawn(move || unsafe {
+                    type JliLaunchFn = unsafe extern "C" fn(
+                        argc: libc::c_int,
+                        argv: *mut *mut libc::c_char,
+                        jargc: libc::c_int,
+                        jargv: *const *const libc::c_char,
+                        appclassc: libc::c_int,
+                        appclassv: *const *const libc::c_char,
+                        fullversion: *const libc::c_char,
+                        dotversion: *const libc::c_char,
+                        pname: *const libc::c_char,
+                        lname: *const libc::c_char,
+                        javaargs: u8,
+                        cpwildcard: u8,
+                        javaw: u8,
+                        ergo: libc::c_int,
+                    ) -> libc::c_int;
+                    let jli_launch: JliLaunchFn = std::mem::transmute(fn_addr as *const libc::c_void);
+                    let c_args: Vec<CString> = argv_strings
+                        .into_iter()
+                        .filter_map(|s| CString::new(s).ok())
+                        .collect();
+                    let argc = c_args.len() as libc::c_int;
+                    let mut ptrs: Vec<*mut libc::c_char> = c_args.iter().map(|s| s.as_ptr() as *mut libc::c_char).collect();
+                    ptrs.push(std::ptr::null_mut());
+                    let empty = CString::new("").unwrap();
+                    let pname = CString::new("java").unwrap();
+                    let _ = jli_launch(
+                        argc,
+                        ptrs.as_mut_ptr(),
+                        0,
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null(),
+                        empty.as_ptr(),
+                        empty.as_ptr(),
+                        pname.as_ptr(),
+                        pname.as_ptr(),
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
+                    let _ = libc::dlclose(handle_addr as *mut libc::c_void);
+                    JVM_ACTIVE.store(false, Ordering::SeqCst);
+                })
+                .map_err(|e| {
+                    unsafe {
+                        let _ = libc::dlclose(handle_addr as *mut libc::c_void);
+                    }
+                    JVM_ACTIVE.store(false, Ordering::SeqCst);
+                    format!("Failed to start JVM thread: {e}")
+                })?;
             Ok("JVM launch thread started".to_string())
         }
     })
@@ -699,24 +758,60 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeDownloadRunt
     mut env: JNIEnv,
     _cls: JClass,
     abi: JString,
+    java_major: jint,
     dest_dir: JString,
 ) -> jstring {
     jni_call(&mut env, |env| {
+        if java_major != 17 {
+            return Err(format!(
+                "Automatic download only provides Java 17; import a Java {java_major} runtime .zip manually"
+            ));
+        }
         let abi_str = get_str(env, &abi);
         let dest = PathBuf::from(get_str(env, &dest_dir));
+        static RUNTIME_DL_LOCKS: once_cell::sync::Lazy<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
+        > = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let dest_lock = {
+            let mut map = RUNTIME_DL_LOCKS
+                .lock()
+                .map_err(|_| "Runtime download lock poisoned".to_string())?;
+            map.entry(dest.clone())
+                .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
+                .clone()
+        };
+        let _dl_guard = dest_lock
+            .lock()
+            .map_err(|_| "Runtime destination lock poisoned".to_string())?;
+        if dest.join(".complete").is_file() {
+            return Ok(format!("Android JRE 17 already installed for {abi_str}"));
+        }
         let url = match abi_str.as_str() {
             "arm64-v8a" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz",
             "armeabi-v7a" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm-20210914-release.tar.xz",
             "x86_64" => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-x86_64-20210825-release.tar.xz",
             _ => "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz",
         };
+        let parent = dest.parent().ok_or_else(|| "Invalid runtime destination".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("Create runtime parent dir failed: {e}"))?;
+        let dir_name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("runtime");
+        let staging = parent.join(format!(".{dir_name}.staging"));
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).map_err(|e| format!("Create runtime staging dir failed: {e}"))?;
+        let xz_part = parent.join(format!(".{dir_name}.tar.xz.part"));
+        let tar_part = parent.join(format!(".{dir_name}.tar.part"));
+
         let runtime = rt()?;
-        let bytes = runtime.block_on(async {
+        let dl_res = runtime.block_on(async {
+            use tokio::io::AsyncWriteExt;
             let client = reqwest::Client::builder()
-                .user_agent("SMCraft-Android/1.8.5")
+                .user_agent("SMCraft-Android/1.8.7")
+                .connect_timeout(std::time::Duration::from_secs(12))
+                .read_timeout(std::time::Duration::from_secs(25))
+                .timeout(std::time::Duration::from_secs(300))
                 .build()
                 .map_err(|e| format!("HTTP client error: {e}"))?;
-            let resp = client
+            let mut resp = client
                 .get(url)
                 .send()
                 .await
@@ -724,20 +819,54 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeDownloadRunt
             if !resp.status().is_success() {
                 return Err(format!("Runtime download HTTP {}", resp.status()));
             }
-            resp.bytes()
+            let mut f = tokio::fs::File::create(&xz_part)
                 .await
-                .map_err(|e| format!("Reading runtime bytes failed: {e}"))
-        })?;
+                .map_err(|e| format!("Create temp runtime file failed: {e}"))?;
+            while let Some(c) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Reading runtime stream failed: {e}"))?
+            {
+                f.write_all(&c).await.map_err(|e| format!("Write runtime failed: {e}"))?;
+            }
+            f.flush().await.map_err(|e| format!("Flush runtime failed: {e}"))
+        });
+        if let Err(e) = dl_res {
+            let _ = std::fs::remove_file(&xz_part);
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
 
-        std::fs::create_dir_all(&dest).map_err(|e| format!("Create runtime dir failed: {e}"))?;
-        let mut cursor = std::io::Cursor::new(bytes.as_ref());
-        let mut decompressed = Vec::new();
-        lzma_rs::xz_decompress(&mut cursor, &mut decompressed)
-            .map_err(|e| format!("XZ decompress failed: {e}"))?;
-        let mut archive = tar::Archive::new(std::io::Cursor::new(decompressed));
-        archive
-            .unpack(&dest)
-            .map_err(|e| format!("TAR unpack failed: {e}"))?;
-        Ok(format!("Installed Android runtime for {abi_str}"))
+        let unpack_res = (|| -> Result<(), String> {
+            let mut xz_in = std::io::BufReader::new(
+                std::fs::File::open(&xz_part).map_err(|e| format!("Open runtime archive failed: {e}"))?,
+            );
+            {
+                let mut tar_out = std::io::BufWriter::new(
+                    std::fs::File::create(&tar_part).map_err(|e| format!("Create temp tar failed: {e}"))?,
+                );
+                lzma_rs::xz_decompress(&mut xz_in, &mut tar_out)
+                    .map_err(|e| format!("XZ decompress failed: {e}"))?;
+                use std::io::Write;
+                tar_out.flush().map_err(|e| format!("Flush temp tar failed: {e}"))?;
+            }
+            let tar_file = std::fs::File::open(&tar_part).map_err(|e| format!("Open temp tar failed: {e}"))?;
+            let mut archive = tar::Archive::new(std::io::BufReader::new(tar_file));
+            archive.unpack(&staging).map_err(|e| format!("TAR unpack failed: {e}"))?;
+            std::fs::write(staging.join(".complete"), b"1")
+                .map_err(|e| format!("Write runtime completion marker failed: {e}"))?;
+            if dest.exists() {
+                std::fs::remove_dir_all(&dest)
+                    .map_err(|e| format!("Replace incomplete runtime dir failed: {e}"))?;
+            }
+            std::fs::rename(&staging, &dest)
+                .map_err(|e| format!("Publish runtime dir failed: {e}"))?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&xz_part);
+        let _ = std::fs::remove_file(&tar_part);
+        let _ = std::fs::remove_dir_all(&staging);
+        unpack_res?;
+        Ok(format!("Installed Android JRE 17 for {abi_str}"))
     })
 }

@@ -218,7 +218,6 @@ pub fn build_with_options(
     if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {
         args.push(format!("-XX:ActiveProcessorCount={cores}"));
     }
-
     let jvm_raw: Vec<String> = match v.arguments.as_ref() {
         Some(a) if !a.jvm.is_empty() => flatten_args(&a.jvm, &features),
         _ => vec![
@@ -227,6 +226,28 @@ pub fn build_with_options(
             "${classpath}".into(),
         ],
     };
+    let is_gc_flag = |a: &str| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC");
+    let has_gc = args.iter().any(|a| is_gc_flag(a)) || jvm_raw.iter().any(|a| is_gc_flag(a));
+    if java_11_plus && !has_gc {
+        for flag in [
+            "-XX:+UseG1GC",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:MaxGCPauseMillis=50",
+            "-XX:+DisableExplicitGC",
+            "-XX:+AlwaysPreTouch",
+        ] {
+            let skip = if let Some(name) = flag.strip_prefix("-XX:+") {
+                args.iter().chain(jvm_raw.iter()).any(|a| a.strip_prefix("-XX:+").or_else(|| a.strip_prefix("-XX:-")) == Some(name))
+            } else {
+                let prefix = flag.split('=').next().unwrap_or(flag);
+                has_flag_prefix(&args, prefix) || has_flag_prefix(&jvm_raw, prefix)
+            };
+            if !skip {
+                args.push(flag.into());
+            }
+        }
+    }
+
     let jvm: Vec<String> = jvm_raw.iter().map(|s| substitute(s, &vars)).collect();
     let has_cp = jvm.iter().any(|a| a == "-cp" || a == "-classpath");
     args.extend(jvm);
@@ -404,5 +425,44 @@ mod tests {
         let l2 = build_with_options(&paths, &inst_old, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100, Some(&QuickPlay::Multiplayer("mc.example.net:25565".into())));
         assert!(l2.args.windows(2).any(|w| w == ["--server", "mc.example.net"]));
         assert!(l2.args.windows(2).any(|w| w == ["--port", "25565"]));
+    }
+
+    #[test]
+    fn default_gc_flags_apply_and_respect_custom_gc() {
+        let j = r#"{"id":"1.21.4","type":"release","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":21}}"#;
+        let v: McVersion = serde_json::from_str(j).unwrap();
+        let plan = InstallPlan {
+            classpath: vec![PathBuf::from("/a.jar")],
+            natives: vec![],
+            asset_index_id: "19".into(),
+            game_assets: PathBuf::from("/assets"),
+            logging_arg: None,
+        };
+        let acc = Account { id: "x".into(), username: "Steve".into(), uuid: "abc".into(), kind: "offline".into() };
+        let paths = Paths::new(PathBuf::from("/root"));
+
+        let default_inst = Instance { min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let l1 = build_with_cpu(&paths, &default_inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
+        assert!(l1.args.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(l1.args.contains(&"-XX:MaxGCPauseMillis=50".to_string()));
+        assert!(l1.args.contains(&"-XX:+DisableExplicitGC".to_string()));
+
+        let custom_inst = Instance { jvm_args: "-XX:+UseZGC".into(), min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let l2 = build_with_cpu(&paths, &custom_inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
+        assert!(l2.args.contains(&"-XX:+UseZGC".to_string()));
+        assert!(!l2.args.contains(&"-XX:+UseG1GC".to_string()));
+
+        let neg_inst = Instance { jvm_args: "-XX:-AlwaysPreTouch -XX:-DisableExplicitGC -XX:MaxGCPauseMillis=35".into(), min_ram_mb: 512, max_ram_mb: 2048, ..Default::default() };
+        let l3 = build_with_cpu(&paths, &neg_inst, &v, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
+        assert!(l3.args.contains(&"-XX:-AlwaysPreTouch".to_string()));
+        assert!(!l3.args.contains(&"-XX:+AlwaysPreTouch".to_string()));
+        assert!(!l3.args.contains(&"-XX:+DisableExplicitGC".to_string()));
+        assert!(!l3.args.contains(&"-XX:MaxGCPauseMillis=50".to_string()));
+
+        let profile_gc_json = r#"{"id":"1.21.4","type":"release","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":21},"arguments":{"jvm":["-XX:+UseZGC","-cp","${classpath}"]}}"#;
+        let v_profile: McVersion = serde_json::from_str(profile_gc_json).unwrap();
+        let l4 = build_with_cpu(&paths, &default_inst, &v_profile, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
+        assert!(l4.args.contains(&"-XX:+UseZGC".to_string()));
+        assert!(!l4.args.contains(&"-XX:+UseG1GC".to_string()));
     }
 }

@@ -111,8 +111,9 @@ object NativeBridge {
     external fun prepareLaunch(instId: String): String
     external fun nativeSetSurface(surface: Any?, width: Int, height: Int): String
     external fun nativeSendInput(kind: Int, code: Int, x: Float, y: Float, down: Boolean)
+    external fun nativeIsJvmRunning(): Boolean
     external fun nativeLaunchJvm(runtimeDir: String, specJson: String): String
-    external fun nativeDownloadRuntime(abi: String, destDir: String): String
+    external fun nativeDownloadRuntime(abi: String, javaMajor: Int, destDir: String): String
 
     private fun unwrap(raw: String): JSONObject {
         val obj = JSONObject(raw)

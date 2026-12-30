@@ -26,6 +26,7 @@ pub enum Msg {
     Apply,
     Applied(ops::Res<BoostReport>),
     Undo,
+    Undone(ops::Res<String>),
     /// handled by the app shell
     ManageMods,
     JavaRuntimes,
@@ -246,14 +247,28 @@ impl State {
                     if engine.is_running(&inst.id) || self.busy {
                         return Task::none();
                     }
-                    let res = match booster::undo(engine.paths(), &engine.store, &inst) {
-                        Ok(()) => Ok("FPS Booster undone: your old settings are back and its mods were removed.".into()),
-                        Err(e) => Err(ops::err(e)),
-                    };
-                    self.status = Some(res.clone());
-                    self.note = Some(res);
-                    self.sync_drafts(engine);
+                    self.busy = true;
+                    let e = engine.clone();
+                    return Task::perform(
+                        tokio::task::spawn_blocking(move || {
+                            let fresh = e.store.get_instance(&inst.id).unwrap_or(inst);
+                            booster::undo(e.paths(), &e.store, &fresh)
+                                .map(|()| "FPS Booster undone: your old settings are back and its mods were removed.".to_string())
+                                .map_err(ops::err)
+                        }),
+                        |res| match res {
+                            Ok(r) => Msg::Undone(r),
+                            Err(e) => Msg::Undone(Err(e.to_string())),
+                        },
+                    );
                 }
+                return Task::none();
+            }
+            Msg::Undone(res) => {
+                self.busy = false;
+                self.status = Some(res.clone());
+                self.note = Some(res);
+                self.sync_drafts(engine);
                 return self.load_plan(engine);
             }
             Msg::ManageMods | Msg::JavaRuntimes | Msg::Create => {}

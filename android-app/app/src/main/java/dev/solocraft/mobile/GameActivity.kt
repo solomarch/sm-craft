@@ -63,20 +63,29 @@ private val PRESET_BINDS = listOf(
     Triple("Slot 3", 51, 0),
 )
 
-private fun defaultTouchButtons(): List<TouchButtonCfg> = listOf(
-    TouchButtonCfg("w", "W", 87, 0, 92f, 430f, 52f),
-    TouchButtonCfg("a", "A", 65, 0, 32f, 490f, 52f),
-    TouchButtonCfg("s", "S", 83, 0, 92f, 550f, 52f),
-    TouchButtonCfg("d", "D", 68, 0, 152f, 490f, 52f),
-    TouchButtonCfg("atk", "ATK", 0, 1, 760f, 420f, 58f),
-    TouchButtonCfg("use", "USE", 1, 1, 840f, 420f, 58f),
-    TouchButtonCfg("jump", "JMP", 32, 0, 800f, 500f, 62f),
-    TouchButtonCfg("sneak", "SNK", 340, 0, 720f, 510f, 52f),
-    TouchButtonCfg("inv", "INV", 69, 0, 420f, 560f, 48f),
-)
+private fun defaultTouchButtons(viewW: Float = 920f, viewH: Float = 620f): List<TouchButtonCfg> {
+    val dpadY = (viewH - 170f).coerceAtLeast(130f)
+    val actX = (viewW - 160f).coerceAtLeast(240f)
+    val actY = (viewH - 190f).coerceAtLeast(110f)
+    val invX = ((viewW - 48f) * 0.5f).coerceAtLeast(120f)
+    val invY = (viewH - 64f).coerceAtLeast(180f)
+    return listOf(
+        TouchButtonCfg("w", "W", 87, 0, 92f, dpadY - 60f, 52f),
+        TouchButtonCfg("a", "A", 65, 0, 32f, dpadY, 52f),
+        TouchButtonCfg("s", "S", 83, 0, 92f, dpadY + 60f, 52f),
+        TouchButtonCfg("d", "D", 68, 0, 152f, dpadY, 52f),
+        TouchButtonCfg("atk", "ATK", 0, 1, actX, actY, 58f),
+        TouchButtonCfg("use", "USE", 1, 1, actX + 80f, actY, 58f),
+        TouchButtonCfg("jump", "JMP", 32, 0, actX + 40f, actY + 80f, 62f),
+        TouchButtonCfg("sneak", "SNK", 340, 0, actX - 40f, actY + 90f, 52f),
+        TouchButtonCfg("inv", "INV", 69, 0, invX, invY, 48f),
+    )
+}
 
-private fun loadTouchLayout(file: File): List<TouchButtonCfg> {
-    if (!file.isFile) return defaultTouchButtons()
+private val TOUCH_LAYOUT_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+private fun loadTouchLayout(file: File, viewW: Float, viewH: Float): List<TouchButtonCfg> {
+    if (!file.isFile) return defaultTouchButtons(viewW, viewH)
     return runCatching {
         val arr = JSONArray(file.readText())
         List(arr.length()) { i ->
@@ -90,8 +99,8 @@ private fun loadTouchLayout(file: File): List<TouchButtonCfg> {
                 yDp = o.optDouble("yDp", 300.0).toFloat(),
                 sizeDp = o.optDouble("sizeDp", 54.0).toFloat().coerceIn(36f, 96f),
             )
-        }.ifEmpty { defaultTouchButtons() }
-    }.getOrElse { defaultTouchButtons() }
+        }
+    }.getOrElse { defaultTouchButtons(viewW, viewH) }
 }
 
 private fun saveTouchLayout(file: File, items: List<TouchButtonCfg>) {
@@ -203,17 +212,19 @@ fun GameSurfaceScreen(
     val density = LocalDensity.current
 
     var hasRuntime by remember { mutableStateOf(detectRuntime(runtimeDir)) }
-    var launchState by remember { mutableStateOf("Ready") }
+    var jvmStarted by remember { mutableStateOf(NativeBridge.nativeIsJvmRunning()) }
+    var launchState by remember { mutableStateOf(if (jvmStarted) "Running" else "Ready") }
     var launchError by remember { mutableStateOf<String?>(null) }
-    var jvmStarted by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (!hasRuntime) {
+        if (!hasRuntime && !busy) {
+            busy = true
             launchState = "Downloading JRE..."
             launchError = null
             val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
             val res = withContext(Dispatchers.IO) {
-                runCatching { NativeBridge.ensureOk(NativeBridge.nativeDownloadRuntime(abi, runtimeDir.absolutePath)) }
+                runCatching { NativeBridge.ensureOk(NativeBridge.nativeDownloadRuntime(abi, javaMajor, runtimeDir.absolutePath)) }
             }
             res.onSuccess {
                 hasRuntime = detectRuntime(runtimeDir)
@@ -236,17 +247,40 @@ fun GameSurfaceScreen(
                 launchError = e.message ?: "Auto runtime download failed"
                 launchState = "Download failed"
             }
+            busy = false
         }
     }
 
     var editMode by remember { mutableStateOf(false) }
-    var buttons by remember { mutableStateOf(loadTouchLayout(layoutFile)) }
+    var layoutLoaded by remember { mutableStateOf(false) }
+    var buttons by remember { mutableStateOf<List<TouchButtonCfg>>(emptyList()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(layoutFile) {
+        val dm = ctx.resources.displayMetrics
+        val viewW = dm.widthPixels / dm.density
+        val viewH = dm.heightPixels / dm.density
+        val loaded = kotlinx.coroutines.suspendCancellableCoroutine<List<TouchButtonCfg>> { cont ->
+            TOUCH_LAYOUT_EXECUTOR.execute {
+                val res = runCatching { loadTouchLayout(layoutFile, viewW, viewH) }
+                if (cont.isActive) {
+                    cont.resumeWith(res)
+                }
+            }
+        }
+        buttons = loaded.map {
+            val maxX = (viewW - it.sizeDp - 8f).coerceAtLeast(16f)
+            val maxY = (viewH - it.sizeDp - 8f).coerceAtLeast(64f)
+            it.copy(xDp = it.xDp.coerceIn(0f, maxX), yDp = it.yDp.coerceIn(48f, maxY))
+        }
+        layoutLoaded = true
+    }
+
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        if (uri != null && !busy) {
             scope.launch {
+                busy = true
                 launchState = "Extracting runtime..."
                 launchError = null
                 val res = withContext(Dispatchers.IO) {
@@ -259,6 +293,7 @@ fun GameSurfaceScreen(
                     launchError = e.message ?: "Runtime extraction failed"
                     launchState = "Import failed"
                 }
+                busy = false
             }
         }
     }
@@ -313,9 +348,11 @@ fun GameSurfaceScreen(
                 Text("$cpCount jars · JRE $javaMajor", color = Penumbra.Accent, fontSize = 11.sp)
                 Text(launchState, color = Penumbra.Ok, fontSize = 11.sp)
                 TextButton(
+                    enabled = layoutLoaded,
                     onClick = {
                         if (editMode) {
-                            saveTouchLayout(layoutFile, buttons)
+                            val snapshot = buttons
+                            TOUCH_LAYOUT_EXECUTOR.execute { saveTouchLayout(layoutFile, snapshot) }
                             selectedId = null
                         }
                         editMode = !editMode
@@ -362,13 +399,19 @@ fun GameSurfaceScreen(
                         Text(launchError!!, color = Penumbra.Danger, fontSize = 11.sp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                        ) {
                             Text("Import Runtime .zip", color = Penumbra.Text, fontSize = 12.sp)
                         }
                         if (hasRuntime) {
                             Button(
+                                enabled = !busy,
                                 onClick = {
+                                    if (busy) return@Button
                                     scope.launch {
+                                        busy = true
                                         launchState = "Starting JVM..."
                                         launchError = null
                                         val res = withContext(Dispatchers.IO) {
@@ -381,6 +424,7 @@ fun GameSurfaceScreen(
                                             launchError = e.message ?: "JVM launch failed"
                                             launchState = "Launch failed"
                                         }
+                                        busy = false
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Penumbra.Accent),
@@ -421,8 +465,11 @@ fun GameSurfaceScreen(
                                 onPress = {
                                     launchState = btn.label
                                     NativeBridge.nativeSendInput(btn.kind, btn.keyCode, 0f, 0f, true)
-                                    tryAwaitRelease()
-                                    NativeBridge.nativeSendInput(btn.kind, btn.keyCode, 0f, 0f, false)
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        NativeBridge.nativeSendInput(btn.kind, btn.keyCode, 0f, 0f, false)
+                                    }
                                 },
                             )
                         }

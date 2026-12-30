@@ -12,6 +12,8 @@ use tokio::io::AsyncWriteExt;
 static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .user_agent("SM-Craft-Launcher/1.0")
+        .pool_max_idle_per_host(32)
+        .tcp_nodelay(true)
         .connect_timeout(std::time::Duration::from_secs(12))
         .read_timeout(std::time::Duration::from_secs(25))
         .timeout(std::time::Duration::from_secs(15 * 60))

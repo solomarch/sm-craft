@@ -9,3 +9,5 @@
 2. **Idle cost zero:** Animations (`Msg::Frame`) and status polling (`Msg::TickServers`) only run when actually animating or viewing an active server.
 3. **Respect `lite_mode`:** Disable motion and heavy transitions when `lite_mode` is enabled.
 4. **Safe state & dialogs:** Reset delete confirmations when selection changes, block destructive closes during active installs, and handle `Escape` consistently.
+
+> See [docs/AI_CONTEXT.md](docs/AI_CONTEXT.md) for full symbol maps, locks, and do-not-break invariants across `core/`, `ui/`, and `android-bridge/`.

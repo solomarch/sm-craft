@@ -50,34 +50,38 @@ pub struct SystemReport {
 
 pub fn system_scan(data_root: &Path) -> SystemReport {
     let hardware = detect();
-    let available_ram_mb = available_ram_mb();
-    let (processor, physical_cores) = processor_info();
-    let graphics_drivers = if cfg!(windows) {
-        run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name) | driver $($_.DriverVersion) | status $($_.ConfigManagerErrorCode)\" }) -join '; '"]).unwrap_or_default().trim().to_string()
-    } else {
-        run("sh", &["-c", "glxinfo -B 2>/dev/null | sed -n '/OpenGL vendor string:/p; /OpenGL renderer string:/p; /OpenGL version string:/p'"]).unwrap_or_default().trim().replace('\n', " · ")
-    };
-    let os = if cfg!(windows) {
-        run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "$o=Get-CimInstance Win32_OperatingSystem; \"$($o.Caption) (build $($o.BuildNumber))\""]).unwrap_or_else(|| "Windows (version unavailable)".into()).trim().to_string()
-    } else if cfg!(target_os = "linux") {
-        std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))).unwrap_or_else(|| "Linux".into())
-    } else { std::env::consts::OS.to_string() };
-    let free_disk_mb = if cfg!(windows) {
+    let (graphics_drivers, os, free_disk_mb, available_ram_mb, processor, physical_cores) = if cfg!(windows) {
         let disk_path = data_root.to_string_lossy().to_string();
-        run_with_env(
+        let raw = run_with_env(
             "powershell",
             &[
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$p=[IO.Path]::GetFullPath($env:SM_DISK_PATH); $d=[IO.Path]::GetPathRoot($p); if ($d -match '^[A-Za-z]:') { $id=$d.Substring(0,2); (Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$id'\").FreeSpace }",
+                "$gpu=(Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name) | driver $($_.DriverVersion) | status $($_.ConfigManagerErrorCode)\" }) -join '; '; $o=Get-CimInstance Win32_OperatingSystem; $os=\"$($o.Caption) (build $($o.BuildNumber))\"; $ram=$o.FreePhysicalMemory; $p=[IO.Path]::GetFullPath($env:SM_DISK_PATH); $d=[IO.Path]::GetPathRoot($p); $free=''; if ($d -match '^[A-Za-z]:') { $id=$d.Substring(0,2); $free=(Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$id'\").FreeSpace }; $cpus=@(Get-CimInstance Win32_Processor); $cpuName=if($cpus.Count -gt 0){$cpus[0].Name}else{''}; $cpuCores=($cpus | Measure-Object -Property NumberOfCores -Sum).Sum; \"$gpu`t$os`t$free`t$ram`t$cpuName`t$cpuCores\"",
             ],
             &[("SM_DISK_PATH", &disk_path)],
         )
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|b| b / 1024 / 1024)
+        .unwrap_or_default();
+        let mut cols = raw.trim_end_matches(&['\r', '\n'][..]).splitn(6, '\t');
+        let gpu = cols.next().unwrap_or_default().trim().to_string();
+        let os_ver = cols.next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Windows (version unavailable)").to_string();
+        let free = cols.next().and_then(|s| s.trim().parse::<u64>().ok()).map(|b| b / 1024 / 1024);
+        let ram_mb = cols.next().and_then(|s| s.trim().parse::<u64>().ok()).map(|kb| kb / 1024).unwrap_or(0);
+        let cpu_name = cols.next().unwrap_or_default().trim().to_string();
+        let cpu_cores = cols.next().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0);
+        (gpu, os_ver, free, ram_mb, cpu_name, cpu_cores)
     } else {
-        run("df", &["-Pk", &data_root.to_string_lossy()]).and_then(|s| s.lines().last().and_then(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())).map(|kb| kb / 1024)
+        let gpu = run("sh", &["-c", "glxinfo -B 2>/dev/null | sed -n '/OpenGL vendor string:/p; /OpenGL renderer string:/p; /OpenGL version string:/p'"]).unwrap_or_default().trim().replace('\n', " · ");
+        let os_ver = if cfg!(target_os = "linux") {
+            std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))).unwrap_or_else(|| "Linux".into())
+        } else {
+            std::env::consts::OS.to_string()
+        };
+        let free = run("df", &["-Pk", &data_root.to_string_lossy()]).and_then(|s| s.lines().last().and_then(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())).map(|kb| kb / 1024);
+        let ram_mb = available_ram_mb();
+        let (cpu_name, cpu_cores) = processor_info();
+        (gpu, os_ver, free, ram_mb, cpu_name, cpu_cores)
     };
     let java = Vec::new();
     let mut diagnoses = Vec::new();

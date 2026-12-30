@@ -51,6 +51,8 @@ pub enum Msg {
     Icon(String, Option<Vec<u8>>),
     ClientInstall,
     ClientRemove,
+    ClientRemoved(Result<(), String>),
+    ModMutated(Result<Option<String>, String>),
     ClientDone(Res<()>),
     Close,
 }
@@ -245,25 +247,51 @@ impl State {
                 if self.busy.is_some() {
                     return Task::none();
                 }
-                match modrinth::set_mod_enabled(engine.paths(), &self.id, &file, on) {
-                    Ok(()) if engine.is_running(&self.id) => {
-                        self.note = Some(Ok("Mod updated for next launch (relaunch game to apply)".into()));
-                    }
-                    Ok(()) => {}
-                    Err(e) => self.note = Some(Err(ops::err(e))),
-                }
-                return self.load_mods(engine);
+                self.busy = Some("Updating mod…".into());
+                let paths = engine.paths().clone();
+                let id = self.id.clone();
+                let running = engine.is_running(&self.id);
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || {
+                        modrinth::set_mod_enabled(&paths, &id, &file, on)
+                            .map(|()| running.then(|| "Mod updated for next launch (relaunch game to apply)".to_string()))
+                            .map_err(ops::err)
+                    }),
+                    |res| match res {
+                        Ok(r) => Msg::ModMutated(r),
+                        Err(e) => Msg::ModMutated(Err(e.to_string())),
+                    },
+                );
             }
             Msg::Remove(file) => {
                 if self.busy.is_some() {
                     return Task::none();
                 }
-                match modrinth::remove_mod(engine.paths(), &self.id, &file) {
-                    Ok(()) => {
-                        let extra = if engine.is_running(&self.id) { " (takes effect on relaunch)" } else { "" };
-                        self.note = Some(Ok(format!("Removed {file}{extra}")));
-                    }
-                    Err(e) => self.note = Some(Err(ops::err(e))),
+                self.busy = Some(format!("Removing {file}…"));
+                let paths = engine.paths().clone();
+                let id = self.id.clone();
+                let running = engine.is_running(&self.id);
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || {
+                        modrinth::remove_mod(&paths, &id, &file)
+                            .map(|()| {
+                                let extra = if running { " (takes effect on relaunch)" } else { "" };
+                                Some(format!("Removed {file}{extra}"))
+                            })
+                            .map_err(ops::err)
+                    }),
+                    |res| match res {
+                        Ok(r) => Msg::ModMutated(r),
+                        Err(e) => Msg::ModMutated(Err(e.to_string())),
+                    },
+                );
+            }
+            Msg::ModMutated(r) => {
+                self.busy = None;
+                match r {
+                    Ok(Some(msg)) => self.note = Some(Ok(msg)),
+                    Ok(None) => {}
+                    Err(e) => self.note = Some(Err(e)),
                 }
                 return self.load_mods(engine);
             }
@@ -439,10 +467,20 @@ impl State {
                 if self.busy.is_some() {
                     return Task::none();
                 }
-                self.note = Some(match clientmod::remove(engine.paths(), &self.id) {
-                    Ok(()) => Ok("SM Craft Client removed from this instance".into()),
-                    Err(e) => Err(ops::err(e)),
-                });
+                self.busy = Some("Removing SM Craft Client…".into());
+                let paths = engine.paths().clone();
+                let id = self.id.clone();
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || clientmod::remove(&paths, &id).map_err(ops::err)),
+                    |res| match res {
+                        Ok(r) => Msg::ClientRemoved(r),
+                        Err(e) => Msg::ClientRemoved(Err(e.to_string())),
+                    },
+                );
+            }
+            Msg::ClientRemoved(r) => {
+                self.busy = None;
+                self.note = Some(r.map(|_| "SM Craft Client removed from this instance".to_string()));
                 if let Some(i) = self.inst(engine) {
                     self.client_status(engine, &i);
                 }

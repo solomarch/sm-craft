@@ -32,10 +32,23 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Section "SM Craft"
-  ; Close any running launcher and purge legacy cached client jars before installing
-  nsExec::ExecToLog 'taskkill /F /IM smcraft-ui.exe'
-  Delete "$APPDATA\SoloCraft\client\solocraft-client-*.jar"
-  Delete "$APPDATA\SoloCraft\client\solocraft-client-*.jar.part"
+  ; Ask any running launcher to close gracefully and wait up to 4s before replacing the binary
+  nsExec::ExecToLog 'taskkill /IM smcraft-ui.exe'
+  StrCpy $0 0
+  ${DoWhile} $0 < 16
+    nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq smcraft-ui.exe" /NH | find /I "smcraft-ui.exe"'
+    Pop $1
+    Pop $2
+    ${If} $1 != 0
+      ${ExitDo}
+    ${EndIf}
+    Sleep 250
+    IntOp $0 $0 + 1
+  ${Loop}
+  ${If} $0 >= 16
+    nsExec::ExecToLog 'taskkill /F /IM smcraft-ui.exe'
+    Sleep 300
+  ${EndIf}
 
   SetOutPath "$INSTDIR"
   File "/oname=smcraft-ui.exe" "${BINARY_PATH}"

@@ -571,6 +571,7 @@ fn map_mod_io_err(e: std::io::Error, verb: &str, target: &std::path::Path) -> an
 }
 
 pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bool) -> Result<()> {
+    let _guard = crate::clientmod::io_lock();
     validate_inst_id(inst_id)?;
     let name = safe_filename(filename)?;
     if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
@@ -594,6 +595,7 @@ pub fn set_mod_enabled(paths: &Paths, inst_id: &str, filename: &str, enabled: bo
 }
 
 pub fn remove_mod(paths: &Paths, inst_id: &str, filename: &str) -> Result<()> {
+    let _guard = crate::clientmod::io_lock();
     validate_inst_id(inst_id)?;
     let name = safe_filename(filename)?;
     let p = mods_dir(paths, inst_id).join(&name);

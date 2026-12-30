@@ -380,6 +380,13 @@ enum Msg {
     LaunchDone,
     FileDropped(std::path::PathBuf),
     Tick,
+    StartupSyncDone,
+    StartupSyncLoaded(
+        String,
+        Vec<solocraft_core::packs::PackItem>,
+        Vec<solocraft_core::packs::PackItem>,
+        Vec<solocraft_core::modrinth::LocalModFile>,
+    ),
     DismissToast(usize),
     CursorMoved(iced::Point),
     CursorLeft,
@@ -457,6 +464,7 @@ impl App {
             logo_handle: iced::widget::image::Handle::from_bytes(LOGO_BYTES),
         };
         let mut drawer_init = Task::none();
+        let mut startup_sync = Task::none();
         match Engine::new(loc.root) {
             Ok(engine) => {
                 let mut s = engine.store.load_settings();
@@ -465,12 +473,18 @@ impl App {
                 app.lite = s.lite_mode;
                 app.launch_animations = s.launch_animations;
                 app.perf_mode = s.perf_mode.clone();
-                for inst in engine.store.list_instances() {
-                    let _ = solocraft_core::packs::ensure_bundled_packs(engine.paths(), &inst.id);
-                    if solocraft_core::clientmod::is_installed(engine.paths(), &inst.id) {
-                        let _ = solocraft_core::clientmod::refresh(engine.paths(), &inst);
-                    }
-                }
+                let sync_engine = engine.clone();
+                startup_sync = Task::perform(
+                    tokio::task::spawn_blocking(move || {
+                        for inst in sync_engine.store.list_instances() {
+                            let _ = solocraft_core::packs::ensure_bundled_packs(sync_engine.paths(), &inst.id);
+                            if solocraft_core::clientmod::is_installed(sync_engine.paths(), &inst.id) {
+                                let _ = solocraft_core::clientmod::refresh(sync_engine.paths(), &inst);
+                            }
+                        }
+                    }),
+                    |_| Msg::StartupSyncDone,
+                );
                 let inst_state = instances::State::new(&engine);
                 let sel_id = inst_state.selected.clone();
                 app.inst = Some(inst_state);
@@ -481,7 +495,7 @@ impl App {
             }
             Err(e) => app.fatal = Some(format!("{e:#}")),
         }
-        let mut t = Task::batch([app.ensure_home(), drawer_init]);
+        let mut t = Task::batch([app.ensure_home(), drawer_init, startup_sync]);
         if app.engine.is_some() && std::env::var_os("SMCRAFT_NO_UPDATE").is_none() {
             t = Task::batch([t, Task::perform(async { solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdChecked)]);
         }
@@ -1148,6 +1162,32 @@ impl App {
                 }
                 self.toasts.retain(|t| t.ttl > 0);
                 self.telemetry.record_idle_tick(self.animating());
+            }
+            Msg::StartupSyncDone => {
+                if let (Some(e), Some(d)) = (&self.engine, &self.drawer) {
+                    if d.open {
+                        if let Some(id) = d.selected_id().map(str::to_string) {
+                            let paths = e.paths().clone();
+                            return Task::perform(
+                                tokio::task::spawn_blocking(move || {
+                                    let rp = solocraft_core::packs::list_resourcepacks(&paths, &id);
+                                    let sp = solocraft_core::packs::list_shaderpacks(&paths, &id);
+                                    let mods = solocraft_core::modrinth::list_mod_files_sync(&paths, &id);
+                                    (id, rp, sp, mods)
+                                }),
+                                |res| match res {
+                                    Ok((id, rp, sp, mods)) => Msg::StartupSyncLoaded(id, rp, sp, mods),
+                                    Err(_) => Msg::Tick,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            Msg::StartupSyncLoaded(id, rp, sp, mods) => {
+                if let Some(d) = &mut self.drawer {
+                    d.apply_pack_mod_snapshot(&id, rp, sp, mods);
+                }
             }
             Msg::DismissToast(idx) => {
                 if idx < self.toasts.len() {

@@ -68,6 +68,7 @@ pub enum Msg {
     OpenShotsDir,
     OpenConsole(String),
     StopInst(String),
+    ModMutated(Res<String>),
     AddModJars,
     PickedModJars(Vec<PathBuf>),
     ModJarsAdded(Res<Vec<String>>),
@@ -110,6 +111,24 @@ pub struct State {
 }
 
 impl State {
+    pub fn selected_id(&self) -> Option<&str> {
+        self.selected.as_ref().map(|s| s.id.as_str())
+    }
+
+    pub fn apply_pack_mod_snapshot(
+        &mut self,
+        inst_id: &str,
+        rp: Vec<PackItem>,
+        sp: Vec<PackItem>,
+        mods: Vec<LocalModFile>,
+    ) {
+        if self.selected.as_ref().is_some_and(|s| s.id == inst_id) {
+            self.resourcepacks = rp;
+            self.shaderpacks = sp;
+            self.mod_files = mods;
+        }
+    }
+
     pub fn new(engine: &Arc<Engine>, selected_id: Option<&str>) -> (Self, Task<Msg>) {
         let mut st = State {
             open: false,
@@ -225,7 +244,6 @@ impl State {
         }
 
         if let Some(sel) = &self.selected {
-            let _ = packs::ensure_bundled_packs(paths, &sel.id);
             self.worlds = maps::installed(paths, &sel.id);
             self.servers = packs::list_servers(paths, &sel.id);
             self.resourcepacks = packs::list_resourcepacks(paths, &sel.id);
@@ -530,30 +548,65 @@ impl State {
                 }
             }
             Msg::ToggleMod(file, on) => {
+                if self.busy {
+                    return (Task::none(), Out::None);
+                }
                 if let Some((id, running)) = self.selected.as_ref().map(|s| (s.id.clone(), engine.is_running(&s.id))) {
-                    match modrinth::set_mod_enabled(engine.paths(), &id, &file, on) {
-                        Ok(()) => {
-                            self.reload_sync(engine, None);
-                            let suffix = if running { " (relaunch game to apply)" } else { "" };
-                            self.note = Some(Ok(format!(
-                                "{} {file}{suffix}",
-                                if on { "Enabled" } else { "Disabled" }
-                            )));
-                        }
-                        Err(e) => self.note = Some(Err(ops::err(e))),
-                    }
+                    self.busy = true;
+                    let paths = engine.paths().clone();
+                    return (
+                        Task::perform(
+                            tokio::task::spawn_blocking(move || {
+                                modrinth::set_mod_enabled(&paths, &id, &file, on)
+                                    .map(|()| {
+                                        let suffix = if running { " (relaunch game to apply)" } else { "" };
+                                        format!("{} {file}{suffix}", if on { "Enabled" } else { "Disabled" })
+                                    })
+                                    .map_err(ops::err)
+                            }),
+                            |res| match res {
+                                Ok(r) => Msg::ModMutated(r),
+                                Err(e) => Msg::ModMutated(Err(e.to_string())),
+                            },
+                        ),
+                        Out::None,
+                    );
                 }
             }
             Msg::RemoveMod(file) => {
+                if self.busy {
+                    return (Task::none(), Out::None);
+                }
                 if let Some((id, running)) = self.selected.as_ref().map(|s| (s.id.clone(), engine.is_running(&s.id))) {
-                    match modrinth::remove_mod(engine.paths(), &id, &file) {
-                        Ok(()) => {
-                            self.reload_sync(engine, None);
-                            let suffix = if running { " (takes effect on relaunch)" } else { "" };
-                            self.note = Some(Ok(format!("Removed {file}{suffix}")));
-                        }
-                        Err(e) => self.note = Some(Err(ops::err(e))),
+                    self.busy = true;
+                    let paths = engine.paths().clone();
+                    return (
+                        Task::perform(
+                            tokio::task::spawn_blocking(move || {
+                                modrinth::remove_mod(&paths, &id, &file)
+                                    .map(|()| {
+                                        let suffix = if running { " (takes effect on relaunch)" } else { "" };
+                                        format!("Removed {file}{suffix}")
+                                    })
+                                    .map_err(ops::err)
+                            }),
+                            |res| match res {
+                                Ok(r) => Msg::ModMutated(r),
+                                Err(e) => Msg::ModMutated(Err(e.to_string())),
+                            },
+                        ),
+                        Out::None,
+                    );
+                }
+            }
+            Msg::ModMutated(res) => {
+                self.busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.reload_sync(engine, None);
+                        self.note = Some(Ok(msg));
                     }
+                    Err(e) => self.note = Some(Err(e)),
                 }
             }
             Msg::OpenModsBrowser => {
@@ -1184,11 +1237,11 @@ impl State {
                             button(text(if m.enabled { "On" } else { "Off" }).size(10.5).font(theme::bold()))
                                 .padding([4, 10])
                                 .style(theme::gchip(m.enabled))
-                                .on_press(Msg::ToggleMod(m.filename.clone(), !m.enabled)),
+                                .on_press_maybe((!self.busy).then_some(Msg::ToggleMod(m.filename.clone(), !m.enabled))),
                             button(icons::icon("trash", 12.0, theme::DANGER))
                                 .padding([6, 8])
                                 .style(theme::ghost_btn)
-                                .on_press(Msg::RemoveMod(m.filename.clone())),
+                                .on_press_maybe((!self.busy).then_some(Msg::RemoveMod(m.filename.clone()))),
                         ]
                         .spacing(8)
                         .align_y(iced::Center),
