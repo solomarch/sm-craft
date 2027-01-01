@@ -24,6 +24,7 @@ public final class Hud {
 
     /** Modules that threw an error on this Minecraft version are switched off for the session. */
     private static final Set<Module> BROKEN = new HashSet<>();
+    private static String activeWidgetId;
 
     public static boolean isBroken(Module m) {
         return BROKEN.contains(m);
@@ -57,11 +58,14 @@ public final class Hud {
                 int x = placed ? Math.max(0, Math.min(m.x(), sw - 10)) : flowX;
                 int y = placed ? Math.max(0, Math.min(m.y(), sh - 10)) : flowY;
                 int[] size;
+                activeWidgetId = m.id;
                 try {
                     size = m.draw(c, needScale ? Math.round(x / s) : x, needScale ? Math.round(y / s) : y, editing);
                 } catch (Throwable t) {
                     markBroken(m, t);
                     continue;
+                } finally {
+                    activeWidgetId = null;
                 }
                 m.lastX = x;
                 m.lastY = y;
@@ -102,7 +106,7 @@ public final class Hud {
             for (int i = 0; i < count; i++) w = Math.max(w, t.getWidth(lines.get(i)));
         }
         boolean glass = cfg.background && cfg.glassHud;
-        boolean accentBar = glass && cfg.hudAccentBar;
+        boolean accentBar = glass && cfg.widgetAccent(activeWidgetId);
         int padX = glass ? 6 : 3;
         int padY = glass ? 4 : 3;
         int barOff = accentBar ? 4 : 0;
@@ -110,16 +114,19 @@ public final class Hud {
         int bw = w + padX * 2 + barOff;
         int bh = count * lh + padY * 2 - (glass ? 2 : 1);
         if (glass) {
-            // Fast 4-quad rounded OLED glass card (zero per-pixel loops for 900+ FPS)
-            c.fillGradient(x + 1, y, x + bw - 1, y + bh, 0xCC0D0D10, 0xD8000000);
-            c.fill(x, y + 1, x + 1, y + bh - 1, 0xCC08080A);
-            c.fill(x + bw - 1, y + 1, x + bw, y + bh - 1, 0xCC08080A);
+            float op = cfg.widgetOpacity(activeWidgetId);
+            int topCol = withAlpha(0x000D0D10, Math.round(0xCC * op));
+            int botCol = withAlpha(0x00000000, Math.round(0xD8 * op));
+            int edgeCol = withAlpha(0x0008080A, Math.round(0xCC * op));
+            c.fillGradient(x + 1, y, x + bw - 1, y + bh, topCol, botCol);
+            c.fill(x, y + 1, x + 1, y + bh - 1, edgeCol);
+            c.fill(x + bw - 1, y + 1, x + bw, y + bh - 1, edgeCol);
             roundBorder(c, x, y, bw, bh, 0x22FFFFFF);
             if (accentBar) {
                 c.fill(x + 2, y + 3, x + 4, y + bh - 3, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x + 1, y, x + bw - 1, y + bh, 0x66000000);
+            c.fill(x + 1, y, x + bw - 1, y + bh, withAlpha(0, Math.round(0x66 * cfg.widgetOpacity(activeWidgetId))));
         }
         int tx = x + padX + barOff;
         if (single != null) {
@@ -168,7 +175,7 @@ public final class Hud {
     public static int cardInset() {
         Config cfg = Config.get();
         boolean glass = cfg.background && cfg.glassHud;
-        int barOff = (glass && cfg.hudAccentBar) ? 4 : 0;
+        int barOff = (glass && cfg.widgetAccent(activeWidgetId)) ? 4 : 0;
         return cardPadX() + barOff;
     }
 
@@ -176,20 +183,27 @@ public final class Hud {
     public static int cardFrame(DrawContext c, int x, int y, int w, int h) {
         Config cfg = Config.get();
         boolean glass = cfg.background && cfg.glassHud;
-        boolean accentBar = glass && cfg.hudAccentBar;
+        boolean accentBar = glass && cfg.widgetAccent(activeWidgetId);
+        float op = cfg.widgetOpacity(activeWidgetId);
         if (glass) {
-            // Fast 4-quad rounded OLED glass card (zero per-pixel loops for 900+ FPS)
-            c.fillGradient(x + 1, y, x + w - 1, y + h, 0xCC0D0D10, 0xD8000000);
-            c.fill(x, y + 1, x + 1, y + h - 1, 0xCC08080A);
-            c.fill(x + w - 1, y + 1, x + w, y + h - 1, 0xCC08080A);
+            int topCol = withAlpha(0x000D0D10, Math.round(0xCC * op));
+            int botCol = withAlpha(0x00000000, Math.round(0xD8 * op));
+            int edgeCol = withAlpha(0x0008080A, Math.round(0xCC * op));
+            c.fillGradient(x + 1, y, x + bwClamp(w) - 1, y + h, topCol, botCol);
+            c.fill(x, y + 1, x + 1, y + h - 1, edgeCol);
+            c.fill(x + w - 1, y + 1, x + w, y + h - 1, edgeCol);
             roundBorder(c, x, y, w, h, 0x22FFFFFF);
             if (accentBar) {
                 c.fill(x + 2, y + 3, x + 4, y + h - 3, cfg.accentColor());
             }
         } else if (cfg.background) {
-            c.fill(x + 1, y, x + w - 1, y + h, 0x66000000);
+            c.fill(x + 1, y, x + w - 1, y + h, withAlpha(0, Math.round(0x66 * op)));
         }
         return cardInset();
+    }
+
+    private static int bwClamp(int w) {
+        return Math.max(2, w);
     }
 
     /** Draws a compact 3x3 pixel indicator dot with a single quad fill. */

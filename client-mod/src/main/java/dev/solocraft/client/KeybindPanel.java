@@ -129,7 +129,7 @@ public final class KeybindPanel {
         try {
             initOwner();
             if (tk.startsWith("key.solocraft")) {
-                res = "SoloCraft";
+                res = "SM Craft";
             } else if (catMethod != null) {
                 Object cat = catMethod.invoke(k);
                 if (cat instanceof String s) {
@@ -161,7 +161,7 @@ public final class KeybindPanel {
 
     private static int colorOf(String owner) {
         if (owner.equals("Minecraft")) return 0xFF6B7280;
-        if (owner.equals("SoloCraft")) return 0xFF4ADE80;
+        if (owner.equals("SM Craft")) return Config.get().accentColor();
         return PALETTE[Math.floorMod(owner.hashCode(), PALETTE.length)];
     }
 

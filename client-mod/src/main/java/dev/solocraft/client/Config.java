@@ -25,6 +25,10 @@ public final class Config {
     public boolean background = true;
     public boolean glassHud = true;
     public boolean hudAccentBar = true;
+    public float hudOpacity = 0.85f;
+    public Map<String, Float> widgetOpacity = new HashMap<>();
+    public Map<String, Boolean> widgetAccent = new HashMap<>();
+    public String activeProfile = "Custom";
     public boolean snapToGrid = true;
     public boolean cpsPeak = true;
     public boolean smoothKeystrokes = true;
@@ -117,6 +121,10 @@ public final class Config {
                     if (c.enabled == null) c.enabled = new HashMap<>();
                     if (c.positions == null) c.positions = new HashMap<>();
                     if (c.favourites == null) c.favourites = new HashSet<>();
+                    if (c.widgetOpacity == null) c.widgetOpacity = new HashMap<>();
+                    if (c.widgetAccent == null) c.widgetAccent = new HashMap<>();
+                    if (c.activeProfile == null || c.activeProfile.isEmpty()) c.activeProfile = "Custom";
+                    if (c.hudOpacity < 0.2f || c.hudOpacity > 1.0f) c.hudOpacity = 0.85f;
                     if (c.waypoint != null && c.waypoint.length != 3) c.waypoint = null;
                     if (c.waypointDim == null) c.waypointDim = "";
                     if (c.scale < 0.5f || c.scale > 2.0f) c.scale = 1.25f;
@@ -247,6 +255,18 @@ public final class Config {
 
     public int glassGlowColor() {
         return GLOW_COLORS[glassGlow];
+    }
+
+    public float widgetOpacity(String id) {
+        if (id == null) return hudOpacity;
+        Float v = widgetOpacity.get(id);
+        return v != null ? Math.max(0.20f, Math.min(1.0f, v)) : hudOpacity;
+    }
+
+    public boolean widgetAccent(String id) {
+        if (id == null) return hudAccentBar;
+        Boolean v = widgetAccent.get(id);
+        return v != null ? v : hudAccentBar;
     }
 
     public int glassGlowWithAlpha(int alpha) {

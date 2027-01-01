@@ -401,16 +401,17 @@ public final class Modules {
 
             private void drawKeyFrame(DrawContext c, int x, int y, int w, int h, float t) {
                 Config cfg = Config.get();
+                float op = cfg.widgetOpacity("keys");
                 int idleBg = cfg.glassHud
-                        ? (cfg.background ? 0x7A000000 : 0x18000000)
-                        : (cfg.background ? 0x44000000 : 0x18000000);
+                        ? (cfg.background ? Hud.withAlpha(0, Math.round(0x7A * op)) : 0x18000000)
+                        : (cfg.background ? Hud.withAlpha(0, Math.round(0x44 * op)) : 0x18000000);
                 if (t <= 0.01f) {
                     c.fill(x, y, x + w, y + h, idleBg);
                     if (cfg.glassHud) c.fill(x, y, x + w, y + 1, 0x1EFFFFFF);
                 } else {
                     int fill = Hud.lerpColor(idleBg, cfg.accentWithAlpha(0xA8), t);
                     c.fill(x, y, x + w, y + h, fill);
-                    if (cfg.glassHud) c.fill(x, y + h - 1, x + w, y + h, cfg.accentColor());
+                    if (cfg.glassHud && cfg.widgetAccent("keys")) c.fill(x, y + h - 1, x + w, y + h, cfg.accentColor());
                 }
             }
 
@@ -1578,10 +1579,14 @@ public final class Modules {
 
                 // Pass 1: outer frame + all slot cells
                 if (cfg.background) {
+                    float op = cfg.widgetOpacity("invhud");
                     if (cfg.glassHud) {
-                        Hud.glassPanel(c, x, y, w, h, 0x7A000000, 0x22FFFFFF);
+                        Hud.glassPanel(c, x, y, w, h, Hud.withAlpha(0, Math.round(0x7A * op)), 0x22FFFFFF);
+                        if (cfg.widgetAccent("invhud")) {
+                            c.fill(x + 2, y + 3, x + 4, y + h - 3, cfg.accentColor());
+                        }
                     } else {
-                        Hud.round(c, x, y, w, h, 0x44000000);
+                        Hud.round(c, x, y, w, h, Hud.withAlpha(0, Math.round(0x44 * op)));
                     }
                     for (int i = 0; i < 27; i++) {
                         int sx = gridX + (i % 9) * 18;
@@ -2039,6 +2044,7 @@ public final class Modules {
             cfg.timeMode = 1;
             cfg.hideScoreNumbers = true;
             cfg.hideScoreboard = false;
+            cfg.activeProfile = "PvP Minimal";
             Chat.info("Applied PvP Minimal profile.");
         } else if ("smp".equals(id)) {
             setGroup(true, "fps", "coords", "ping", "armor", "effects", "direction", "biome", "compass", "session",
@@ -2048,6 +2054,7 @@ public final class Modules {
             cfg.weatherMode = 0;
             cfg.hideScoreboard = false;
             cfg.hideBossbar = false;
+            cfg.activeProfile = "SMP Clean";
             Chat.info("Applied SMP Clean profile.");
         }
         Features.sync();
