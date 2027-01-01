@@ -11,6 +11,8 @@
     "HeldItemRendererMixin",
     "InGameHudMixin",
     "InGameOverlayRendererMixin",
+    "ParticleManagerMixin",
+    "SplashOverlayMixin",
     "WorldMixin"
   ],
   "injectors": { "defaultRequire": 0 }

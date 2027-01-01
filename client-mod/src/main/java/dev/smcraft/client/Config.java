@@ -8,8 +8,10 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -43,8 +45,6 @@ public final class Config {
     public boolean freelookToggle = false;
     public boolean perspectiveFront = false;
     public int fullbrightLevel = 16; // 4, 8, 12, 16
-    public int accent = 0;
-    public int glassGlow = 0;        // separate opposite-corner glass rim glow color
     public int zoomLevel = 4;        // 2..10
     public int crossStyle = 0;
     public int crossColor = 0;
@@ -66,21 +66,29 @@ public final class Config {
     public float shieldOffset = 0.16f; // 0.05..0.42
     public float shieldScale = 0.88f;  // 0.65..1.00
     public boolean shieldKeepLowBlocking = false;
+    public boolean frameBudgetEnabled = true;
+    public boolean hudZeroAllocCache = true;
+    public boolean smartParticleThrottle = true;
+    public int targetFrametimeMs = 16; // 8..33 ms
     public int[] waypoint;
     public String waypointDim = "";
+    public List<UserProfile> profiles = new ArrayList<>();
 
-    public static final int[] ACCENTS = {
-        0xFFFFFFFF, 0xFF38BDF8, 0xFF34D399, 0xFFA78BFA, 0xFFFBBF24, 0xFFFB7185, 0xFF60A5FA, 0xFFF97316
-    };
-    public static final String[] ACCENT_NAMES = {
-        "White", "Cyan", "Emerald", "Violet", "Amber", "Rose", "Blue", "Orange"
-    };
-    public static final int[] GLOW_COLORS = {
-        0xFFFFFFFF, 0xFFBAE6FD, 0xFFCBD5E1, 0xFFFECDD3, 0xFFA7F3D0, 0xFFDDD6FE, 0xFFFDE68A, 0xFF67E8F9
-    };
-    public static final String[] GLOW_NAMES = {
-        "White", "Ice", "Silver", "Rose", "Mint", "Violet", "Gold", "Cyan"
-    };
+    public static final class UserProfile {
+        public String name = "Profile";
+        public Map<String, Boolean> enabled = new HashMap<>();
+        public Map<String, int[]> positions = new HashMap<>();
+        public float scale = 1.25f;
+        public float hudOpacity = 0.85f;
+        public boolean glassHud = true;
+        public boolean hudAccentBar = true;
+        public int timeMode = 0;
+        public int weatherMode = 0;
+        public boolean hideScoreNumbers = true;
+        public boolean hideScoreboard = false;
+        public boolean hideBossbar = false;
+    }
+
     public static final int MENU_BG = 0xEC09090B;
     public static final int MENU_SIDEBAR = 0xF2060608;
     public static final int MENU_CARD = 0xD80D0D10;
@@ -119,7 +127,11 @@ public final class Config {
                     if (c.favourites == null) c.favourites = new HashSet<>();
                     if (c.widgetOpacity == null) c.widgetOpacity = new HashMap<>();
                     if (c.widgetAccent == null) c.widgetAccent = new HashMap<>();
-                    if (c.activeProfile == null || c.activeProfile.isEmpty()) c.activeProfile = "Custom";
+                    if (c.profiles == null) c.profiles = new ArrayList<>();
+                    if (c.activeProfile == null || c.activeProfile.isEmpty()
+                            || "SMP Clean".equals(c.activeProfile) || "PvP Minimal".equals(c.activeProfile)) {
+                        c.activeProfile = "Custom";
+                    }
                     if (c.hudOpacity < 0.2f || c.hudOpacity > 1.0f) c.hudOpacity = 0.85f;
                     if (c.waypoint != null && c.waypoint.length != 3) c.waypoint = null;
                     if (c.waypointDim == null) c.waypointDim = "";
@@ -205,8 +217,7 @@ public final class Config {
                     c.bossbarScale = Math.max(0.55f, Math.min(1.15f, c.bossbarScale == 0f ? 0.85f : c.bossbarScale));
                     c.bossbarOffsetY = Math.max(-8, Math.min(48, c.bossbarOffsetY));
                     c.hurtCamIntensity = Math.max(0.0f, Math.min(1.0f, c.hurtCamIntensity));
-                    if (c.accent < 0 || c.accent >= ACCENTS.length) c.accent = 0;
-                    if (c.glassGlow < 0 || c.glassGlow >= GLOW_COLORS.length) c.glassGlow = 0;
+                    c.targetFrametimeMs = Math.max(8, Math.min(33, c.targetFrametimeMs == 0 ? 16 : c.targetFrametimeMs));
                     instance = c;
                 }
             }
@@ -241,15 +252,15 @@ public final class Config {
     }
 
     public int accentColor() {
-        return ACCENTS[accent];
+        return 0xFFFFFFFF;
     }
 
     public int accentWithAlpha(int alpha) {
-        return ((alpha & 0xFF) << 24) | (accentColor() & 0x00FFFFFF);
+        return ((alpha & 0xFF) << 24) | 0x00FFFFFF;
     }
 
     public int glassGlowColor() {
-        return GLOW_COLORS[glassGlow];
+        return 0xFFFFFFFF;
     }
 
     public float widgetOpacity(String id) {
@@ -265,14 +276,84 @@ public final class Config {
     }
 
     public int glassGlowWithAlpha(int alpha) {
-        return ((alpha & 0xFF) << 24) | (glassGlowColor() & 0x00FFFFFF);
+        return ((alpha & 0xFF) << 24) | 0x00FFFFFF;
     }
 
-    /** High-contrast ink color on top of solid accent fills (black on bright colors like White/Amber). */
+    /** High-contrast ink color on top of solid white accent fills. */
     public int onAccentColor() {
-        int a = accentColor();
-        int r = (a >>> 16) & 0xFF, g = (a >>> 8) & 0xFF, b = a & 0xFF;
-        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-        return lum > 130f ? 0xFF000000 : 0xFFFFFFFF;
+        return 0xFF000000;
+    }
+
+    public void saveProfile(String rawName) {
+        String name = rawName == null ? "" : rawName.trim();
+        if (name.isEmpty()) return;
+        UserProfile target = null;
+        for (UserProfile p : profiles) {
+            if (p.name.equalsIgnoreCase(name)) {
+                target = p;
+                break;
+            }
+        }
+        if (target == null) {
+            target = new UserProfile();
+            profiles.add(target);
+        }
+        target.name = name;
+        target.enabled = new HashMap<>(enabled);
+        target.positions = new HashMap<>();
+        for (Map.Entry<String, int[]> e : positions.entrySet()) {
+            if (e.getValue() != null) target.positions.put(e.getKey(), e.getValue().clone());
+        }
+        target.scale = scale;
+        target.hudOpacity = hudOpacity;
+        target.glassHud = glassHud;
+        target.hudAccentBar = hudAccentBar;
+        target.timeMode = timeMode;
+        target.weatherMode = weatherMode;
+        target.hideScoreNumbers = hideScoreNumbers;
+        target.hideScoreboard = hideScoreboard;
+        target.hideBossbar = hideBossbar;
+        activeProfile = name;
+        save();
+    }
+
+    public void loadProfile(UserProfile p) {
+        if (p == null) return;
+        enabled = p.enabled != null ? new HashMap<>(p.enabled) : new HashMap<>();
+        positions = new HashMap<>();
+        if (p.positions != null) {
+            for (Map.Entry<String, int[]> e : p.positions.entrySet()) {
+                if (e.getValue() != null) positions.put(e.getKey(), e.getValue().clone());
+            }
+        }
+        scale = Math.max(0.5f, Math.min(2.0f, p.scale <= 0f ? 1.25f : p.scale));
+        hudOpacity = Math.max(0.2f, Math.min(1.0f, p.hudOpacity <= 0f ? 0.85f : p.hudOpacity));
+        glassHud = p.glassHud;
+        hudAccentBar = p.hudAccentBar;
+        timeMode = Math.max(0, Math.min(TIME_MODES.length - 1, p.timeMode));
+        weatherMode = Math.max(0, Math.min(WEATHER_MODES.length - 1, p.weatherMode));
+        hideScoreNumbers = p.hideScoreNumbers;
+        hideScoreboard = p.hideScoreboard;
+        hideBossbar = p.hideBossbar;
+        activeProfile = p.name;
+        Features.sync();
+        save();
+    }
+
+    public boolean renameProfile(int index, String rawName) {
+        String name = rawName == null ? "" : rawName.trim();
+        if (index < 0 || index >= profiles.size() || name.isEmpty()) return false;
+        String old = profiles.get(index).name;
+        profiles.get(index).name = name;
+        if (old.equals(activeProfile)) activeProfile = name;
+        save();
+        return true;
+    }
+
+    public void deleteProfile(int index) {
+        if (index < 0 || index >= profiles.size()) return;
+        String removed = profiles.remove(index).name;
+        if (removed.equals(activeProfile)) activeProfile = "Custom";
+        save();
     }
 }

@@ -143,6 +143,20 @@ async fn already_good(task: &DlTask) -> bool {
 
 pub type ByteCb = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
+pub fn annotate_tls_clock_hint(err: anyhow::Error) -> anyhow::Error {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("certificate not valid yet")
+        || lower.contains("notvalidyet")
+        || (lower.contains("expired")
+            && (lower.contains("cert") || lower.contains("tls") || lower.contains("ssl")))
+    {
+        anyhow!("{msg} — Your PC clock appears out of sync — open Windows Date & Time and click Sync now.")
+    } else {
+        err
+    }
+}
+
 pub async fn download_file_with(task: &DlTask, cb: Option<ByteCb>) -> Result<()> {
     if already_good(task).await {
         return Ok(());
@@ -161,7 +175,7 @@ pub async fn download_file_with(task: &DlTask, cb: Option<ByteCb>) -> Result<()>
             }
         }
     }
-    Err(last_err).with_context(|| format!("downloading {}", task.url))
+    Err(annotate_tls_clock_hint(last_err)).with_context(|| format!("downloading {}", task.url))
 }
 
 async fn try_download(task: &DlTask, cb: Option<ByteCb>) -> Result<()> {
@@ -274,6 +288,26 @@ where
 }
 
 pub async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
-    let r = client().get(url).send().await?.error_for_status()?;
+    let r = client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| annotate_tls_clock_hint(anyhow::Error::new(e)))?
+        .error_for_status()?;
     Ok(r.json::<T>().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_clock_hint_appends_for_clock_skew_errors() {
+        let e1 = annotate_tls_clock_hint(anyhow!("invalid peer certificate: certificate not valid yet"));
+        assert!(format!("{e1:#}").contains("Your PC clock appears out of sync — open Windows Date & Time and click Sync now."));
+        let e2 = annotate_tls_clock_hint(anyhow!("TLS handshake failed: certificate has expired"));
+        assert!(format!("{e2:#}").contains("Your PC clock appears out of sync — open Windows Date & Time and click Sync now."));
+        let e3 = annotate_tls_clock_hint(anyhow!("connection reset by peer"));
+        assert!(!format!("{e3:#}").contains("Your PC clock appears out of sync"));
+    }
 }

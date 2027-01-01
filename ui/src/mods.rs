@@ -20,6 +20,8 @@ const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Installed,
+    FpsChunk,
+    VisualShaders,
     Browse,
 }
 
@@ -37,6 +39,8 @@ pub enum Msg {
     OpenFolder,
     InstallFps,
     FpsDone(Res<BoostReport>),
+    InstallSlug(&'static str, &'static str),
+    SlugInstalled(&'static str, Res<modrinth::FpsReport>),
     AddJar,
     PickedJars(Vec<std::path::PathBuf>),
     JarsAdded(Res<Vec<String>>),
@@ -84,6 +88,7 @@ pub struct State {
     client_installed: bool,
     client_ok: bool,
     client_reason: String,
+    warnings: Vec<String>,
     busy: Option<String>,
     note: Option<Result<String, String>>,
 }
@@ -135,6 +140,7 @@ impl State {
             client_installed: false,
             client_ok: false,
             client_reason: String::new(),
+            warnings: Vec::new(),
             busy: None,
             note: None,
         };
@@ -239,6 +245,7 @@ impl State {
                 if owner != self.id {
                     return Task::none();
                 }
+                self.warnings = modrinth::screen_mods(engine.paths(), &self.id);
                 match r {
                     Ok(m) => {
                         let ic: Vec<(String, String)> = m.iter().filter_map(|x| x.icon_url.clone().filter(|u| !u.is_empty()).map(|u| (x.filename.clone(), u))).collect();
@@ -367,6 +374,32 @@ impl State {
             Msg::FpsDone(r) => {
                 self.busy = None;
                 self.note = Some(r.map(|rep| ops::format_boost_summary(&rep)));
+                return self.load_mods(engine);
+            }
+            Msg::InstallSlug(slug, label) => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
+                let Some(inst) = self.inst(engine) else { return Task::none() };
+                self.busy = Some(format!("Installing {label}…"));
+                let paths = engine.paths().clone();
+                let sink = crate::sink();
+                return Task::perform(
+                    async move { (label, modrinth::install_mod_slugs(&paths, &inst, &[slug], &*sink).await.map_err(ops::err)) },
+                    |(lbl, res)| Msg::SlugInstalled(lbl, res),
+                );
+            }
+            Msg::SlugInstalled(label, r) => {
+                self.busy = None;
+                self.note = Some(r.map(|rep| {
+                    if !rep.installed.is_empty() {
+                        format!("Installed {label}")
+                    } else if !rep.skipped.is_empty() {
+                        format!("{label} has no compatible build for {} ({})", self.mc, self.loader)
+                    } else {
+                        format!("{label} is already installed")
+                    }
+                }));
                 return self.load_mods(engine);
             }
             Msg::AddJar => {
@@ -574,10 +607,21 @@ impl State {
             let b = button(text(label).size(13).font(theme::bold()).color(if on { theme::CYAN } else { theme::MUTED }).wrapping(iced::widget::text::Wrapping::None)).padding([9, 14]).style(theme::ghost_btn).on_press(Msg::Tab(t));
             column![b, container(Space::new()).width(Fill).height(2).style(move |_| container::Style { background: Some(iced::Background::Color(if on { theme::CYAN } else { Color::TRANSPARENT })), ..Default::default() })].width(iced::Length::Shrink)
         };
-        let tabs = row![tab(format!("Installed ({nmods})"), Tab::Installed), tab("Browse Mods".into(), Tab::Browse), Space::new().width(Fill), container(text(format!("{} · {}", self.mc, self.loader)).size(12.5).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).padding([0, 4])].spacing(6).align_y(iced::Center);
+        let tabs = row![
+            tab(format!("Installed ({nmods})"), Tab::Installed),
+            tab("FPS & Chunk Gen".into(), Tab::FpsChunk),
+            tab("Visual & Shaders".into(), Tab::VisualShaders),
+            tab("Browse Modrinth/CurseForge".into(), Tab::Browse),
+            Space::new().width(Fill),
+            container(text(format!("{} · {}", self.mc, self.loader)).size(12.5).color(theme::MUTED).wrapping(iced::widget::text::Wrapping::None)).padding([0, 4]),
+        ]
+        .spacing(6)
+        .align_y(iced::Center);
 
         let body: Element<Msg> = match self.tab {
             Tab::Installed => self.installed_view(),
+            Tab::FpsChunk => self.curated_view(true),
+            Tab::VisualShaders => self.curated_view(false),
             Tab::Browse => self.browse_view(),
         };
 
@@ -656,10 +700,22 @@ impl State {
                     container(text(format!("No installed mods match \"{}\".", self.filter.trim())).size(13).color(theme::MUTED)).padding(20).into()
                 } else {
                     let mut col = column![].spacing(0);
+                    if !self.warnings.is_empty() {
+                        let mut wcol = column![text("MOD SCREENING ALERTS").size(10.5).font(theme::bold()).color(theme::WARN)].spacing(3);
+                        for w in &self.warnings {
+                            wcol = wcol.push(text(format!("• {w}")).size(11.5).color(theme::BONE));
+                        }
+                        col = col.push(container(wcol).padding([8, 12]).width(Fill).style(theme::diag_info));
+                    }
                     for e in filtered {
                         let mut name_items: Vec<Element<'a, Msg>> = vec![text(&e.title).size(13.5).font(theme::bold()).into()];
                         if !e.explicit {
                             name_items.push(container(text("dependency").size(10.5).color(theme::CYAN).wrapping(iced::widget::text::Wrapping::None)).padding([1, 7]).style(theme::chip_accent).into());
+                        }
+                        let lower_fn = e.filename.to_ascii_lowercase();
+                        let has_warn = self.warnings.iter().any(|w| w.to_ascii_lowercase().contains(&lower_fn));
+                        if has_warn {
+                            name_items.push(container(text("check / duplicate").size(10.5).color(theme::WARN).wrapping(iced::widget::text::Wrapping::None)).padding([1, 7]).style(theme::chip_accent).into());
                         }
                         let up = self.updates.as_ref().and_then(|u| u.iter().find(|u| u.filename == e.filename));
                         if let Some(u) = up {
@@ -690,6 +746,93 @@ impl State {
             }
         };
         column![tools, container(list).width(Fill).height(Fill).style(theme::console_box)].spacing(10).height(Fill).into()
+    }
+
+    fn curated_view<'a>(&'a self, fps_tab: bool) -> Element<'a, Msg> {
+        let idle = self.busy.is_none();
+        let installed_files: Vec<&str> = self
+            .mods
+            .as_ref()
+            .map(|list| list.iter().map(|m| m.filename.as_str()).collect())
+            .unwrap_or_default();
+        let is_present = |slug: &str| {
+            installed_files.iter().any(|f| modrinth::slug_matches_filename(slug, f))
+        };
+
+        let items: &[(&'static str, &'static str, &'static str)] = if fps_tab {
+            &[
+                ("sodium", "Sodium / Embeddium", "Core rendering engine overhaul for massive FPS gains."),
+                ("lithium", "Lithium / Radium", "Game physics, AI, and tick optimization without changing mechanics."),
+                ("ferrite-core", "FerriteCore", "Cuts memory usage significantly across modded & vanilla worlds."),
+                ("immediatelyfast", "ImmediatelyFast", "Speeds up immediate-mode GUI, HUD, and entity rendering."),
+                ("entityculling", "Entity Culling", "Skips rendering entities and block entities hidden behind walls."),
+                ("better-block-entities", "BetterBlockEntities", "Optimizes chest, sign, and banner rendering."),
+                ("dynamic-fps", "Dynamic FPS", "Reduces CPU/GPU load when Minecraft is unfocused or minimized."),
+                ("c2me-fabric", "C2ME", "Parallel chunk generation & loading to eliminate sprint FPS drops."),
+                ("noisium", "Noisium", "Optimizes worldgen noise calculations during fast exploration."),
+                ("scalablelux", "ScalableLux", "Parallelized lighting engine for smooth chunk updates."),
+                ("chunky", "Chunky (Pre-Gen)", "Pre-generates chunks cleanly to eliminate travel lag."),
+                ("nvidium", "Nvidium (NVIDIA RTX)", "Mesh-shader terrain renderer for RTX GPUs (active when shaders are off)."),
+                ("vulkanmod", "VulkanMod", "Alternative Vulkan renderer (replaces Sodium/Iris/Nvidium)."),
+            ]
+        } else {
+            &[
+                ("iris", "Iris Shaders", "Modern shader pack loader compatible with Sodium."),
+                ("sodium-extra", "Sodium Extra", "Extra visual toggles, steady debug HUD, and particle/animation controls."),
+                ("zoomify", "Zoomify", "Smooth, configurable cinematic spyglass-free zoom."),
+                ("continuity", "Continuity", "Connected textures support for resource packs."),
+                ("motionblur", "Motion Blur", "Optional subtle camera motion blur."),
+            ]
+        };
+
+        let mut header = row![
+            text(if fps_tab { "Recommended FPS, Chunk Gen & Engine Stack" } else { "Visual & Shader Enhancements" })
+                .size(13)
+                .font(theme::bold())
+                .width(Fill),
+        ]
+        .align_y(iced::Center);
+        if fps_tab {
+            header = header.push(
+                button(row![{ let i: Element<'static, Msg> = icons::icon("bolt", 13.0, theme::on_accent()).into(); i }, text(if idle { "Install Full Recommended Stack" } else { "Working…" }).size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(iced::Center))
+                    .padding([8, 13])
+                    .style(theme::btn_primary)
+                    .on_press_maybe(idle.then_some(Msg::InstallFps)),
+            );
+        }
+
+        let mut col = column![].spacing(0);
+        for &(slug, title, desc) in items {
+            let present = is_present(slug);
+            let act: Element<Msg> = if present {
+                container(text("Installed").size(11.5).font(theme::bold()).color(theme::CYAN)).padding([5, 11]).style(theme::chip_accent).into()
+            } else {
+                button(text("Install").size(12).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                    .padding([7, 14])
+                    .style(theme::btn_primary)
+                    .on_press_maybe(idle.then_some(Msg::InstallSlug(slug, title)))
+                    .into()
+            };
+            let card = row![
+                column![text(title).size(13.5).font(theme::bold()), text(desc).size(12).color(theme::MUTED)].spacing(3).width(Fill),
+                act,
+            ]
+            .spacing(12)
+            .align_y(iced::Center);
+            col = col.push(container(card).padding([10, 10]).width(Fill));
+            col = col.push(container(Space::new()).width(Fill).height(1).style(theme::hairline));
+        }
+
+        column![
+            header,
+            container(scrollable(container(col).padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill))
+                .width(Fill)
+                .height(Fill)
+                .style(theme::console_box),
+        ]
+        .spacing(10)
+        .height(Fill)
+        .into()
     }
 
     fn browse_view<'a>(&'a self) -> Element<'a, Msg> {

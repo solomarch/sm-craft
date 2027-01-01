@@ -43,6 +43,7 @@ public final class Hud {
 
     /** Draws every enabled HUD module at its saved position. */
     public static void drawAll(DrawContext c, boolean editing) {
+        FrameOptimizer.onFrameBegin();
         MinecraftClient mc = MinecraftClient.getInstance();
         int sw = mc.getWindow().getScaledWidth();
         int sh = mc.getWindow().getScaledHeight();

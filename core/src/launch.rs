@@ -229,6 +229,14 @@ pub fn build_with_options(
     if !has_flag_prefix(&args, "-Djava.util.concurrent.ForkJoinPool.common.parallelism=") {
         args.push(format!("-Djava.util.concurrent.ForkJoinPool.common.parallelism={pool_cores}"));
     }
+    if !has_flag_prefix(&args, "-Dsmcraft.modpack=") {
+        let is_modpack = inst.group.eq_ignore_ascii_case("Modpacks")
+            || inst.notes.to_ascii_lowercase().contains("modpack")
+            || game_dir.join("manifest.json").exists()
+            || game_dir.join("modrinth.index.json").exists()
+            || game_dir.join("mmc-pack.json").exists();
+        args.push(format!("-Dsmcraft.modpack={is_modpack}"));
+    }
     let java_11_plus = v.java_version.as_ref().map(|j| j.major_version >= 11).unwrap_or(false);
     if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {
         args.push(format!("-XX:ActiveProcessorCount={cores}"));

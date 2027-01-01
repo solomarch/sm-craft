@@ -36,9 +36,14 @@ public class MenuScreen extends Screen {
     private String category = "All";
     private final Input.Typing search = new Input.Typing();
     private boolean searchFocused;
+    private final Input.Typing profileName = new Input.Typing();
+    private boolean profileNameFocused;
+    private final Input.Typing renameInput = new Input.Typing();
+    private int renameIndex = -1;
     private int px, py, pw, ph;
     private int scrollRows;
     private int settingsScroll, settingsMaxScroll;
+    private int profilesScroll, profilesMaxScroll;
     private int settingsClipTop, settingsClipBottom;
     private int drawerScroll, drawerMaxScroll;
     private int drawerClipTop, drawerClipBottom;
@@ -356,8 +361,8 @@ public class MenuScreen extends Screen {
         Config cfg = Config.get();
         // Category pills row
         int catX = x, catY = y + 2;
-        String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility"};
-        String[] labels = {"All", "Favs", "HUD", "Visual", "Utility"};
+        String[] cats = {"All", "Favourites", "HUD", "Visual", "Utility", "Performance"};
+        String[] labels = {"All", "Favs", "HUD", "Visual", "Utility", "Perf"};
         for (int i = 0; i < cats.length; i++) {
             final String cat = cats[i];
             boolean on = category.equals(cat);
@@ -553,6 +558,14 @@ public class MenuScreen extends Screen {
             case "armor" -> y = drawerToggle(c, tr, x, y, w, "Show %", cfg.armorPercent, accent, () -> { cfg.armorPercent = !cfg.armorPercent; Config.save(); });
             case "effects" -> y = drawerToggle(c, tr, x, y, w, "Duration bars", cfg.potionBars, accent, () -> { cfg.potionBars = !cfg.potionBars; Config.save(); });
             case "targethealth" -> y = drawerToggle(c, tr, x, y, w, "Sticky target", cfg.targetSticky, accent, () -> { cfg.targetSticky = !cfg.targetSticky; Config.save(); });
+            case "smoothfps" -> {
+                y = drawerToggle(c, tr, x, y, w, "Frame budget pacing", cfg.frameBudgetEnabled, accent, () -> { cfg.frameBudgetEnabled = !cfg.frameBudgetEnabled; Config.save(); });
+                y = drawerToggle(c, tr, x, y, w, "Smart particle throttle", cfg.smartParticleThrottle, accent, () -> { cfg.smartParticleThrottle = !cfg.smartParticleThrottle; Config.save(); });
+                y = drawerToggle(c, tr, x, y, w, "Zero-alloc HUD cache", cfg.hudZeroAllocCache, accent, () -> { cfg.hudZeroAllocCache = !cfg.hudZeroAllocCache; Config.save(); });
+                y = drawerRow(c, tr, x, y, w, "Frame budget", cfg.targetFrametimeMs + "ms", mx, my,
+                        () -> { cfg.targetFrametimeMs = Math.max(8, cfg.targetFrametimeMs - 1); Config.save(); },
+                        () -> { cfg.targetFrametimeMs = Math.min(33, cfg.targetFrametimeMs + 1); Config.save(); });
+            }
             case "clock" -> y = drawerToggle(c, tr, x, y, w, "24-hour clock", cfg.clock24h, accent, () -> { cfg.clock24h = !cfg.clock24h; Config.save(); });
             case "waypoint" -> y = drawerToggle(c, tr, x, y, w, "3D world beam", cfg.waypointWorldMarker, accent, () -> { cfg.waypointWorldMarker = !cfg.waypointWorldMarker; Config.save(); });
             case "zoom" -> y = drawerRow(c, tr, x, y, w, "Zoom", cfg.zoomLevel + "x", mx, my,
@@ -630,27 +643,129 @@ public class MenuScreen extends Screen {
 
     private void drawProfilesTab(DrawContext c, TextRenderer tr, int x, int y, int w, int h, int mx, int my, int accent) {
         Config cfg = Config.get();
-        Gfx.text(c, tr, "QUICK PROFILES", x + 2, y + 4, DIM, false);
-        int cy = y + 18;
-        int cw = (w - 8) / 2;
+        Gfx.text(c, tr, "SAVED PROFILES", x + 2, y + 4, DIM, false);
 
-        cy = profileCard(c, tr, x, cy, cw, "SMP Clean", "FPS, Coords, Ping, Armor, Compass, Shulker Preview & Fullbright.", "smp", mx, my, accent);
-        profileCard(c, tr, x + cw + 8, y + 18, cw, "PvP Minimal", "FPS, CPS, Keystrokes, Target Health, Low Fire/Shield & Clean Scoreboard.", "pvp", mx, my, accent);
+        // New profile input + Save Current button
+        int barY = y + 18;
+        int saveW = 94;
+        int inW = w - saveW - 6;
+        if (profileNameFocused) profileName.update();
+        boolean inHov = mx >= x && mx < x + inW && my >= barY && my < barY + 22;
+        Hud.glassPanel(c, x, barY, inW, 22, 0xE608080A, profileNameFocused ? accent : (inHov ? 0x38FFFFFF : BORDER));
+        String typed = profileName.text.toString();
+        String caret = profileNameFocused && (System.currentTimeMillis() / 450) % 2 == 0 ? "_" : "";
+        String shown = typed.isEmpty() && !profileNameFocused ? "New profile name..." : tr.trimToWidth(typed + caret, inW - 14);
+        Gfx.text(c, tr, shown, x + 8, barY + 7, typed.isEmpty() && !profileNameFocused ? DIM : TEXT, false);
+        hits.add(new Hit(x, barY, inW, 22, () -> {
+            profileNameFocused = true;
+            searchFocused = false;
+            renameIndex = -1;
+            profileName.sync();
+        }));
 
-        cy += 6;
-        Gfx.text(c, tr, "APPEARANCE PRESETS", x + 2, cy, DIM, false);
-        cy += 14;
-        settingsClipTop = y;
-        settingsClipBottom = y + h;
-        cy = settingAccentRow(c, tr, x, cy, w, mx, my, accent);
-        cy = settingGlowRow(c, tr, x, cy, w, mx, my);
+        int sbX = x + inW + 6;
+        boolean sbHov = mx >= sbX && mx < sbX + saveW && my >= barY && my < barY + 22;
+        Hud.glassPanel(c, sbX, barY, saveW, 22, sbHov ? cfg.accentWithAlpha(0x36) : cardCol(), sbHov ? accent : BORDER);
+        Gfx.text(c, tr, "Save Current", sbX + (saveW - tr.getWidth("Save Current")) / 2, barY + 7, sbHov ? accent : TEXT, false);
+        hits.add(new Hit(sbX, barY, saveW, 22, () -> {
+            String n = profileName.text.toString().trim();
+            if (n.isEmpty()) n = "Profile " + (cfg.profiles.size() + 1);
+            cfg.saveProfile(n);
+            profileName.text.setLength(0);
+            profileNameFocused = false;
+            statusBanner = "Saved " + n;
+            statusBannerUntil = System.currentTimeMillis() + 2400;
+        }));
+
+        int listTop = barY + 28;
+        int listBot = y + h - 30;
+        int listH = Math.max(40, listBot - listTop);
+        profilesScroll = Math.max(0, Math.min(profilesScroll, profilesMaxScroll));
+
+        c.enableScissor(x - 1, listTop, x + w + 1, listBot);
+        int startY = listTop - profilesScroll;
+        int cy = startY;
+        if (cfg.profiles.isEmpty()) {
+            Hud.glassPanel(c, x, cy, w, 40, cardCol(), BORDER);
+            Gfx.text(c, tr, "No saved profiles yet.", x + 10, cy + 9, TEXT, false);
+            Gfx.text(c, tr, "Enter a name above and click Save Current to snapshot your modules & HUD.", x + 10, cy + 22, MUTED, false);
+            cy += 48;
+        } else {
+            int rowW = profilesMaxScroll > 0 ? w - 6 : w;
+            for (int i = 0; i < cfg.profiles.size(); i++) {
+                Config.UserProfile p = cfg.profiles.get(i);
+                boolean active = p.name.equals(cfg.activeProfile);
+                boolean visible = cy + 28 > listTop && cy < listBot;
+                if (visible) {
+                    boolean hov = mx >= x && mx < x + rowW && my >= cy && my < cy + 28;
+                    Hud.glassPanel(c, x, cy, rowW, 28, hov ? cardHoverCol() : cardCol(), active ? accent : BORDER);
+
+                    if (renameIndex == i) {
+                        renameInput.update();
+                        String rt = renameInput.text.toString();
+                        String rCaret = (System.currentTimeMillis() / 450) % 2 == 0 ? "_" : "";
+                        int rInW = rowW - 126;
+                        Hud.glassPanel(c, x + 6, cy + 4, rInW, 20, 0xE608080A, accent);
+                        Gfx.text(c, tr, tr.trimToWidth(rt + rCaret, rInW - 10), x + 11, cy + 10, TEXT, false);
+                        final int idx = i;
+                        int okX = x + rowW - 114;
+                        drawProfileRowBtn(c, tr, okX, cy + 4, 52, "Save", mx, my, accent, () -> {
+                            if (cfg.renameProfile(idx, renameInput.text.toString())) {
+                                statusBanner = "Renamed profile";
+                                statusBannerUntil = System.currentTimeMillis() + 2200;
+                            }
+                            renameIndex = -1;
+                        }, listTop, listBot);
+                        drawProfileRowBtn(c, tr, okX + 56, cy + 4, 52, "Cancel", mx, my, accent, () -> renameIndex = -1, listTop, listBot);
+                    } else {
+                        long enabledCount = p.enabled == null ? 0 : p.enabled.values().stream().filter(Boolean::booleanValue).count();
+                        String label = tr.trimToWidth(p.name, rowW - 210);
+                        Gfx.text(c, tr, label, x + 10, cy + 6, active ? accent : TEXT, false);
+                        Gfx.text(c, tr, enabledCount + " modules" + (active ? "  •  ACTIVE" : ""), x + 10, cy + 17, active ? accent : MUTED, false);
+
+                        final int idx = i;
+                        int bx = x + rowW - 172;
+                        drawProfileRowBtn(c, tr, bx, cy + 4, 50, "Load", mx, my, accent, () -> {
+                            cfg.loadProfile(p);
+                            statusBanner = "Loaded " + p.name;
+                            statusBannerUntil = System.currentTimeMillis() + 2400;
+                        }, listTop, listBot);
+                        drawProfileRowBtn(c, tr, bx + 54, cy + 4, 56, "Rename", mx, my, accent, () -> {
+                            renameIndex = idx;
+                            profileNameFocused = false;
+                            renameInput.text.setLength(0);
+                            renameInput.text.append(p.name);
+                            renameInput.sync();
+                        }, listTop, listBot);
+                        drawProfileRowBtn(c, tr, bx + 114, cy + 4, 52, "Delete", mx, my, 0xFFFB7185, () -> {
+                            cfg.deleteProfile(idx);
+                            statusBanner = "Deleted profile";
+                            statusBannerUntil = System.currentTimeMillis() + 2200;
+                        }, listTop, listBot);
+                    }
+                }
+                cy += 33;
+            }
+        }
+        c.disableScissor();
+
+        profilesMaxScroll = Math.max(0, (cy - startY) - listH);
+        profilesScroll = Math.min(profilesScroll, profilesMaxScroll);
+        if (profilesMaxScroll > 0) {
+            int trackX = x + w - 3;
+            c.fill(trackX, listTop + 2, trackX + 2, listBot - 2, 0x18FFFFFF);
+            int thumbH = Math.max(20, listH * listH / (listH + profilesMaxScroll));
+            int thumbY = listTop + 2 + (listH - 4 - thumbH) * profilesScroll / profilesMaxScroll;
+            c.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, Config.get().accentWithAlpha(0xCC));
+        }
 
         int btnW = 148;
-        boolean hov = mx >= x && mx < x + btnW && my >= cy + 4 && my < cy + 26;
-        Hud.glassPanel(c, x, cy + 4, btnW, 22, hov ? cardHoverCol() : cardCol(), hov ? accent : BORDER);
+        int btnY = listBot + 6;
+        boolean hov = mx >= x && mx < x + btnW && my >= btnY && my < btnY + 22;
+        Hud.glassPanel(c, x, btnY, btnW, 22, hov ? cardHoverCol() : cardCol(), hov ? accent : BORDER);
         String rst = "Reset All HUD Positions";
-        Gfx.text(c, tr, rst, x + (btnW - tr.getWidth(rst)) / 2, cy + 11, TEXT, false);
-        hits.add(new Hit(x, cy + 4, btnW, 22, () -> {
+        Gfx.text(c, tr, rst, x + (btnW - tr.getWidth(rst)) / 2, btnY + 7, TEXT, false);
+        hits.add(new Hit(x, btnY, btnW, 22, () -> {
             cfg.positions.clear();
             Config.save();
             statusBanner = "HUD positions reset";
@@ -658,27 +773,12 @@ public class MenuScreen extends Screen {
         }));
     }
 
-    private int profileCard(DrawContext c, TextRenderer tr, int x, int y, int w, String title, String desc, String pid, int mx, int my, int accent) {
-        int h = 68;
-        Config cfg = Config.get();
-        boolean active = title.equals(cfg.activeProfile);
-        boolean hov = mx >= x && mx < x + w && my >= y && my < y + h;
-        Hud.glassPanel(c, x, y, w, h, hov ? cardHoverCol() : cardCol(), active ? accent : (hov ? cfg.accentWithAlpha(0x70) : BORDER));
-        Gfx.text(c, tr, title, x + 10, y + 9, active ? accent : TEXT, false);
-        if (active) {
-            Gfx.text(c, tr, "ACTIVE", x + w - 10 - tr.getWidth("ACTIVE"), y + 9, accent, false);
-        }
-        int ly = y + 23;
-        for (OrderedText line : tr.wrapLines(Text.literal(desc), w - 20)) {
-            if (ly < y + h - 10) Gfx.text(c, tr, line, x + 10, ly, MUTED, false);
-            ly += 10;
-        }
-        hits.add(new Hit(x, y, w, h, () -> {
-            Modules.applyProfile(pid, MinecraftClient.getInstance());
-            statusBanner = title + " applied";
-            statusBannerUntil = System.currentTimeMillis() + 2600;
-        }));
-        return y + h + 8;
+    private void drawProfileRowBtn(DrawContext c, TextRenderer tr, int x, int y, int w, String label, int mx, int my, int accent, Runnable a, int clipTop, int clipBot) {
+        boolean hov = mx >= x && mx < x + w && my >= y && my < y + 20 && my >= clipTop && my < clipBot;
+        Hud.glassPanel(c, x, y, w, 20, hov ? cardHoverCol() : 0xCC121216, hov ? accent : BORDER);
+        Gfx.text(c, tr, label, x + (w - tr.getWidth(label)) / 2, y + 6, hov ? accent : MUTED, false);
+        int top = Math.max(y, clipTop), bot = Math.min(y + 20, clipBot);
+        if (bot > top) hits.add(new Hit(x, top, w, bot - top, a));
     }
 
     private void drawSettings(DrawContext c, TextRenderer tr, int x, int viewTop, int w, int viewH, int mx, int my, int accent) {
@@ -704,8 +804,6 @@ public class MenuScreen extends Screen {
         y = settingRow(c, tr, x, y, rowW, "Global HUD glass opacity", Math.round(cfg.hudOpacity * 100) + "%", mx, my,
                 () -> { cfg.hudOpacity = Math.max(0.20f, Math.round((cfg.hudOpacity - 0.10f) * 100f) / 100f); Config.save(); },
                 () -> { cfg.hudOpacity = Math.min(1.00f, Math.round((cfg.hudOpacity + 0.10f) * 100f) / 100f); Config.save(); });
-        y = settingAccentRow(c, tr, x, y, rowW, mx, my, accent);
-        y = settingGlowRow(c, tr, x, y, rowW, mx, my);
         y = settingToggle(c, tr, x, y, rowW, "OLED Glass HUD style", cfg.glassHud, accent, () -> { cfg.glassHud = !cfg.glassHud; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "HUD accent bar", cfg.hudAccentBar, accent, () -> { cfg.hudAccentBar = !cfg.hudAccentBar; Config.save(); });
         y = settingToggle(c, tr, x, y, rowW, "HUD background", cfg.background, accent, () -> { cfg.background = !cfg.background; Config.save(); });
@@ -854,47 +952,6 @@ public class MenuScreen extends Screen {
         return y + 16;
     }
 
-    private int settingAccentRow(DrawContext c, TextRenderer tr, int x, int y, int w, int mx, int my, int accent) {
-        Config cfg = Config.get();
-        if (y + 24 > settingsClipTop && y < settingsClipBottom) {
-            Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
-            Gfx.text(c, tr, "Element color", x + 10, y + 8, TEXT, false);
-            int sx = x + w - 10 - Config.ACCENTS.length * 16 - tr.getWidth(Config.ACCENT_NAMES[cfg.accent]) - 10;
-            Gfx.text(c, tr, Config.ACCENT_NAMES[cfg.accent], sx, y + 8, accent, false);
-            int dotX = x + w - 8 - Config.ACCENTS.length * 16;
-            for (int i = 0; i < Config.ACCENTS.length; i++) {
-                boolean active = i == cfg.accent;
-                Hud.round(c, dotX, y + 5, 13, 14, Config.ACCENTS[i]);
-                if (active) Hud.roundBorder(c, dotX - 1, y + 4, 15, 16, 0xFFFFFFFF);
-                final int idx = i;
-                addClippedHit(dotX, y + 5, 13, 14, () -> { cfg.accent = idx; Config.save(); });
-                dotX += 16;
-            }
-        }
-        return y + 28;
-    }
-
-    private int settingGlowRow(DrawContext c, TextRenderer tr, int x, int y, int w, int mx, int my) {
-        Config cfg = Config.get();
-        int glow = cfg.glassGlowColor();
-        if (y + 24 > settingsClipTop && y < settingsClipBottom) {
-            Hud.glassPanel(c, x, y, w, 24, cardCol(), BORDER);
-            Gfx.text(c, tr, "Glass rim glow", x + 10, y + 8, TEXT, false);
-            int sx = x + w - 10 - Config.GLOW_COLORS.length * 16 - tr.getWidth(Config.GLOW_NAMES[cfg.glassGlow]) - 10;
-            Gfx.text(c, tr, Config.GLOW_NAMES[cfg.glassGlow], sx, y + 8, glow, false);
-            int dotX = x + w - 8 - Config.GLOW_COLORS.length * 16;
-            for (int i = 0; i < Config.GLOW_COLORS.length; i++) {
-                boolean active = i == cfg.glassGlow;
-                Hud.round(c, dotX, y + 5, 13, 14, Config.GLOW_COLORS[i]);
-                if (active) Hud.roundBorder(c, dotX - 1, y + 4, 15, 16, 0xFFFFFFFF);
-                final int idx = i;
-                addClippedHit(dotX, y + 5, 13, 14, () -> { cfg.glassGlow = idx; Config.save(); });
-                dotX += 16;
-            }
-        }
-        return y + 28;
-    }
-
     private void addClippedHit(int x, int y, int w, int h, Runnable action) {
         int top = Math.max(y, settingsClipTop);
         int bot = Math.min(y + h, settingsClipBottom);
@@ -973,6 +1030,10 @@ public class MenuScreen extends Screen {
         }
         if (tab == Tab.SETTINGS) {
             settingsScroll = Math.max(0, Math.min(settingsMaxScroll, settingsScroll + step * 24));
+            return true;
+        }
+        if (tab == Tab.PROFILES) {
+            profilesScroll = Math.max(0, Math.min(profilesMaxScroll, profilesScroll + step * 24));
             return true;
         }
         return false;

@@ -1,7 +1,7 @@
 //! Instances page: list, details, new / edit form, delete.
 use crate::ops::{self, Res};
 use crate::{dialogs, icons, pixscene, theme, Run};
-use iced::widget::{button, checkbox, column, container, opaque, pick_list, progress_bar, responsive, row, scrollable, text, text_input, Space, Stack};
+use iced::widget::{button, checkbox, column, container, opaque, pick_list, progress_bar, responsive, row, scrollable, slider, text, text_input, Space, Stack};
 use iced::{Color, Element, Fill, Length, Task};
 use std::time::{Duration, Instant};
 use smcraft_core::models::{Instance, VersionEntry};
@@ -39,6 +39,13 @@ pub enum Msg {
     ClearJava,
     Nvidia(bool),
     Fps(bool),
+    NextStep,
+    PrevStep,
+    ResetRec,
+    RenderDist(u32),
+    SimDist(u32),
+    GcPreset(String),
+    ModToggle(&'static str, bool),
     AddTab(AddTab),
     Packs(dialogs::PMsg),
     Imp(dialogs::IMsg),
@@ -137,6 +144,21 @@ struct Form {
     fps: bool,
     notes: String,
     busy: bool,
+    step: u8,
+    hw_summary: String,
+    rec_note: String,
+    render_distance: u32,
+    simulation_distance: u32,
+    gc_preset: String,
+    mod_fps_base: bool,
+    mod_chunk_gen: bool,
+    mod_chunky: bool,
+    mod_nvidium: bool,
+    mod_vulkanmod: bool,
+    mod_iris: bool,
+    mod_zoom: bool,
+    mod_motion_blur: bool,
+    mod_smcraft_hud: bool,
 }
 
 enum Mode {
@@ -319,14 +341,38 @@ impl State {
                     self.modal_hidden = false;
                     return Task::none();
                 }
-                let s = engine.store.load_settings();
+                let hw = smcraft_core::booster::detect();
+                let rec = smcraft_core::booster::recommend_for_hardware(&hw, Some(21));
+                let ram_gb = (hw.ram_mb as f32 / 1024.0).max(1.0);
+                let hw_summary = format!(
+                    "{} · {} threads · {:.0} GB RAM",
+                    if hw.gpu.is_empty() { "Standard GPU" } else { &hw.gpu },
+                    hw.threads,
+                    ram_gb
+                );
                 self.confirm = false;
                 self.modal_hidden = false;
                 self.mode = Mode::New(Form {
-                    loader: "vanilla".into(),
+                    loader: "fabric".into(),
                     fps: true,
-                    min_ram: s.default_min_ram_mb.to_string(),
-                    max_ram: s.default_max_ram_mb.to_string(),
+                    step: 1,
+                    hw_summary,
+                    rec_note: rec.nvidium_note,
+                    render_distance: rec.render_distance,
+                    simulation_distance: rec.simulation_distance,
+                    gc_preset: rec.gc_preset,
+                    min_ram: rec.min_ram_mb.to_string(),
+                    max_ram: rec.max_ram_mb.to_string(),
+                    nvidia: rec.prefer_discrete_gpu,
+                    mod_fps_base: true,
+                    mod_chunk_gen: true,
+                    mod_chunky: false,
+                    mod_nvidium: rec.suggest_nvidium,
+                    mod_vulkanmod: rec.suggest_vulkanmod,
+                    mod_iris: false,
+                    mod_zoom: true,
+                    mod_motion_blur: false,
+                    mod_smcraft_hud: true,
                     ..Form::default()
                 });
                 self.note = None;
@@ -339,6 +385,7 @@ impl State {
                 if let Mode::New(f) = &mut self.mode {
                     f.mc = self.versions.iter().find(|v| v.kind == "release").map(|v| v.id.clone());
                     f.name = f.mc.clone().unwrap_or_default();
+                    return Self::fetch_loader_versions("fabric", &f.mc);
                 }
             }
             Msg::Versions(r) => {
@@ -436,6 +483,73 @@ impl State {
             Msg::ClearJava => self.with_form(|f| f.java_path.clear()),
             Msg::Nvidia(v) => self.with_form(|f| f.nvidia = v),
             Msg::Fps(v) => self.with_form(|f| f.fps = v),
+            Msg::NextStep => {
+                if let Mode::New(f) = &mut self.mode {
+                    if f.name.trim().is_empty() {
+                        self.note = Some(Err("Give the instance a name first".into()));
+                        return Task::none();
+                    }
+                    if f.mc.is_none() {
+                        self.note = Some(Err("Pick a Minecraft version first".into()));
+                        return Task::none();
+                    }
+                    self.note = None;
+                    f.step = 2;
+                }
+            }
+            Msg::PrevStep => self.with_form(|f| f.step = 1),
+            Msg::ResetRec => {
+                let hw = smcraft_core::booster::detect();
+                let rec = smcraft_core::booster::recommend_for_hardware(&hw, Some(21));
+                self.with_form(|f| {
+                    f.render_distance = rec.render_distance;
+                    f.simulation_distance = rec.simulation_distance;
+                    f.min_ram = rec.min_ram_mb.to_string();
+                    f.max_ram = rec.max_ram_mb.to_string();
+                    f.gc_preset = rec.gc_preset;
+                    f.nvidia = rec.prefer_discrete_gpu;
+                    f.mod_fps_base = true;
+                    f.mod_chunk_gen = true;
+                    f.mod_chunky = false;
+                    f.mod_nvidium = rec.suggest_nvidium;
+                    f.mod_vulkanmod = rec.suggest_vulkanmod;
+                    f.mod_iris = false;
+                    f.mod_zoom = true;
+                    f.mod_motion_blur = false;
+                    f.mod_smcraft_hud = true;
+                });
+            }
+            Msg::RenderDist(v) => self.with_form(|f| f.render_distance = v.clamp(4, 32)),
+            Msg::SimDist(v) => self.with_form(|f| f.simulation_distance = v.clamp(4, 24)),
+            Msg::GcPreset(v) => self.with_form(|f| f.gc_preset = v),
+            Msg::ModToggle(key, on) => self.with_form(|f| match key {
+                "fps_base" => {
+                    f.mod_fps_base = on;
+                    if on { f.mod_vulkanmod = false; }
+                }
+                "chunk_gen" => f.mod_chunk_gen = on,
+                "chunky" => f.mod_chunky = on,
+                "nvidium" => {
+                    f.mod_nvidium = on;
+                    if on { f.mod_vulkanmod = false; }
+                }
+                "vulkanmod" => {
+                    f.mod_vulkanmod = on;
+                    if on {
+                        f.mod_fps_base = false;
+                        f.mod_iris = false;
+                        f.mod_nvidium = false;
+                    }
+                }
+                "iris" => {
+                    f.mod_iris = on;
+                    if on { f.mod_vulkanmod = false; }
+                }
+                "zoom" => f.mod_zoom = on,
+                "motion_blur" => f.mod_motion_blur = on,
+                "smcraft_hud" => f.mod_smcraft_hud = on,
+                _ => {}
+            }),
             Msg::AddTab(t) => {
                 self.add_tab = t;
                 if t == AddTab::Packs {
@@ -775,18 +889,74 @@ impl State {
                 return Task::none();
             };
             let (group, loader, lv) = (form.group.trim().to_string(), form.loader.clone(), form.lv.clone().unwrap_or_default());
-            let fps = form.fps;
+            let mut slugs: Vec<&'static str> = Vec::new();
+            if form.mod_vulkanmod {
+                slugs.push("vulkanmod");
+                slugs.push("lithium");
+                slugs.push("ferrite-core");
+            } else {
+                if form.mod_fps_base {
+                    slugs.extend_from_slice(&[
+                        "sodium", "sodium-extra", "lithium", "ferrite-core",
+                        "modernfix", "immediatelyfast", "entityculling",
+                        "moreculling", "better-block-entities", "dynamic-fps",
+                    ]);
+                }
+                if form.mod_nvidium { slugs.push("nvidium"); }
+                if form.mod_iris { slugs.push("iris"); }
+            }
+            if form.mod_chunk_gen {
+                slugs.extend_from_slice(&["c2me-fabric", "noisium", "scalablelux"]);
+            }
+            if form.mod_chunky { slugs.push("chunky"); }
+            if form.mod_zoom { slugs.push("zoomify"); }
+            if form.mod_motion_blur { slugs.push("motionblur"); }
+            let want_hud = form.mod_smcraft_hud;
+            let render_dist = form.render_distance;
+            let sim_dist = form.simulation_distance;
+            let use_nvidia = form.nvidia;
+            let jvm_gc = if form.gc_preset == "Generational ZGC" {
+                "-XX:+UseZGC".to_string()
+            } else {
+                "-XX:+UseG1GC".to_string()
+            };
             Task::perform(
                 async move {
                     let mut inst = ops::create_instance(eng.clone(), name, mc, group, loader, lv).await?;
                     inst.min_ram_mb = min;
                     inst.max_ram_mb = max;
+                    inst.use_nvidia_gpu = use_nvidia;
+                    if inst.jvm_args.trim().is_empty() {
+                        inst.jvm_args = jvm_gc;
+                    }
                     eng.store.save_instance(&inst).map_err(ops::err)?;
-                    if fps && (inst.loader == "fabric" || inst.loader == "quilt") {
+
+                    // Pre-configure Render Distance & Simulation Distance in options.txt
+                    let opt_path = eng.paths().game_dir(&inst.id).join("options.txt");
+                    if let Some(parent) = opt_path.parent() {
+                        std::fs::create_dir_all(parent).map_err(ops::err)?;
+                    }
+                    let old_opt = std::fs::read_to_string(&opt_path).unwrap_or_default();
+                    let patched_opt = smcraft_core::booster::patch_options(
+                        &old_opt,
+                        &[
+                            ("renderDistance".into(), render_dist.to_string()),
+                            ("simulationDistance".into(), sim_dist.to_string()),
+                        ],
+                    );
+                    std::fs::write(&opt_path, patched_opt).map_err(ops::err)?;
+
+                    if !slugs.is_empty() && inst.loader != "vanilla" {
                         let sink = crate::sink();
-                        if let Err(e) = smcraft_core::modrinth::install_fps_stack(eng.paths(), &inst, &*sink).await {
-                            return Err(format!("Instance created, but FPS boost pack failed: {}", ops::err(e)));
+                        if let Err(e) = smcraft_core::modrinth::install_mod_slugs(eng.paths(), &inst, &slugs, &*sink).await {
+                            return Err(format!("Instance created, but mod installation failed: {}", ops::err(e)));
                         }
+                    }
+                    if want_hud && inst.loader == "fabric" && smcraft_core::clientmod::supports(&inst.mc_version) {
+                        let sink = crate::sink();
+                        smcraft_core::clientmod::install(eng.paths(), &inst, &*sink)
+                            .await
+                            .map_err(|e| format!("Instance created, but SM Craft Client HUD failed: {}", ops::err(e)))?;
                     }
                     Ok(inst)
                 },
@@ -1352,6 +1522,93 @@ impl State {
             ].spacing(6));
         }
 
+        if creating && f.step == 2 {
+            // Step 2: Hardware-Adaptive Customizer
+            col = col.push(
+                container(
+                    row![
+                        column![
+                            row![
+                                text("DETECTED HARDWARE").size(10.5).font(theme::bold()).color(theme::CYAN),
+                                container(text("Recommended for your PC").size(10).font(theme::bold()).color(theme::CYAN)).padding([2, 7]).style(theme::chip_accent),
+                            ]
+                            .spacing(8)
+                            .align_y(iced::Center),
+                            text(&f.hw_summary).size(12.5).color(theme::BONE),
+                            text(&f.rec_note).size(11).color(theme::MUTED),
+                        ]
+                        .spacing(3)
+                        .width(Fill),
+                        button(text("Reset Recommended").size(11.5).font(theme::bold())).padding([6, 11]).style(theme::plain_btn).on_press(Msg::ResetRec),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Center),
+                )
+                .padding([10, 14])
+                .width(Fill)
+                .style(theme::diag_info),
+            );
+
+            if f.loader != "vanilla" {
+                let mut mods_col = column![
+                    text("OPTIMIZATION & FEATURE STACK (USER CHOICE)").size(11).font(theme::bold()).color(theme::MUTED),
+                    checkbox(f.mod_fps_base).label("Universal FPS Base (Sodium/Embeddium, Lithium/Radium, FerriteCore, ImmediatelyFast, EntityCulling, BetterBlockEntities, Dynamic FPS)").on_toggle(|v| Msg::ModToggle("fps_base", v)),
+                    checkbox(f.mod_chunk_gen).label("Sprint & Terrain-Gen Boosters (C2ME, Noisium, ScalableLux)").on_toggle(|v| Msg::ModToggle("chunk_gen", v)),
+                    checkbox(f.mod_chunky).label("Chunky (Pre-generate world chunks to eliminate travel lag)").on_toggle(|v| Msg::ModToggle("chunky", v)),
+                    checkbox(f.mod_nvidium).label("Nvidium (NVIDIA RTX distant terrain — active when shaders are off)").on_toggle(|v| Msg::ModToggle("nvidium", v)),
+                    checkbox(f.mod_vulkanmod).label("VulkanMod (Alternative Vulkan renderer — disables Sodium/Iris/Nvidium)").on_toggle(|v| Msg::ModToggle("vulkanmod", v)),
+                    checkbox(f.mod_iris).label("Iris Shaders (Shader pack support)").on_toggle(|v| Msg::ModToggle("iris", v)),
+                    checkbox(f.mod_zoom).label("Zoomify (Smooth cinematic zoom)").on_toggle(|v| Msg::ModToggle("zoom", v)),
+                    checkbox(f.mod_motion_blur).label("Motion Blur").on_toggle(|v| Msg::ModToggle("motion_blur", v)),
+                ]
+                .spacing(6);
+                if f.loader == "fabric" {
+                    mods_col = mods_col.push(
+                        checkbox(f.mod_smcraft_hud).label("SM Craft Client HUD (Obsidian Glass in-game menu & 1%-Low Optimizer)").on_toggle(|v| Msg::ModToggle("smcraft_hud", v)),
+                    );
+                }
+                col = col.push(container(mods_col).padding([10, 14]).width(Fill).style(theme::tile));
+            } else {
+                col = col.push(
+                    container(text("Vanilla loader selected — switch to Fabric/Quilt/Forge/NeoForge in Step 1 to add optimization mods.").size(12).color(theme::MUTED))
+                        .padding([10, 14])
+                        .width(Fill)
+                        .style(theme::tile),
+                );
+            }
+
+            let rd = f.render_distance;
+            let sd = f.simulation_distance;
+            col = col.push(
+                container(
+                    column![
+                        text("ENGINE & MEMORY TUNING").size(11).font(theme::bold()).color(theme::MUTED),
+                        row![
+                            text(format!("Render Distance: {rd} chunks")).size(12.5).width(210),
+                            slider(4..=32, rd, Msg::RenderDist).width(Fill),
+                        ]
+                        .spacing(12)
+                        .align_y(iced::Center),
+                        row![
+                            text(format!("Simulation Distance: {sd} chunks")).size(12.5).width(210),
+                            slider(4..=24, sd, Msg::SimDist).width(Fill),
+                        ]
+                        .spacing(12)
+                        .align_y(iced::Center),
+                        row![
+                            field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill),
+                            field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill),
+                            field("GC PRESET", pick_list(vec!["Generational ZGC".to_string(), "G1GC".to_string()], Some(f.gc_preset.clone()), Msg::GcPreset).width(Fill).padding(9).style(theme::pick).into()).width(Fill),
+                        ]
+                        .spacing(12),
+                    ]
+                    .spacing(10),
+                )
+                .padding([10, 14])
+                .width(Fill)
+                .style(theme::tile),
+            );
+        } else {
         // name + group
         let mut gopts: Vec<String> = vec!["No group".into()];
         gopts.extend(self.groups.iter().cloned());
@@ -1454,7 +1711,6 @@ impl State {
                 );
             }
             col = col.push(container(scrollable(list).height(200)).padding(6).width(Fill).style(theme::tile));
-            col = col.push(row![field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill), field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill)].spacing(14));
         } else {
             // Account override
             let mut acc_opts: Vec<String> = vec!["Default account".into()];
@@ -1503,21 +1759,41 @@ impl State {
             col = col.push(checkbox(f.nvidia).label("Use the NVIDIA GPU (laptops with hybrid graphics)").on_toggle(Msg::Nvidia));
             col = col.push(field("NOTES", input("Optional notes…", &f.notes, Msg::Notes)));
         }
+        }
 
         // pinned footer
         let busy_any = f.busy || self.add_or_edit_busy();
-        let go = button(text(if f.busy { "Saving…" } else if creating { "Create instance" } else { "Save changes" }).size(13.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
-            .style(theme::btn_primary)
-            .padding([9, 22])
-            .on_press_maybe((!busy_any).then_some(Msg::Save));
+        let primary_btn: Element<Msg> = if creating && f.step == 1 {
+            button(text("Next: Customize ->").size(13.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                .style(theme::btn_primary)
+                .padding([9, 22])
+                .on_press_maybe((!busy_any).then_some(Msg::NextStep))
+                .into()
+        } else {
+            button(text(if f.busy { "Creating…" } else if creating { "Create instance" } else { "Save changes" }).size(13.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                .style(theme::btn_primary)
+                .padding([9, 22])
+                .on_press_maybe((!busy_any).then_some(Msg::Save))
+                .into()
+        };
+        let back_btn: Element<Msg> = if creating && f.step == 2 && !busy_any {
+            button(text("<- Back").size(13).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                .style(theme::plain_btn)
+                .padding([9, 16])
+                .on_press(Msg::PrevStep)
+                .into()
+        } else {
+            Space::new().into()
+        };
         let foot = container(
             row![
+                back_btn,
                 Space::new().width(Fill),
                 button(text(if busy_any { "Hide" } else { "Cancel" }).size(13).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
                     .style(theme::plain_btn)
                     .padding([9, 18])
                     .on_press(Msg::Cancel),
-                go,
+                primary_btn,
             ]
             .spacing(10)
             .align_y(iced::Center),

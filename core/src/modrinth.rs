@@ -86,7 +86,7 @@ pub fn loader_filter(loader: &str) -> Vec<&'static str> {
 /// Mods that raise FPS without changing gameplay. Installed best effort:
 /// anything without a build for the instance's Minecraft version is skipped.
 // Cull Leaves was dropped: it patches renderer internals and breaks on new versions.
-pub const FPS_STACK: [&str; 10] = [
+pub const FPS_STACK: [&str; 13] = [
     "sodium",
     "sodium-extra",
     "lithium",
@@ -97,6 +97,9 @@ pub const FPS_STACK: [&str; 10] = [
     "moreculling",
     "better-block-entities",
     "dynamic-fps",
+    "c2me-fabric",
+    "noisium",
+    "scalablelux",
 ];
 
 // ---------- API types (serialize camelCase for the UI, accept Modrinth's snake_case) ----------
@@ -224,7 +227,13 @@ pub struct PlannedMod {
 
 async fn get<T: serde::de::DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result<T> {
     let url = format!("{}{}", api(), path);
-    let r = client().get(&url).query(query).send().await.with_context(|| format!("reaching Modrinth ({path})"))?;
+    let r = client()
+        .get(&url)
+        .query(query)
+        .send()
+        .await
+        .map_err(|e| crate::download::annotate_tls_clock_hint(anyhow::Error::new(e)))
+        .with_context(|| format!("reaching Modrinth ({path})"))?;
     if !r.status().is_success() {
         return Err(anyhow!("Modrinth returned {} for {}", r.status(), path));
     }
@@ -233,7 +242,13 @@ async fn get<T: serde::de::DeserializeOwned>(path: &str, query: &[(&str, String)
 
 async fn post<T: serde::de::DeserializeOwned>(path: &str, body: &serde_json::Value) -> Result<T> {
     let url = format!("{}{}", api(), path);
-    let r = client().post(&url).json(body).send().await.with_context(|| format!("reaching Modrinth ({path})"))?;
+    let r = client()
+        .post(&url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| crate::download::annotate_tls_clock_hint(anyhow::Error::new(e)))
+        .with_context(|| format!("reaching Modrinth ({path})"))?;
     if !r.status().is_success() {
         return Err(anyhow!("Modrinth returned {} for {}", r.status(), path));
     }
@@ -747,6 +762,14 @@ fn fps_mod_prefixes(slug: &str) -> &'static [&'static str] {
         "moreculling" => &["moreculling", "more-culling"],
         "better-block-entities" => &["betterblockentities", "better-block-entities", "bbe"],
         "dynamic-fps" => &["dynamic-fps", "dynamicfps"],
+        "c2me-fabric" | "c2me" => &["c2me-fabric", "c2me"],
+        "noisium" => &["noisium"],
+        "scalablelux" => &["scalablelux"],
+        "chunky" => &["chunky"],
+        "nvidium" => &["nvidium"],
+        "vulkanmod" => &["vulkanmod", "vulkan-mod"],
+        "iris" => &["iris", "oculus"],
+        "zoomify" => &["zoomify"],
         _ => &[],
     }
 }
@@ -763,8 +786,25 @@ fn fps_mod_titles(slug: &str) -> &'static [&'static str] {
         "moreculling" => &["more culling", "moreculling"],
         "better-block-entities" => &["better block entities", "betterblockentities"],
         "dynamic-fps" => &["dynamic fps"],
+        "c2me-fabric" | "c2me" => &["c2me", "concurrent chunk management"],
+        "noisium" => &["noisium"],
+        "scalablelux" => &["scalablelux"],
+        "chunky" => &["chunky"],
+        "nvidium" => &["nvidium"],
+        "vulkanmod" => &["vulkanmod"],
+        "iris" => &["iris", "oculus"],
+        "zoomify" => &["zoomify"],
         _ => &[],
     }
+}
+
+pub fn slug_matches_filename(slug: &str, filename: &str) -> bool {
+    let prefixes = fps_mod_prefixes(slug);
+    if prefixes.is_empty() {
+        let key = slug.replace("-fabric", "").replace('-', "");
+        return filename.to_ascii_lowercase().replace('-', "").contains(&key);
+    }
+    prefixes.iter().any(|p| jar_matches_prefix(filename, p))
 }
 
 fn jar_matches_prefix(filename: &str, prefix: &str) -> bool {
@@ -915,9 +955,20 @@ pub async fn install_fps_stack(
     inst: &Instance,
     sink: &dyn EventSink,
 ) -> Result<FpsReport> {
+    install_mod_slugs(paths, inst, &FPS_STACK, sink).await
+}
+
+/// Installs an arbitrary list of Modrinth slugs (best effort per MC version/loader),
+/// skipping any mod already installed or incompatible.
+pub async fn install_mod_slugs(
+    paths: &Paths,
+    inst: &Instance,
+    slugs: &[&str],
+    sink: &dyn EventSink,
+) -> Result<FpsReport> {
     validate_inst_id(&inst.id)?;
     if loader_filter(&inst.loader).is_empty() {
-        return Err(anyhow!("The FPS pack needs Fabric, Quilt, Forge, or NeoForge"));
+        return Err(anyhow!("Mod installation needs Fabric, Quilt, Forge, or NeoForge"));
     }
     let scan = scan_installed_mods(paths, &inst.id);
     let mut have = scan.project_ids.clone();
@@ -926,7 +977,7 @@ pub async fn install_fps_stack(
     let mut skipped = vec![];
     let mut seen_files: HashSet<String> = HashSet::new();
     let forge_family = matches!(inst.loader.as_str(), "forge" | "neoforge");
-    for slug in FPS_STACK {
+    for &slug in slugs {
         if fps_mod_in_scan(&scan, slug) {
             continue;
         }

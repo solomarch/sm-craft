@@ -58,7 +58,9 @@ public final class Modules {
 
         ALL.add(new Module("fps", "FPS", "Live in-game FPS counter with dynamic color coding.", "HUD", true, true, 4, 4) {
             private int lastFps = -1;
+            private long lastCheckMs;
             private String cachedNum = "0";
+            private int cachedNumW = -1;
 
             @Override
             public int[] draw(DrawContext c, int x, int y, boolean editing) {
@@ -66,22 +68,25 @@ public final class Modules {
                 Config cfg = Config.get();
                 var tr = Hud.tr();
                 int fps = mc.getCurrentFps();
-                if (fps != lastFps) {
+                long now = System.currentTimeMillis();
+                if ((fps != lastFps && FrameOptimizer.shouldRefreshHud(lastCheckMs, now, 180L)) || cachedNumW < 0) {
                     lastFps = fps;
+                    lastCheckMs = now;
                     cachedNum = Integer.toString(fps);
+                    cachedNumW = tr.getWidth(cachedNum);
                 }
                 int fpsCol = cfg.dynamicColors
                         ? Hud.tierColor(fps >= 60 ? 1.0 : fps >= 30 ? 0.5 : 0.1)
                         : 0xFFF1F5F9;
                 String unit = " FPS";
-                int textW = 8 + tr.getWidth(cachedNum) + tr.getWidth(unit);
+                int textW = 8 + cachedNumW + tr.getWidth(unit);
                 int h = tr.fontHeight + 7;
                 int totalW = Hud.cardInset() + textW + Hud.cardPadX();
                 int inset = Hud.cardFrame(c, x, y, totalW, h);
                 int cy = y + 4;
                 Hud.dot(c, x + inset, cy + 2, fpsCol);
                 Gfx.text(c, tr, cachedNum, x + inset + 8, cy, fpsCol, cfg.shadow);
-                Gfx.text(c, tr, unit, x + inset + 8 + tr.getWidth(cachedNum), cy, 0xFF94A3B8, cfg.shadow);
+                Gfx.text(c, tr, unit, x + inset + 8 + cachedNumW, cy, 0xFF94A3B8, cfg.shadow);
                 return size(totalW, h);
             }
         });
@@ -2020,6 +2025,14 @@ public final class Modules {
 
         ALL.add(new Module("shulkerpreview", "Shulker Preview", "Shows a 9x3 grid preview when hovering a Shulker Box in inventories.", "Utility", true, false, 0, 0) {});
 
+        ALL.add(new Module("smoothfps", "1% Low Optimizer", "Universal frame-budget particle throttling and zero-alloc HUD caching for smoother 1% lows.", "Performance", true, false, 0, 0) {
+            @Override
+            public void onToggle(boolean on) {
+                FrameOptimizer.setEnabled(on);
+            }
+        });
+        FrameOptimizer.setEnabled(ALL.get(ALL.size() - 1).isEnabled());
+
         ALL.add(new ActionModule("copycoords", "Copy Coords", "Copies your current XYZ coordinates & dimension (plus Nether/Overworld match).", "Utility", mc -> {
             if (mc == null || mc.player == null) return "Join a world first to copy your coordinates.";
             String dim = mc.world != null ? mc.world.getRegistryKey().getValue().getPath() : "world";
@@ -2033,41 +2046,6 @@ public final class Modules {
         }));
 
         Features.sync();
-    }
-
-    public static void applyProfile(String id, MinecraftClient mc) {
-        Config cfg = Config.get();
-        if ("pvp".equals(id)) {
-            setGroup(true, "fps", "cps", "keys", "armor", "effects", "targethealth", "combo", "tnttimer",
-                    "zoom", "freelook", "sprint", "lowfire", "lowshield", "scoreboardtweaks", "hurtcam", "nobob", "timechanger", "compass");
-            setGroup(false, "coords", "biome", "light", "day", "clock", "memory", "invhud", "packdisplay", "saturation", "bossbartweaks", "entitycount");
-            cfg.timeMode = 1;
-            cfg.hideScoreNumbers = true;
-            cfg.hideScoreboard = false;
-            cfg.activeProfile = "PvP Minimal";
-            Chat.info("Applied PvP Minimal profile.");
-        } else if ("smp".equals(id)) {
-            setGroup(true, "fps", "coords", "ping", "armor", "effects", "direction", "biome", "compass", "session",
-                    "shulkerpreview", "zoom", "freelook", "fullbright", "sprint", "waypoint", "lowfire", "lowshield");
-            setGroup(false, "timechanger", "weatherchanger", "tnttimer", "combo", "bossbartweaks", "nobob");
-            cfg.timeMode = 0;
-            cfg.weatherMode = 0;
-            cfg.hideScoreboard = false;
-            cfg.hideBossbar = false;
-            cfg.activeProfile = "SMP Clean";
-            Chat.info("Applied SMP Clean profile.");
-        }
-        Features.sync();
-        Config.save();
-    }
-
-    private static void setGroup(boolean enabled, String... ids) {
-        java.util.Set<String> targets = java.util.Set.of(ids);
-        for (Module m : ALL) {
-            if (!(m instanceof ActionModule) && targets.contains(m.id)) {
-                m.setEnabled(enabled);
-            }
-        }
     }
 
     static String roman(int n) {

@@ -47,6 +47,7 @@ public final class Features {
                 case "zoom" -> zoomEnabled = on;
                 case "togglesneak" -> toggleSneakOn = on;
                 case "crosshair" -> crosshairEnabled = on;
+                case "smoothfps" -> FrameOptimizer.setEnabled(on);
                 case "cps", "keys", "combo" -> needTracker |= on;
                 default -> {}
             }

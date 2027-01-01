@@ -21,6 +21,126 @@ pub struct Hardware {
     pub discrete_gpu: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuVendor {
+    NvidiaRtx,
+    NvidiaOther,
+    Amd,
+    Intel,
+    Unknown,
+}
+
+impl GpuVendor {
+    pub fn detect(gpu_name: &str) -> Self {
+        let g = gpu_name.to_ascii_lowercase();
+        if g.contains("nvidia") || g.contains("geforce") || g.contains("rtx") || g.contains("gtx") {
+            if g.contains("rtx") {
+                GpuVendor::NvidiaRtx
+            } else {
+                GpuVendor::NvidiaOther
+            }
+        } else if g.contains("amd") || g.contains("radeon") {
+            GpuVendor::Amd
+        } else if g.contains("intel") || g.contains("arc") || g.contains("iris") || g.contains("uhd") {
+            GpuVendor::Intel
+        } else {
+            GpuVendor::Unknown
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GpuVendor::NvidiaRtx => "NVIDIA RTX",
+            GpuVendor::NvidiaOther => "NVIDIA",
+            GpuVendor::Amd => "AMD Radeon",
+            GpuVendor::Intel => "Intel Graphics",
+            GpuVendor::Unknown => "Standard GPU",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareRecommendation {
+    pub vendor: GpuVendor,
+    pub suggest_nvidium: bool,
+    pub nvidium_note: String,
+    pub suggest_vulkanmod: bool,
+    pub prefer_discrete_gpu: bool,
+    pub render_distance: u32,
+    pub simulation_distance: u32,
+    pub min_ram_mb: u32,
+    pub max_ram_mb: u32,
+    pub gc_preset: String,
+    pub c2me_threads: usize,
+    pub compact_headers_supported: bool,
+}
+
+/// Computes dynamic, non-hardcoded recommendations for any GPU/CPU/RAM profile.
+pub fn recommend_for_hardware(hw: &Hardware, java_major: Option<u32>) -> HardwareRecommendation {
+    let vendor = GpuVendor::detect(&hw.gpu);
+    let ram_mb = if hw.ram_mb == 0 { 8192 } else { hw.ram_mb };
+    let threads = hw.threads.max(2);
+
+    let suggest_nvidium = vendor == GpuVendor::NvidiaRtx;
+    let nvidium_note = if suggest_nvidium {
+        "RTX detected: Nvidium accelerates distant terrain when shaders are off.".into()
+    } else {
+        "Nvidium requires NVIDIA RTX (active when shaders are off).".into()
+    };
+    let prefer_discrete_gpu = hw.discrete_gpu && hw.gpu.contains(';');
+
+    let (min_ram_mb, max_ram_mb) = if ram_mb < 6000 {
+        (512, 2048)
+    } else if ram_mb < 10_000 {
+        (1024, 3072)
+    } else if ram_mb < 18_000 {
+        (1024, 4096)
+    } else {
+        (2048, 6144)
+    };
+
+    let render_distance = if ram_mb < 6000 || threads < 4 {
+        8
+    } else if ram_mb < 12_000 || !hw.discrete_gpu {
+        12
+    } else {
+        16
+    };
+    let simulation_distance = if threads < 4 {
+        6
+    } else if threads < 8 {
+        8
+    } else {
+        10
+    };
+
+    let compact_headers_supported = java_major.map(|m| m >= 24).unwrap_or(false);
+    let gc_preset = if java_major.map(|m| m >= 21).unwrap_or(true) && ram_mb >= 8192 {
+        "Generational ZGC".into()
+    } else {
+        "G1GC".into()
+    };
+
+    let c2me_threads = (threads / 3).clamp(1, 6);
+
+    HardwareRecommendation {
+        vendor,
+        suggest_nvidium,
+        nvidium_note,
+        suggest_vulkanmod: false,
+        prefer_discrete_gpu,
+        render_distance,
+        simulation_distance,
+        min_ram_mb,
+        max_ram_mb,
+        gc_preset,
+        c2me_threads,
+        compact_headers_supported,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
@@ -860,6 +980,32 @@ pub async fn apply(
             pending_writes.push(("config/sodium-extra-options.json".into(), bytes));
         }
 
+        let c2me_installed = has_mod_installed(
+            mods_clone.as_ref(),
+            &game,
+            &["VSNURh3q"],
+            &["c2me", "concurrent chunk management"],
+            &["c2me-fabric", "c2me"],
+        ) || game.join("config/c2me.toml").is_file();
+        if c2me_installed {
+            let c2me_rel = "config/c2me.toml";
+            remember_file(&mut backup, &game, c2me_rel)?;
+            let c2me_threads = (hw_clone.threads.max(2) / 3).clamp(1, 6);
+            let c2me_toml = format!(
+                "# Tuned by SM Craft for {} logical threads\n\
+                 [general]\n\
+                 defaultTickThreadCount = {}\n\
+                 [ioSystem]\n\
+                 async = true\n\
+                 [threading]\n\
+                 worldGenWorkers = {}\n",
+                hw_clone.threads.max(2),
+                c2me_threads,
+                c2me_threads
+            );
+            pending_writes.push((c2me_rel.into(), c2me_toml.into_bytes()));
+        }
+
         if t == Tier::MaxFps {
             let iris_rel = "config/iris.properties";
             let iris_path = game.join(iris_rel);
@@ -1028,6 +1174,40 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn hardware_recommendations_adapt_to_vendor_cpu_and_ram() {
+        let rtx = Hardware { ram_mb: 32768, threads: 16, gpu: "Intel(R) UHD Graphics; NVIDIA GeForce RTX 4070".into(), discrete_gpu: true };
+        let rec_rtx = recommend_for_hardware(&rtx, Some(24));
+        assert_eq!(rec_rtx.vendor, GpuVendor::NvidiaRtx);
+        assert!(rec_rtx.suggest_nvidium);
+        assert!(rec_rtx.prefer_discrete_gpu);
+        assert!(rec_rtx.compact_headers_supported);
+        assert_eq!(rec_rtx.gc_preset, "Generational ZGC");
+        assert_eq!(rec_rtx.render_distance, 16);
+        assert_eq!(rec_rtx.simulation_distance, 10);
+
+        let amd = Hardware { ram_mb: 16384, threads: 12, gpu: "AMD Radeon RX 7800 XT".into(), discrete_gpu: true };
+        let rec_amd = recommend_for_hardware(&amd, Some(21));
+        assert_eq!(rec_amd.vendor, GpuVendor::Amd);
+        assert!(!rec_amd.suggest_nvidium);
+        assert!(!rec_amd.suggest_vulkanmod);
+        assert_eq!(rec_amd.gc_preset, "Generational ZGC");
+
+        let intel = Hardware { ram_mb: 8192, threads: 4, gpu: "Intel(R) Iris(R) Xe Graphics".into(), discrete_gpu: false };
+        let rec_intel = recommend_for_hardware(&intel, Some(21));
+        assert_eq!(rec_intel.vendor, GpuVendor::Intel);
+        assert!(!rec_intel.suggest_nvidium);
+        assert_eq!(rec_intel.render_distance, 12);
+        assert_eq!(rec_intel.simulation_distance, 8);
+
+        let low = Hardware { ram_mb: 4096, threads: 2, gpu: "Intel UHD Graphics".into(), discrete_gpu: false };
+        let rec_low = recommend_for_hardware(&low, Some(17));
+        assert_eq!(rec_low.gc_preset, "G1GC");
+        assert_eq!(rec_low.max_ram_mb, 2048);
+        assert_eq!(rec_low.render_distance, 8);
+        assert_eq!(rec_low.simulation_distance, 6);
+    }
+
     #[test]
     fn windows_system_scan_reads_windows_cim_data() {
         let report = system_scan(&std::env::temp_dir());

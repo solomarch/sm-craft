@@ -1778,7 +1778,7 @@ impl App {
                     .style(theme::toast(t.ok)),
                 );
             }
-            layers = layers.push(container(col).width(Fill).height(Fill).padding([54, 20]).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom));
+            layers = layers.push(container(col).width(Fill).height(Fill).padding([56, 20]).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Top));
         }
         if let Some(q) = &self.palette {
             let mut entries: Vec<(String, &'static str, Cmd)> = Vec::new();
