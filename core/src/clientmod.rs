@@ -101,7 +101,7 @@ pub fn find_jar(paths: &Paths, mc: &str) -> Option<PathBuf> {
 }
 
 const BUNDLED_JAR_121: &[u8] = include_bytes!("../assets/smcraft-client-1.21.x.jar");
-const BUNDLED_JAR_121_NAME: &str = "smcraft-client-1.21.x-1.8.14.jar";
+const BUNDLED_JAR_121_NAME: &str = "smcraft-client-1.21.x-1.8.15.jar";
 
 fn ensure_bundled_jar(paths: &Paths, mc: &str) {
     if !is_121(mc) {
@@ -629,14 +629,14 @@ mod tests {
         let mods = root.join("instances").join("demo").join(".minecraft").join("mods");
         std::fs::create_dir_all(&client).unwrap();
         std::fs::create_dir_all(&mods).unwrap();
-        std::fs::write(client.join("smcraft-client-1.21.x-1.8.14.jar"), "x").unwrap();
+        std::fs::write(client.join("smcraft-client-1.21.x-1.8.15.jar"), "x").unwrap();
         std::fs::write(client.join("solocraft-client-1.21.x-1.5.1.jar.part"), "x").unwrap();
         std::fs::write(mods.join("smcraft-client.jar"), "x").unwrap();
         std::fs::write(mods.join("solocraft-client.jar"), "x").unwrap();
         std::fs::write(mods.join("solocraft-client-1.21.x-1.8.13.jar"), "x").unwrap();
         std::fs::write(mods.join("sodium-fabric.jar"), "keep").unwrap();
         remove_all_client_files(&paths);
-        assert!(!client.join("smcraft-client-1.21.x-1.8.14.jar").exists());
+        assert!(!client.join("smcraft-client-1.21.x-1.8.15.jar").exists());
         assert!(!client.join("solocraft-client-1.21.x-1.5.1.jar.part").exists());
         assert!(!mods.join("smcraft-client.jar").exists());
         assert!(!mods.join("solocraft-client.jar").exists());
@@ -676,8 +676,8 @@ mod tests {
 
     #[test]
     fn recognizes_workspace_client_jars() {
-        assert!(is_workspace_jar(Path::new("/repo/client-mod/dist/smcraft-client-1.21.x-1.8.14.jar")));
-        assert!(is_workspace_jar(Path::new("/repo/client-mod/build/libs/smcraft-client-1.21.x-1.8.14.jar")));
-        assert!(!is_workspace_jar(Path::new("/home/user/.local/share/SMCraft/client/smcraft-client-1.21.x-1.8.14.jar")));
+        assert!(is_workspace_jar(Path::new("/repo/client-mod/dist/smcraft-client-1.21.x-1.8.15.jar")));
+        assert!(is_workspace_jar(Path::new("/repo/client-mod/build/libs/smcraft-client-1.21.x-1.8.15.jar")));
+        assert!(!is_workspace_jar(Path::new("/home/user/.local/share/SMCraft/client/smcraft-client-1.21.x-1.8.15.jar")));
     }
 }

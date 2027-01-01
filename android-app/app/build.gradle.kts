@@ -12,8 +12,8 @@ android {
         applicationId = "dev.smcraft.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1814
-        versionName = "1.8.14"
+        versionCode = 1815
+        versionName = "1.8.15"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

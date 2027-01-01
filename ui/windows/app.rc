@@ -9,10 +9,10 @@
 #define VER_MINOR 8
 #endif
 #ifndef VER_PATCH
-#define VER_PATCH 14
+#define VER_PATCH 15
 #endif
 #ifndef VER_STR
-#define VER_STR "1.8.14"
+#define VER_STR "1.8.15"
 #endif
 
 VS_VERSION_INFO VERSIONINFO

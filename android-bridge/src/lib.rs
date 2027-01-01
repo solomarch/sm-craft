@@ -805,7 +805,7 @@ pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeDownloadRuntim
         let dl_res = runtime.block_on(async {
             use tokio::io::AsyncWriteExt;
             let client = reqwest::Client::builder()
-                .user_agent("SMCraft-Android/1.8.14")
+                .user_agent("SMCraft-Android/1.8.15")
                 .connect_timeout(std::time::Duration::from_secs(12))
                 .read_timeout(std::time::Duration::from_secs(25))
                 .timeout(std::time::Duration::from_secs(300))
