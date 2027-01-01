@@ -9,11 +9,11 @@ use iced::widget::image::Handle;
 use iced::widget::{button, column, container, image, pick_list, row, scrollable, text, text_input, Space};
 use iced::{Color, Element, Fill};
 use iced::Task;
-use solocraft_core::home::{self, DayPlay, NewsItem, Shot};
-use solocraft_core::launch::QuickPlay;
-use solocraft_core::modrinth::{self, LocalModFile};
-use solocraft_core::packs::{self, PackItem, ServerEntry};
-use solocraft_core::{maps, Engine};
+use smcraft_core::home::{self, DayPlay, NewsItem, Shot};
+use smcraft_core::launch::QuickPlay;
+use smcraft_core::modrinth::{self, LocalModFile};
+use smcraft_core::packs::{self, PackItem, ServerEntry};
+use smcraft_core::{maps, Engine};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,6 +76,8 @@ pub enum Msg {
     RemoveMod(String),
     OpenModsBrowser,
     OpenModsDir,
+    ShareLog(String),
+    LogShared(Res<String>),
 }
 
 pub enum Out {
@@ -621,6 +623,45 @@ impl State {
                     }
                 }
             }
+            Msg::ShareLog(id) => {
+                if self.busy {
+                    return (Task::none(), Out::None);
+                }
+                self.busy = true;
+                let paths = engine.paths().clone();
+                return (
+                    Task::perform(
+                        async move {
+                            let content = tokio::task::spawn_blocking(move || {
+                                let logs = smcraft_core::logs::list_logs(&paths, &id);
+                                let target = logs
+                                    .iter()
+                                    .find(|l| l.kind == "game" && l.name == "latest.log")
+                                    .or_else(|| logs.iter().find(|l| l.kind == "crash"))
+                                    .or_else(|| logs.first())
+                                    .ok_or_else(|| "No logs found for this instance".to_string())?;
+                                smcraft_core::logs::read_log(&paths, &id, &target.kind, &target.name)
+                                    .map_err(ops::err)
+                            })
+                            .await
+                            .map_err(ops::err)??;
+                            smcraft_core::logs::upload_mclogs(&content).await.map_err(ops::err)
+                        },
+                        Msg::LogShared,
+                    ),
+                    Out::None,
+                );
+            }
+            Msg::LogShared(res) => {
+                self.busy = false;
+                match res {
+                    Ok(url) => {
+                        self.note = Some(Ok(format!("Uploaded & copied: {url}")));
+                        return (iced::clipboard::write(url), Out::None);
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
+            }
         }
         (Task::none(), Out::None)
     }
@@ -853,6 +894,7 @@ impl State {
                             .spacing(2)
                             .width(Fill),
                             button(text("Console").size(10.5).font(theme::bold())).padding([4, 9]).style(theme::mini_btn).on_press(Msg::OpenConsole(id.clone())),
+                            button(text("Share").size(10.5).font(theme::bold())).padding([4, 9]).style(theme::mini_btn).on_press_maybe((!self.busy).then(|| Msg::ShareLog(id.clone()))),
                             button(text("Stop").size(10.5).font(theme::bold())).padding([4, 9]).style(theme::notch_stop_btn).on_press(Msg::StopInst(id.clone())),
                         ]
                         .spacing(8)
@@ -863,6 +905,29 @@ impl State {
                 );
             }
             col = col.push(container(s_list).padding(12).width(Fill).style(theme::box2));
+        }
+
+        if let Some(sel) = &self.selected {
+            let log_card = container(
+                row![
+                    column![
+                        text("SHARE LOG (MCLO.GS)").size(10.5).font(theme::bold()).color(theme::MUTED),
+                        text(format!("Redacts usernames & tokens · {}", sel.label)).size(11).color(theme::DIM),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    button(text(if self.busy { "Uploading…" } else { "Upload & Copy" }).size(10.5).font(theme::bold()))
+                        .padding([5, 10])
+                        .style(theme::mini_btn)
+                        .on_press_maybe((!self.busy).then(|| Msg::ShareLog(sel.id.clone()))),
+                ]
+                .spacing(8)
+                .align_y(iced::Center),
+            )
+            .padding([10, 12])
+            .width(Fill)
+            .style(theme::box2);
+            col = col.push(log_card);
         }
 
         // 2) Playtime (Last 7 Days)

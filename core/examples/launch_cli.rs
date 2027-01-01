@@ -2,9 +2,9 @@
 //! Usage: cargo run -p solocraft-core --example launch_cli -- <data-dir> <mc-version> <username>
 //! Optional environment: SC_JVM_ARGS="-Dfoo=bar"  SC_KILL_AFTER=<seconds>
 
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress};
-use solocraft_core::Engine;
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress};
+use smcraft_core::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
 

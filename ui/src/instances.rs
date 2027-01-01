@@ -4,8 +4,8 @@ use crate::{dialogs, icons, pixscene, theme, Run};
 use iced::widget::{button, checkbox, column, container, opaque, pick_list, progress_bar, responsive, row, scrollable, text, text_input, Space, Stack};
 use iced::{Color, Element, Fill, Length, Task};
 use std::time::{Duration, Instant};
-use solocraft_core::models::{Instance, VersionEntry};
-use solocraft_core::Engine;
+use smcraft_core::models::{Instance, VersionEntry};
+use smcraft_core::Engine;
 use std::sync::Arc;
 
 const LOADERS: [&str; 5] = ["vanilla", "fabric", "quilt", "forge", "neoforge"];
@@ -70,6 +70,10 @@ pub enum Msg {
     VKind(Kind),
     /// handled by the app shell
     Go(GoTo),
+    BisectStart,
+    BisectStep(smcraft_core::bisect::Outcome),
+    BisectRestore,
+    BisectUpdated(String, Res<Option<smcraft_core::bisect::BisectState>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +169,8 @@ pub struct State {
     found: Option<dialogs::FoundState>,
     found_hidden: bool,
     modal_hidden: bool,
+    bisect: Option<smcraft_core::bisect::BisectState>,
+    bisect_busy: bool,
     pub note: Option<Result<String, String>>,
 }
 
@@ -172,7 +178,8 @@ impl State {
     pub fn new(engine: &Engine) -> Self {
         let list = sorted(engine.store.list_instances());
         let selected = ops::default_instance_id(engine).or_else(|| list.first().map(|i| i.id.clone()));
-        let server_port = selected.as_deref().map(|id| solocraft_core::server::config(engine.paths(), id).port);
+        let server_port = selected.as_deref().map(|id| smcraft_core::server::config(engine.paths(), id).port);
+        let bisect = selected.as_deref().and_then(|id| smcraft_core::bisect::load(engine.paths(), id));
         State {
             selected,
             list,
@@ -194,6 +201,8 @@ impl State {
             found: None,
             found_hidden: false,
             modal_hidden: false,
+            bisect,
+            bisect_busy: false,
             server_port,
             groups: engine.store.load_settings().groups,
             accounts: vec![],
@@ -252,7 +261,8 @@ impl State {
             self.selected = self.list.first().map(|i| i.id.clone());
             self.confirm = false;
         }
-        self.server_port = self.selected.as_deref().map(|id| solocraft_core::server::config(engine.paths(), id).port);
+        self.server_port = self.selected.as_deref().map(|id| smcraft_core::server::config(engine.paths(), id).port);
+        self.bisect = self.selected.as_deref().and_then(|id| smcraft_core::bisect::load(engine.paths(), id));
     }
 
     fn current(&self) -> Option<&Instance> {
@@ -280,7 +290,8 @@ impl State {
                 let now = Instant::now();
                 let dbl = matches!(&self.last_click, Some((p, t)) if *p == id && now.duration_since(*t) < Duration::from_millis(450));
                 self.last_click = Some((id.clone(), now));
-                self.server_port = Some(solocraft_core::server::config(engine.paths(), &id).port);
+                self.server_port = Some(smcraft_core::server::config(engine.paths(), &id).port);
+                self.bisect = smcraft_core::bisect::load(engine.paths(), &id);
                 self.selected = Some(id.clone());
                 if !self.add_or_edit_busy() {
                     self.mode = Mode::View;
@@ -577,7 +588,8 @@ impl State {
                 if self.list.iter().any(|i| i.id == id) {
                     if self.selected.as_deref() != Some(id.as_str()) {
                         self.confirm = false;
-                        self.server_port = Some(solocraft_core::server::config(engine.paths(), &id).port);
+                        self.server_port = Some(smcraft_core::server::config(engine.paths(), &id).port);
+                        self.bisect = smcraft_core::bisect::load(engine.paths(), &id);
                     }
                     self.selected = Some(id);
                 }
@@ -586,6 +598,88 @@ impl State {
             Msg::VFilter(v) => self.with_form(|f| f.vfilter = v),
             Msg::VKind(k) => self.with_form(|f| f.vkind = Some(k)),
             Msg::Go(_) => {}
+            Msg::BisectStart => {
+                if self.bisect_busy { return Task::none(); }
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if engine.is_running(&id) {
+                    self.note = Some(Err("Stop the instance before bisecting mods.".into()));
+                    return Task::none();
+                }
+                self.bisect_busy = true;
+                let paths = engine.paths().clone();
+                let id_ret = id.clone();
+                return Task::perform(
+                    async move {
+                        let r = tokio::task::spawn_blocking(move || smcraft_core::bisect::start(&paths, &id).map(Some).map_err(ops::err))
+                            .await
+                            .unwrap_or_else(|e| Err(ops::err(e)));
+                        (id_ret, r)
+                    },
+                    |(id, r)| Msg::BisectUpdated(id, r),
+                );
+            }
+            Msg::BisectStep(outcome) => {
+                if self.bisect_busy { return Task::none(); }
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if engine.is_running(&id) {
+                    self.note = Some(Err("Stop the instance before stepping mod bisect.".into()));
+                    return Task::none();
+                }
+                self.bisect_busy = true;
+                let paths = engine.paths().clone();
+                let id_ret = id.clone();
+                return Task::perform(
+                    async move {
+                        let r = tokio::task::spawn_blocking(move || smcraft_core::bisect::step(&paths, &id, outcome).map(Some).map_err(ops::err))
+                            .await
+                            .unwrap_or_else(|e| Err(ops::err(e)));
+                        (id_ret, r)
+                    },
+                    |(id, r)| Msg::BisectUpdated(id, r),
+                );
+            }
+            Msg::BisectRestore => {
+                if self.bisect_busy { return Task::none(); }
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if engine.is_running(&id) {
+                    self.note = Some(Err("Stop the instance before restoring mods.".into()));
+                    return Task::none();
+                }
+                self.bisect_busy = true;
+                let paths = engine.paths().clone();
+                let id_ret = id.clone();
+                return Task::perform(
+                    async move {
+                        let r = tokio::task::spawn_blocking(move || smcraft_core::bisect::restore_all(&paths, &id).map(|()| None).map_err(ops::err))
+                            .await
+                            .unwrap_or_else(|e| Err(ops::err(e)));
+                        (id_ret, r)
+                    },
+                    |(id, r)| Msg::BisectUpdated(id, r),
+                );
+            }
+            Msg::BisectUpdated(id, res) => {
+                self.bisect_busy = false;
+                let matches_sel = self.selected.as_deref() == Some(id.as_str());
+                match res {
+                    Ok(Some(st)) => {
+                        if let Some(culprit) = &st.culprit {
+                            self.note = Some(Ok(format!("Mod Bisect isolated culprit: {culprit} (all mods restored)")));
+                            if matches_sel { self.bisect = None; }
+                        } else if st.active {
+                            self.note = Some(Ok(format!("Bisect Round {}: {} disabled. Launch and test, then pick Works / Broken.", st.round, st.disabled_half.len())));
+                            if matches_sel { self.bisect = Some(st); }
+                        } else if matches_sel {
+                            self.bisect = None;
+                        }
+                    }
+                    Ok(None) => {
+                        if matches_sel { self.bisect = None; }
+                        self.note = Some(Ok("Restored all bisected mods.".into()));
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
+            }
             Msg::AskDelete => self.confirm = true,
             Msg::ConfirmDelete => {
                 self.confirm = false;
@@ -690,7 +784,7 @@ impl State {
                     eng.store.save_instance(&inst).map_err(ops::err)?;
                     if fps && (inst.loader == "fabric" || inst.loader == "quilt") {
                         let sink = crate::sink();
-                        if let Err(e) = solocraft_core::modrinth::install_fps_stack(eng.paths(), &inst, &*sink).await {
+                        if let Err(e) = smcraft_core::modrinth::install_fps_stack(eng.paths(), &inst, &*sink).await {
                             return Err(format!("Instance created, but FPS boost pack failed: {}", ops::err(e)));
                         }
                     }
@@ -734,13 +828,13 @@ impl State {
                         } else if !lv.is_empty() {
                             lv
                         } else {
-                            solocraft_core::loaders::latest_loader_version(&new_loader, &target_mc).await.map_err(ops::err)?
+                            smcraft_core::loaders::latest_loader_version(&new_loader, &target_mc).await.map_err(ops::err)?
                         };
                         if matches!(new_loader.as_str(), "fabric" | "quilt" | "forge" | "neoforge") {
                             let sink = crate::sink();
-                            if let Ok(plan) = solocraft_core::modrinth::plan_version_migration(&eng.store, &id, &target_mc, &new_loader).await {
+                            if let Ok(plan) = smcraft_core::modrinth::plan_version_migration(&eng.store, &id, &target_mc, &new_loader).await {
                                 if !plan.compatible.is_empty() || !plan.incompatible.is_empty() {
-                                    solocraft_core::modrinth::apply_version_migration(eng.paths(), &id, &plan, &*sink)
+                                    smcraft_core::modrinth::apply_version_migration(eng.paths(), &id, &plan, &*sink)
                                         .await
                                         .map_err(ops::err)?;
                                 }
@@ -1110,6 +1204,35 @@ impl State {
         col = col.push(row![mgr("edit", "Edit", Msg::Edit), mgr("puzzle", "Mods", Msg::Go(GoTo::Mods))].spacing(6));
         col = col.push(row![mgr("folder", "Worlds", Msg::Go(GoTo::Worlds)), mgr("terminal", "Console", Msg::ToggleConsole)].spacing(6));
         col = col.push(row![mgr("file", "Logs", Msg::Go(GoTo::Logs)), mgr("folder", "Folder", Msg::OpenFolder(i.id.clone(), "game"))].spacing(6));
+        if let Some(b) = &self.bisect {
+            if b.active {
+                let b_idle = !self.bisect_busy;
+                col = col.push(
+                    container(
+                        column![
+                            text(format!("MOD BISECT · ROUND {}", b.round)).size(10.5).font(theme::bold()).color(theme::CYAN),
+                            text(format!("{} suspects · {} disabled", b.suspects.len(), b.disabled_half.len())).size(11.5).color(theme::MUTED),
+                            row![
+                                button(container(text("Works").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_primary).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Works))),
+                                button(container(text("Broken").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_danger).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Broken))),
+                            ]
+                            .spacing(6),
+                            row![
+                                button(container(text("Unsure").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Unsure))),
+                                button(container(text("Restore All").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectRestore)),
+                            ]
+                            .spacing(6),
+                        ]
+                        .spacing(6),
+                    )
+                    .padding([9, 11])
+                    .width(Fill)
+                    .style(theme::box2),
+                );
+            }
+        } else if !act && !self.bisect_busy {
+            col = col.push(mgr("bolt", "Bisect Crashing Mods", Msg::BisectStart));
+        }
         if self.confirm {
             col = col.push(
                 container(

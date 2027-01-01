@@ -1,0 +1,187 @@
+package dev.smcraft.client;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.KeyBinding;
+import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class SoloClient implements ClientModInitializer {
+    public static final Logger LOG = LoggerFactory.getLogger("solocraft-client");
+    private static KeyBinding menuKey;
+    private static boolean keyWorks;
+    private static boolean announced;
+    private static boolean announcedEver;
+    private static Input.Edge fallback;
+
+    private static KeyBinding register(KeyBinding k) {
+        if (k == null) return null;
+        try {
+            return KeyBindingHelper.registerKeyBinding(k);
+        } catch (Throwable t) {
+            LOG.error("Could not register key {}", k.getTranslationKey(), t);
+            return null;
+        }
+    }
+
+    @Override
+    public void onInitializeClient() {
+        Config.load();
+        Modules.init();
+        KeyBinding k = Gfx.newKey("key.smcraft.menu", GLFW.GLFW_KEY_RIGHT_SHIFT);
+        if (k != null) {
+            try {
+                menuKey = KeyBindingHelper.registerKeyBinding(k);
+            } catch (Throwable t) {
+                LOG.error("Could not register the menu key", t);
+            }
+        }
+
+        Features.zoomKey = register(Gfx.newKey("key.smcraft.zoom", GLFW.GLFW_KEY_C));
+        Features.freeKey = register(Gfx.newKey("key.smcraft.freelook", GLFW.GLFW_KEY_LEFT_ALT));
+        Features.perspectiveKey = register(Gfx.newKey("key.smcraft.perspective", GLFW.GLFW_KEY_V));
+        Features.waypointKey = register(Gfx.newKey("key.smcraft.waypoint", GLFW.GLFW_KEY_X));
+        net.fabricmc.fabric.api.event.player.AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (player == MinecraftClient.getInstance().player) {
+                double reach = 0.0;
+                try {
+                    var eye = player.getEyePos();
+                    if (hitResult != null) {
+                        reach = eye.distanceTo(hitResult.getPos());
+                    } else if (entity != null) {
+                        var box = entity.getBoundingBox();
+                        double cx = Math.max(box.minX, Math.min(eye.x, box.maxX));
+                        double cy = Math.max(box.minY, Math.min(eye.y, box.maxY));
+                        double cz = Math.max(box.minZ, Math.min(eye.z, box.maxZ));
+                        reach = eye.distanceTo(new net.minecraft.util.math.Vec3d(cx, cy, cz));
+                    }
+                } catch (Throwable ignored) {}
+                Tracker.recordAttack(entity, reach);
+            }
+            return net.minecraft.util.ActionResult.PASS;
+        });
+
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
+            try {
+                for (Module m : Modules.ALL) m.stop(mc);
+            } catch (Exception ignored) {
+            }
+        });
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            try {
+                if (mc.player == null) {
+                    announced = false;
+                } else if (!announced) {
+                    announced = true;
+                    if (!announcedEver) Chat.info("v" + version() + " loaded. Press Right Shift for the menu." + (menuKey == null
+                            ? " (Controls entry unavailable on this version, reading the key directly.)" : ""));
+                    announcedEver = true;
+                }
+                if (menuKey != null) {
+                    while (menuKey.wasPressed()) {
+                        keyWorks = true;
+                        if (mc.currentScreen == null) openMenu(mc);
+                    }
+                }
+                // Second way in: read Right Shift straight from the keyboard. It switches itself off
+                // as soon as the normal key binding has worked once.
+                if (!keyWorks && mc.player != null && mc.currentScreen == null) {
+                    if (fallback == null) fallback = new Input.Edge(Input.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT));
+                    if (fallback.rising(Input.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT))) openMenu(mc);
+                } else if (fallback != null) {
+                    fallback.rising(Input.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT));
+                }
+                if (mc.player != null) {
+                    Hud.tickWorldTargets(mc);
+                    for (Module m : Modules.ALL) {
+                        if (Hud.isBroken(m)) continue;
+                        try {
+                            m.tick(mc);
+                        } catch (Throwable t) {
+                            Hud.markBroken(m, t);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                LOG.error("SM Craft Client tick error", t);
+                Chat.error("error: " + Chat.brief(t));
+            }
+        });
+
+        HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
+            try {
+                MinecraftClient mc = MinecraftClient.getInstance();
+                if (mc.player == null || mc.options.hudHidden) return;
+                if (Features.trackerNeeded) Tracker.update(mc);
+                Features.stepZoom(mc);
+                Hud.CamFrame cam = Hud.hasPendingWorldVisuals() ? Hud.captureCam(mc) : null;
+                if (cam != null) {
+                    try {
+                        Hud.drawOverheadHealthBars(ctx, cam);
+                    } catch (Throwable t) {
+                        Module th = null;
+                        for (Module m : Modules.ALL) if ("targethealth".equals(m.id)) { th = m; break; }
+                        if (th != null) Hud.markBroken(th, t);
+                    }
+                    try {
+                        Hud.drawWorldTntTimers(ctx, cam);
+                    } catch (Throwable t) {
+                        Module tt = null;
+                        for (Module m : Modules.ALL) if ("tnttimer".equals(m.id)) { tt = m; break; }
+                        if (tt != null) Hud.markBroken(tt, t);
+                    }
+                    try {
+                        Hud.drawWorldWaypoint(ctx, cam);
+                    } catch (Throwable t) {
+                        Module wp = null;
+                        for (Module m : Modules.ALL) if ("waypoint".equals(m.id)) { wp = m; break; }
+                        if (wp != null) Hud.markBroken(wp, t);
+                    }
+                }
+                // The layout editor draws the modules itself.
+                if (mc.currentScreen instanceof HudEditorScreen) return;
+                Hud.drawAll(ctx, false);
+                if (Features.crosshairOn()) {
+                    try {
+                        Features.drawCrosshair(ctx);
+                    } catch (Throwable t) {
+                        for (Module m : Modules.ALL) if (m.id.equals("crosshair")) Hud.markBroken(m, t);
+                    }
+                } else if (Features.reachOverlayOn()) {
+                    try {
+                        Features.drawVanillaReachOverlay(ctx);
+                    } catch (Throwable t) {
+                        for (Module m : Modules.ALL) if (m.id.equals("reachdisplay")) Hud.markBroken(m, t);
+                    }
+                }
+            } catch (Throwable t) {
+                LOG.error("SM Craft Client HUD error", t);
+                Chat.error("HUD error: " + Chat.brief(t));
+            }
+        });
+        LOG.info("SM Craft Client loaded. Press Right Shift in game.");
+    }
+
+    private static String version() {
+        try {
+            return net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("solocraft-client")
+                    .map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("?");
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private static void openMenu(MinecraftClient mc) {
+        try {
+            mc.setScreen(new MenuScreen());
+        } catch (Throwable t) {
+            LOG.error("Could not open the menu", t);
+            Chat.error("menu could not open: " + Chat.brief(t));
+        }
+    }
+}

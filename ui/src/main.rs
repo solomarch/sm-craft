@@ -19,9 +19,9 @@ mod theme;
 use iced::futures::channel::mpsc;
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{Color, Element, Fill, Task, Theme};
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress};
-use solocraft_core::{storage, Engine};
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress};
+use smcraft_core::{storage, Engine};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -30,7 +30,7 @@ use std::time::Instant;
 #[derive(Debug, Clone)]
 enum Upd {
     None,
-    Available(solocraft_core::update::UpdateInfo),
+    Available(smcraft_core::update::UpdateInfo),
     Installing(String),
     Ready { ver: String, installer: Option<std::path::PathBuf> },
     Failed(String),
@@ -99,10 +99,10 @@ fn main() -> iced::Result {
     }));
     if std::env::args().any(|a| a == "--uninstall-client") {
         let loc = storage::resolve();
-        solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(loc.root.clone()));
+        smcraft_core::clientmod::remove_all_client_files(&smcraft_core::paths::Paths::new(loc.root.clone()));
         let def = storage::default_root();
         if def != loc.root {
-            solocraft_core::clientmod::remove_all_client_files(&solocraft_core::paths::Paths::new(def));
+            smcraft_core::clientmod::remove_all_client_files(&smcraft_core::paths::Paths::new(def));
         }
         return Ok(());
     }
@@ -122,7 +122,7 @@ fn main() -> iced::Result {
         extern "system" {
             fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
         }
-        let app_id: Vec<u16> = "SMCraft.Launcher.1.8.13\0".encode_utf16().collect();
+        let app_id: Vec<u16> = "SMCraft.Launcher.1.8.14\0".encode_utf16().collect();
         unsafe {
             let _ = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
         }
@@ -344,7 +344,7 @@ pub enum Cmd {
 
 struct App {
     engine: Option<Arc<Engine>>,
-    server_host: Arc<solocraft_core::server::ServerHost>,
+    server_host: Arc<smcraft_core::server::ServerHost>,
     fatal: Option<String>,
     warning: Option<String>,
     tab: Tab,
@@ -369,7 +369,7 @@ struct App {
     launch_anim: Option<(String, Instant)>,
     launch_target: Option<String>,
     launch_overlay_hidden: bool,
-    pending_quick_play: Option<(String, solocraft_core::launch::QuickPlay)>,
+    pending_quick_play: Option<(String, smcraft_core::launch::QuickPlay)>,
     t0: Instant,
     lite: bool,
     launch_animations: bool,
@@ -403,9 +403,9 @@ enum Msg {
     StartupSyncDone,
     StartupSyncLoaded(
         String,
-        Vec<solocraft_core::packs::PackItem>,
-        Vec<solocraft_core::packs::PackItem>,
-        Vec<solocraft_core::modrinth::LocalModFile>,
+        Vec<smcraft_core::packs::PackItem>,
+        Vec<smcraft_core::packs::PackItem>,
+        Vec<smcraft_core::modrinth::LocalModFile>,
     ),
     DismissToast(usize),
     CursorMoved(iced::Point),
@@ -416,9 +416,9 @@ enum Msg {
     HideLaunchOverlay,
     CancelLaunch(String),
     Frame,
-    UpdChecked(ops::Res<solocraft_core::update::UpdateInfo>),
+    UpdChecked(ops::Res<smcraft_core::update::UpdateInfo>),
     UpdateNow,
-    UpdDone(ops::Res<solocraft_core::update::UpdateInstallResult>),
+    UpdDone(ops::Res<smcraft_core::update::UpdateInstallResult>),
     UpdRestart,
     UpdLater,
     Key(Key),
@@ -445,7 +445,7 @@ impl App {
         let initial_tab = if std::env::var("SMCRAFT_TAB").as_deref() == Ok("inst") { Tab::Instances } else { Tab::Home };
         let mut app = App {
             engine: None,
-            server_host: Arc::new(solocraft_core::server::ServerHost::default()),
+            server_host: Arc::new(smcraft_core::server::ServerHost::default()),
             fatal: None,
             warning: loc.warning.clone(),
             tab: initial_tab,
@@ -498,9 +498,9 @@ impl App {
                 startup_sync = Task::perform(
                     tokio::task::spawn_blocking(move || {
                         for inst in sync_engine.store.list_instances() {
-                            let _ = solocraft_core::packs::ensure_bundled_packs(sync_engine.paths(), &inst.id);
-                            if solocraft_core::clientmod::is_installed(sync_engine.paths(), &inst.id) {
-                                let _ = solocraft_core::clientmod::refresh(sync_engine.paths(), &inst);
+                            let _ = smcraft_core::packs::ensure_bundled_packs(sync_engine.paths(), &inst.id);
+                            if smcraft_core::clientmod::is_installed(sync_engine.paths(), &inst.id) {
+                                let _ = smcraft_core::clientmod::refresh(sync_engine.paths(), &inst);
                             }
                         }
                     }),
@@ -518,7 +518,7 @@ impl App {
         }
         let mut t = Task::batch([app.ensure_home(), drawer_init, startup_sync]);
         if app.engine.is_some() && std::env::var_os("SMCRAFT_NO_UPDATE").is_none() {
-            t = Task::batch([t, Task::perform(async { solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdChecked)]);
+            t = Task::batch([t, Task::perform(async { smcraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdChecked)]);
         }
         // dev-only: open a pop-up at start for screenshots
         if let Some(dev_open) = std::env::var("SMCRAFT_OPEN").ok() {
@@ -537,7 +537,7 @@ impl App {
             }
         }
         match std::env::var("SMCRAFT_UPD").as_deref() {
-            Ok("avail") => app.upd = Upd::Available(solocraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: env!("CARGO_PKG_VERSION").into(), ..Default::default() }),
+            Ok("avail") => app.upd = Upd::Available(smcraft_core::update::UpdateInfo { available: true, current: env!("CARGO_PKG_VERSION").into(), latest: env!("CARGO_PKG_VERSION").into(), ..Default::default() }),
             Ok("install") => app.upd = Upd::Installing(env!("CARGO_PKG_VERSION").into()),
             Ok("ready") => app.upd = Upd::Ready { ver: format!("Updated to v{}! Restart SM Craft to run the new version.", env!("CARGO_PKG_VERSION")), installer: None },
             _ => {}
@@ -663,7 +663,7 @@ impl App {
         let Some(e) = self.engine.clone() else { return Task::none() };
         self.upd = Upd::Installing(ver);
         let paths = e.paths().clone();
-        Task::perform(async move { solocraft_core::update::apply_update(&paths, env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdDone)
+        Task::perform(async move { smcraft_core::update::apply_update(&paths, env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdDone)
     }
 
     /// The Mods window of one instance, shown over whatever page is open.
@@ -713,7 +713,7 @@ impl App {
             return s.is_busy_any();
         }
         let Some(e) = &self.engine else { return false };
-        solocraft_core::server::list_servers(e.paths(), &e.store, &self.server_host)
+        smcraft_core::server::list_servers(e.paths(), &e.store, &self.server_host)
             .map(|list| list.iter().any(|s| s.running || self.server_host.is_busy(&s.id)))
             .unwrap_or(false)
     }
@@ -736,7 +736,7 @@ impl App {
         self.launch_with_quick_play(id, None)
     }
 
-    fn launch_with_quick_play(&mut self, id: String, qp: Option<solocraft_core::launch::QuickPlay>) -> Task<Msg> {
+    fn launch_with_quick_play(&mut self, id: String, qp: Option<smcraft_core::launch::QuickPlay>) -> Task<Msg> {
         if self.inst.as_ref().is_some_and(|i| i.is_editing_busy(&id)) {
             self.toast(false, "Wait for the active instance edit to finish before launching".into());
             return Task::none();
@@ -758,8 +758,8 @@ impl App {
         }
         let name = engine.store.get_instance(&id).map(|i| i.name).unwrap_or_else(|_| "Minecraft".into());
         self.launch_target = qp.as_ref().map(|q| match q {
-            solocraft_core::launch::QuickPlay::Singleplayer(w) => format!("Entering World · {w}"),
-            solocraft_core::launch::QuickPlay::Multiplayer(ip) => format!("Joining Server · {ip}"),
+            smcraft_core::launch::QuickPlay::Singleplayer(w) => format!("Entering World · {w}"),
+            smcraft_core::launch::QuickPlay::Multiplayer(ip) => format!("Joining Server · {ip}"),
         });
         self.launch_overlay_hidden = false;
         self.launch_anim = Some((name, Instant::now()));
@@ -889,7 +889,7 @@ impl App {
                 let (tx, rx) = mpsc::unbounded();
                 let sink: Arc<dyn EventSink> = Arc::new(Sink(tx));
                 let paths = engine.paths().clone();
-                let go = Task::perform(async move { solocraft_core::java::install_temurin(&paths, major, sink, "java").await.map_err(ops::err) }, |r| Msg::Set(settings::Msg::JavaInstalled(r)));
+                let go = Task::perform(async move { smcraft_core::java::install_temurin(&paths, major, sink, "java").await.map_err(ops::err) }, |r| Msg::Set(settings::Msg::JavaInstalled(r)));
                 return Task::batch([go, Task::run(rx, Msg::Engine)]);
             }
             Msg::Set(m) => {
@@ -1249,9 +1249,9 @@ impl App {
                             let paths = e.paths().clone();
                             return Task::perform(
                                 tokio::task::spawn_blocking(move || {
-                                    let rp = solocraft_core::packs::list_resourcepacks(&paths, &id);
-                                    let sp = solocraft_core::packs::list_shaderpacks(&paths, &id);
-                                    let mods = solocraft_core::modrinth::list_mod_files_sync(&paths, &id);
+                                    let rp = smcraft_core::packs::list_resourcepacks(&paths, &id);
+                                    let sp = smcraft_core::packs::list_shaderpacks(&paths, &id);
+                                    let mods = smcraft_core::modrinth::list_mod_files_sync(&paths, &id);
                                     (id, rp, sp, mods)
                                 }),
                                 |res| match res {
@@ -1384,7 +1384,7 @@ impl App {
                     self.upd = Upd::Ready { ver, installer: res.installer_path };
                 }
                 Ok(res) => {
-                    if let Some(u) = res.fallback_url.filter(|u| solocraft_core::update::url_allowed(u)) {
+                    if let Some(u) = res.fallback_url.filter(|u| smcraft_core::update::url_allowed(u)) {
                         let _ = open::that(u);
                     }
                     self.upd = Upd::None;

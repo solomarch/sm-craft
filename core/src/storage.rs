@@ -24,10 +24,19 @@ struct Pointer {
 }
 
 fn config_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("SOLOCRAFT_CONFIG_DIR") {
-        return PathBuf::from(d);
+    for env_name in ["SMCRAFT_CONFIG_DIR", "SOLOCRAFT_CONFIG_DIR"] {
+        if let Ok(d) = std::env::var(env_name) {
+            return PathBuf::from(d);
+        }
     }
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("SoloCraft")
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let sm = base.join("SMCraft");
+    let legacy = base.join("SoloCraft");
+    if !sm.exists() && legacy.exists() {
+        legacy
+    } else {
+        sm
+    }
 }
 
 fn pointer_file() -> PathBuf {
@@ -154,14 +163,20 @@ pub fn free_space(path: &Path) -> u64 {
 }
 
 /// The folder SM Craft would really use for a picked folder: the folder itself
-/// when it is empty or already called SoloCraft (the data folder keeps its old name so existing instances stay), otherwise a SoloCraft folder inside it.
+/// when it is empty or already called SMCraft / SoloCraft (so existing instances stay), otherwise an SMCraft folder inside it.
 pub fn normalize_target(picked: &Path) -> PathBuf {
-    let is_named = picked.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("SoloCraft")).unwrap_or(false);
+    let is_named = picked
+        .file_name()
+        .map(|n| {
+            let s = n.to_string_lossy();
+            s.eq_ignore_ascii_case("SMCraft") || s.eq_ignore_ascii_case("SoloCraft")
+        })
+        .unwrap_or(false);
     let empty = picked.is_dir() && std::fs::read_dir(picked).map(|mut r| r.next().is_none()).unwrap_or(false);
     if is_named || empty {
         picked.to_path_buf()
     } else {
-        picked.join("SoloCraft")
+        picked.join("SMCraft")
     }
 }
 
@@ -189,7 +204,7 @@ fn canonical_approx(path: &Path) -> PathBuf {
 
 pub fn validate_target(old: &Path, target: &Path) -> Result<()> {
     if !target.is_absolute() {
-        return Err(anyhow!("Choose a full folder path such as D:\\Games\\SoloCraft"));
+        return Err(anyhow!("Choose a full folder path such as D:\\Games\\SMCraft"));
     }
     let old_canon = canonical_approx(old);
     let target_canon = canonical_approx(target);
@@ -203,7 +218,7 @@ pub fn validate_target(old: &Path, target: &Path) -> Result<()> {
         return Err(anyhow!("{} is not empty. Pick an empty folder or a new one.", target.display()));
     }
     std::fs::create_dir_all(target).with_context(|| format!("cannot create {}", target.display()))?;
-    let probe = target.join(".solocraft-write-test");
+    let probe = target.join(".smcraft-write-test");
     std::fs::write(&probe, b"ok").with_context(|| format!("{} is not writable", target.display()))?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
@@ -412,7 +427,8 @@ mod tests {
     #[test]
     fn target_naming() {
         let base = tmp("name");
-        assert_eq!(normalize_target(&base.join("Games")), base.join("Games").join("SoloCraft"));
+        assert_eq!(normalize_target(&base.join("Games")), base.join("Games").join("SMCraft"));
+        assert_eq!(normalize_target(&base.join("SMCraft")), base.join("SMCraft"));
         assert_eq!(normalize_target(&base.join("SoloCraft")), base.join("SoloCraft"));
         assert_eq!(normalize_target(&base), base);
         std::fs::remove_dir_all(&base).ok();

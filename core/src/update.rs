@@ -71,7 +71,8 @@ fn is_valid_repo(r: &str) -> bool {
 }
 
 pub fn repo() -> String {
-    std::env::var("SOLOCRAFT_REPO")
+    std::env::var("SMCRAFT_REPO")
+        .or_else(|_| std::env::var("SOLOCRAFT_REPO"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| is_valid_repo(s))
@@ -342,7 +343,7 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
         let mut keep_names = std::collections::HashSet::new();
         for a in &rel.assets {
             let Some(safe_jar) = crate::paths::safe_filename(&a.name) else { continue };
-            if safe_jar.starts_with("solocraft-client-")
+            if (safe_jar.starts_with("smcraft-client-") || safe_jar.starts_with("solocraft-client-"))
                 && safe_jar.ends_with(".jar")
                 && !safe_jar.contains("sources")
                 && !safe_jar.contains("-dev")
@@ -360,7 +361,10 @@ pub async fn apply_update(paths: &crate::paths::Paths, current: &str) -> anyhow:
             if let Ok(rd) = std::fs::read_dir(&client_dir) {
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().to_string();
-                    if n.starts_with("solocraft-client-") && n.ends_with(".jar") && !keep_names.contains(&n) {
+                    if (n.starts_with("smcraft-client-") || n.starts_with("solocraft-client-"))
+                        && n.ends_with(".jar")
+                        && !keep_names.contains(&n)
+                    {
                         let _ = std::fs::remove_file(e.path());
                     }
                 }

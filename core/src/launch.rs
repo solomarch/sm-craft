@@ -234,19 +234,36 @@ pub fn build_with_options(
         args.push(format!("-XX:ActiveProcessorCount={cores}"));
     }
     let java_21_plus = v.java_version.as_ref().map(|j| j.major_version >= 21).unwrap_or(false);
+    let java_24_plus = v.java_version.as_ref().map(|j| j.major_version >= 24).unwrap_or(false);
     let is_gc_flag = |a: &str| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC");
     let has_gc = args.iter().any(|a| is_gc_flag(a)) || jvm_raw.iter().any(|a| is_gc_flag(a));
-    if java_21_plus
-        && args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+UseZGC")
-        && !args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+ZGenerational" || a == "-XX:-ZGenerational")
+    let exp_locked = args
+        .iter()
+        .chain(jvm_raw.iter())
+        .any(|a| a == "-XX:-UnlockExperimentalVMOptions");
+    if java_24_plus
+        && !exp_locked
+        && !args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+UseCompactObjectHeaders" || a == "-XX:-UseCompactObjectHeaders")
     {
-        args.push("-XX:+ZGenerational".into());
+        if !args.iter().any(|a| a == "-XX:+UnlockExperimentalVMOptions") {
+            args.push("-XX:+UnlockExperimentalVMOptions".into());
+        }
+        args.push("-XX:+UseCompactObjectHeaders".into());
+    }
+    if java_21_plus && args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+UseZGC") {
+        if !args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+ZGenerational" || a == "-XX:-ZGenerational") {
+            args.push("-XX:+ZGenerational".into());
+        }
+        if !args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+ExplicitGCInvokesConcurrent" || a == "-XX:-ExplicitGCInvokesConcurrent") {
+            args.push("-XX:+ExplicitGCInvokesConcurrent".into());
+        }
+        let custom_xmx = args.iter().skip(2).chain(jvm_raw.iter()).any(|a| a.starts_with("-Xmx"));
+        if !custom_xmx && !has_flag_prefix(&args, "-XX:SoftMaxHeapSize=") && !has_flag_prefix(&jvm_raw, "-XX:SoftMaxHeapSize=") {
+            let soft = (max * 9 / 10).max(min);
+            args.push(format!("-XX:SoftMaxHeapSize={soft}M"));
+        }
     }
     if java_11_plus && !has_gc {
-        let exp_locked = args
-            .iter()
-            .chain(jvm_raw.iter())
-            .any(|a| a == "-XX:-UnlockExperimentalVMOptions");
         let has_young_bounds = has_flag_prefix(&args, "-XX:G1NewSizePercent=")
             || has_flag_prefix(&jvm_raw, "-XX:G1NewSizePercent=")
             || has_flag_prefix(&args, "-XX:G1MaxNewSizePercent=")
@@ -517,5 +534,13 @@ mod tests {
         let l4 = build_with_cpu(&paths, &default_inst, &v_profile, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
         assert!(l4.args.contains(&"-XX:+UseZGC".to_string()));
         assert!(!l4.args.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(l4.args.contains(&"-XX:+ZGenerational".to_string()));
+        assert!(l4.args.contains(&"-XX:+ExplicitGCInvokesConcurrent".to_string()));
+        assert!(l4.args.iter().any(|a| a.starts_with("-XX:SoftMaxHeapSize=")));
+
+        let java24_json = r#"{"id":"1.21.5","type":"release","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":24},"arguments":{"jvm":["-cp","${classpath}"]}}"#;
+        let v24: McVersion = serde_json::from_str(java24_json).unwrap();
+        let l5 = build_with_cpu(&paths, &default_inst, &v24, &plan, &acc, None, Path::new("/n"), Path::new("/g"), 100);
+        assert!(l5.args.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
     }
 }

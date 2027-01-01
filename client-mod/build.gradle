@@ -8,11 +8,11 @@ def vp = new Properties()
 file("versions/${mcv}.properties").withInputStream { vp.load(it) }
 
 version = project.mod_version
-group = 'dev.solocraft'
+group = 'dev.smcraft'
 // -Ptag=1.21.x names the jar for a whole range; -Prange=~1.21 sets the Minecraft versions the jar accepts
 def tag = (project.findProperty('tag') ?: mcv).toString()
 def mcRange = (project.findProperty('range') ?: vp.getProperty('mcrange')).toString()
-base { archivesName = "solocraft-client-${tag}" }
+base { archivesName = "${project.archives_base_name}-${tag}" }
 
 sourceSets {
     main { java { srcDir "src/compat/${vp.getProperty('compat')}/java" } }

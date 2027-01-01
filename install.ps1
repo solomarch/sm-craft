@@ -62,9 +62,12 @@ if ($have -eq $tag -and -not $env:SOLOCRAFT_FORCE) {
 }
 
 # In-game menu mod: one small jar per Minecraft version, picked automatically by the launcher.
-$clientDir = Join-Path $env:APPDATA "SoloCraft\client"
+$dataRoot = Join-Path $env:APPDATA "SMCraft"
+$legacyDataRoot = Join-Path $env:APPDATA "SoloCraft"
+if (-not (Test-Path $dataRoot) -and (Test-Path $legacyDataRoot)) { $dataRoot = $legacyDataRoot }
+$clientDir = Join-Path $dataRoot "client"
 New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
-$jars = @($rel.assets | Where-Object { $_.name -like "solocraft-client-*.jar" -and $_.name -notlike "*-sources.jar" -and $_.name -notlike "*-dev.jar" })
+$jars = @($rel.assets | Where-Object { ($_.name -like "smcraft-client-*.jar" -or $_.name -like "solocraft-client-*.jar") -and $_.name -notlike "*-sources.jar" -and $_.name -notlike "*-dev.jar" })
 $updated = 0
 $keep = @{}
 foreach ($j in $jars) {
@@ -77,14 +80,16 @@ foreach ($j in $jars) {
     }
 }
 if ($jars.Count -gt 0) {
-    Get-ChildItem -Path $clientDir -Filter "solocraft-client-*.jar" -ErrorAction SilentlyContinue | Where-Object { -not $keep.ContainsKey($_.Name) } | Remove-Item -Force -ErrorAction SilentlyContinue
-    $latest121 = Get-ChildItem -Path $clientDir -Filter "solocraft-client-1.21.x-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
-    $instRoot = Join-Path $env:APPDATA "SoloCraft\instances"
+    Get-ChildItem -Path $clientDir -Filter "*.jar" -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "smcraft-client-*.jar" -or $_.Name -like "solocraft-client-*.jar") -and -not $keep.ContainsKey($_.Name) } | Remove-Item -Force -ErrorAction SilentlyContinue
+    $latest121 = Get-ChildItem -Path $clientDir -Filter "*-1.21.x-*.jar" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "smcraft-client-*" -or $_.Name -like "solocraft-client-*" } | Sort-Object Name -Descending | Select-Object -First 1
+    $instRoot = Join-Path $dataRoot "instances"
     if (Test-Path $instRoot) {
         Get-ChildItem -Path $instRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            $m = Join-Path $_.FullName ".minecraft\mods\solocraft-client.jar"
+            $modsDir = Join-Path $_.FullName ".minecraft\mods"
+            $m = Join-Path $modsDir "smcraft-client.jar"
+            $legacyM = Join-Path $modsDir "solocraft-client.jar"
             $metaPath = Join-Path $_.FullName "instance.json"
-            if (-not (Test-Path $m) -or -not (Test-Path $metaPath)) { return }
+            if ((-not (Test-Path $m) -and -not (Test-Path $legacyM)) -or -not (Test-Path $metaPath)) { return }
             try {
                 $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
                 $mcVer = if ($meta.mcVersion) { [string]$meta.mcVersion } elseif ($meta.mc_version) { [string]$meta.mc_version } else { "" }
@@ -92,10 +97,11 @@ if ($jars.Count -gt 0) {
                 $srcJar = if ($mcVer -like "1.21*") {
                     $latest121
                 } else {
-                    Get-ChildItem -Path $clientDir -Filter "solocraft-client-$mcVer-*.jar" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+                    Get-ChildItem -Path $clientDir -Filter "*-$mcVer-*.jar" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "smcraft-client-*" -or $_.Name -like "solocraft-client-*" } | Sort-Object Name -Descending | Select-Object -First 1
                 }
                 if ($srcJar) {
-                    Copy-Item -Path $srcJar.FullName -Destination $m -Force -ErrorAction SilentlyContinue
+                    Copy-Item -Path $srcJar.FullName -Destination $m -Force -ErrorAction Stop
+                    if (Test-Path $legacyM) { Remove-Item -Path $legacyM -Force -ErrorAction SilentlyContinue }
                 }
             } catch {}
         }

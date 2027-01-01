@@ -17,5 +17,5 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.solocraft-core]
+[profile.dev.package.smcraft-core]
 opt-level = 2

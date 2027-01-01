@@ -5,11 +5,11 @@ use iced::widget::{
     button, checkbox, column, container, pick_list, row, scrollable, text, text_input, Space, Stack,
 };
 use iced::{Color, Element, Fill, Length, Task};
-use solocraft_core::modrinth::{self, SearchHit, SearchQuery};
-use solocraft_core::server::{
+use smcraft_core::modrinth::{self, SearchHit, SearchQuery};
+use smcraft_core::server::{
     self, InternetInfo, ServerAddon, ServerConfig, ServerEntry, ServerHost,
 };
-use solocraft_core::Engine;
+use smcraft_core::Engine;
 use std::sync::Arc;
 
 const SOFTWARE: [&str; 4] = ["paper", "purpur", "fabric", "vanilla"];

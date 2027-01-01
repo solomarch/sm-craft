@@ -3,10 +3,10 @@ use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress, Settings};
-use solocraft_core::modrinth::{SearchQuery, VersionMigrationPlan};
-use solocraft_core::{curseforge, install, java, launch, loaders, modrinth, storage, versions, Engine};
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress, Settings};
+use smcraft_core::modrinth::{SearchQuery, VersionMigrationPlan};
+use smcraft_core::{curseforge, install, java, launch, loaders, modrinth, storage, versions, Engine};
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -86,7 +86,7 @@ fn engine() -> Result<&'static Arc<Engine>, String> {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_init(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_init(
     mut env: JNIEnv,
     _cls: JClass,
     data_dir: JString,
@@ -121,7 +121,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_init(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listInstances(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_listInstances(
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
@@ -129,7 +129,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listInstances(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_createInstance(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_createInstance(
     mut env: JNIEnv,
     _cls: JClass,
     name: JString,
@@ -164,7 +164,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_createInstance(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_deleteInstance(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_deleteInstance(
     mut env: JNIEnv,
     _cls: JClass,
     id: JString,
@@ -176,7 +176,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_deleteInstance(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listVersions(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_listVersions(
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
@@ -190,7 +190,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listVersions(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listMods(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_listMods(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -206,7 +206,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listMods(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_setModEnabled(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_setModEnabled(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -223,7 +223,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_setModEnabled(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_removeMod(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_removeMod(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -238,7 +238,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_removeMod(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_searchMods(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_searchMods(
     mut env: JNIEnv,
     _cls: JClass,
     source: JString,
@@ -278,7 +278,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_searchMods(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_installMod(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_installMod(
     mut env: JNIEnv,
     _cls: JClass,
     source: JString,
@@ -308,7 +308,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_installMod(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_planVersionChange(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_planVersionChange(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -328,7 +328,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_planVersionChange(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_applyVersionChange(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_applyVersionChange(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -385,7 +385,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_applyVersionChange
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listAccounts(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_listAccounts(
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
@@ -393,7 +393,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_listAccounts(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_addOfflineAccount(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_addOfflineAccount(
     mut env: JNIEnv,
     _cls: JClass,
     username: JString,
@@ -405,7 +405,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_addOfflineAccount(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_setActiveAccount(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_setActiveAccount(
     mut env: JNIEnv,
     _cls: JClass,
     id: JString,
@@ -417,7 +417,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_setActiveAccount(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_getSettings(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_getSettings(
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
@@ -425,7 +425,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_getSettings(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_saveSettings(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_saveSettings(
     mut env: JNIEnv,
     _cls: JClass,
     json: JString,
@@ -439,7 +439,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_saveSettings(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_storageUsage(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_storageUsage(
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
@@ -465,7 +465,7 @@ struct AndroidLaunchSpec {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_prepareLaunch(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_prepareLaunch(
     mut env: JNIEnv,
     _cls: JClass,
     inst_id: JString,
@@ -527,7 +527,7 @@ static LAST_INPUT: std::sync::Mutex<(i32, i32, f32, f32, bool)> = std::sync::Mut
 static JVM_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSetSurface(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeSetSurface(
     mut env: JNIEnv,
     _cls: JClass,
     surface: jni::objects::JObject,
@@ -550,7 +550,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSetSurface(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeSendInput(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeSendInput(
     _env: JNIEnv,
     _cls: JClass,
     kind: jint,
@@ -575,7 +575,7 @@ struct LaunchPayload {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeIsJvmRunning(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeIsJvmRunning(
     _env: JNIEnv,
     _cls: JClass,
 ) -> jboolean {
@@ -590,7 +590,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeIsJvmRunning
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeLaunchJvm(
     mut env: JNIEnv,
     _cls: JClass,
     runtime_dir: JString,
@@ -754,7 +754,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeLaunchJvm(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeDownloadRuntime(
+pub extern "system" fn Java_dev_smcraft_mobile_NativeBridge_nativeDownloadRuntime(
     mut env: JNIEnv,
     _cls: JClass,
     abi: JString,
@@ -805,7 +805,7 @@ pub extern "system" fn Java_dev_solocraft_mobile_NativeBridge_nativeDownloadRunt
         let dl_res = runtime.block_on(async {
             use tokio::io::AsyncWriteExt;
             let client = reqwest::Client::builder()
-                .user_agent("SMCraft-Android/1.8.13")
+                .user_agent("SMCraft-Android/1.8.14")
                 .connect_timeout(std::time::Duration::from_secs(12))
                 .read_timeout(std::time::Duration::from_secs(25))
                 .timeout(std::time::Duration::from_secs(300))

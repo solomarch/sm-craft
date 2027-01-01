@@ -1,6 +1,6 @@
 //! Runs the whole Microsoft -> Xbox -> XSTS -> Minecraft chain against a local fake server.
 
-use solocraft_core::{msauth, Engine};
+use smcraft_core::{msauth, Engine};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

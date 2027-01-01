@@ -200,7 +200,7 @@ pub fn set_knob_shape(shape: &str) {
 }
 
 /// Locks the bold, classy Black + Pure White crystal glass theme (zero blue, zero frost).
-pub fn apply_settings(_s: &solocraft_core::models::Settings) {
+pub fn apply_settings(_s: &smcraft_core::models::Settings) {
     IS_DAYLIGHT.store(false, Ordering::Relaxed);
     set_accent(PURE_WHITE_HEX);
     set_glass_glow(PURE_WHITE_HEX);

@@ -4158,15 +4158,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "smcraft-core"
+version = "1.8.14"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "flate2",
+ "fs4",
+ "futures",
+ "hex",
+ "md-5",
+ "once_cell",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tar",
+ "tokio",
+ "uuid",
+ "walkdir",
+ "winreg",
+ "zip",
+]
+
+[[package]]
 name = "smcraft-ui"
-version = "1.8.13"
+version = "1.8.14"
 dependencies = [
  "dirs",
  "iced",
  "image",
  "open",
  "rfd",
- "solocraft-core",
+ "smcraft-core",
  "tokio",
 ]
 
@@ -4281,33 +4308,6 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "x11rb",
-]
-
-[[package]]
-name = "solocraft-core"
-version = "1.8.13"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "flate2",
- "fs4",
- "futures",
- "hex",
- "md-5",
- "once_cell",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "tar",
- "tokio",
- "uuid",
- "walkdir",
- "winreg",
- "zip",
 ]
 
 [[package]]

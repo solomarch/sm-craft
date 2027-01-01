@@ -4,11 +4,11 @@ use crate::{icons, theme};
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, image, pick_list, row, scrollable, text, text_input, toggler, Space};
 use iced::{Color, Element, Fill, Task};
-use solocraft_core::booster::{self, BoostReport};
-use solocraft_core::clientmod;
-use solocraft_core::models::Instance;
-use solocraft_core::modrinth::{self, ModEntry, ModUpdate, PlannedMod, SearchHit, SearchQuery, SearchResult};
-use solocraft_core::Engine;
+use smcraft_core::booster::{self, BoostReport};
+use smcraft_core::clientmod;
+use smcraft_core::models::Instance;
+use smcraft_core::modrinth::{self, ModEntry, ModUpdate, PlannedMod, SearchHit, SearchQuery, SearchResult};
+use smcraft_core::Engine;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -97,7 +97,7 @@ fn short(n: u64) -> String {
 }
 
 impl State {
-    pub fn install_fps_with(&mut self, engine: &Arc<Engine>, sink: Arc<dyn solocraft_core::events::EventSink>) -> Task<Msg> {
+    pub fn install_fps_with(&mut self, engine: &Arc<Engine>, sink: Arc<dyn smcraft_core::events::EventSink>) -> Task<Msg> {
         if self.busy.is_some() {
             return Task::none();
         }
@@ -190,7 +190,7 @@ impl State {
             .map(|(k, url)| {
                 Task::perform(
                     async move {
-                        let r = solocraft_core::download::client().get(&url).send().await.ok()?;
+                        let r = smcraft_core::download::client().get(&url).send().await.ok()?;
                         if r.content_length().is_some_and(|n| n > MAX_ICON_BYTES as u64) {
                             return None;
                         }
@@ -222,7 +222,7 @@ impl State {
         };
         let (curse, e) = (s.curse, engine.clone());
         Task::perform(
-            async move { if curse { solocraft_core::curseforge::search(&e.store, &q).await.map_err(ops::err) } else { modrinth::search(&q).await.map_err(ops::err) } },
+            async move { if curse { smcraft_core::curseforge::search(&e.store, &q).await.map_err(ops::err) } else { modrinth::search(&q).await.map_err(ops::err) } },
             move |r| Msg::Hits(gen, append, r),
         )
     }
@@ -453,7 +453,7 @@ impl State {
                 let sink = crate::sink();
                 return Task::perform(
                     async move {
-                        if curse { solocraft_core::curseforge::install_mod(&e.store, &inst, &pid, &*sink).await.map_err(ops::err) } else { modrinth::install_mod(e.paths(), &inst, &pid, &*sink).await.map_err(ops::err) }
+                        if curse { smcraft_core::curseforge::install_mod(&e.store, &inst, &pid, &*sink).await.map_err(ops::err) } else { modrinth::install_mod(e.paths(), &inst, &pid, &*sink).await.map_err(ops::err) }
                     },
                     Msg::ModInstalled,
                 );

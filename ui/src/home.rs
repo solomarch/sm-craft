@@ -5,9 +5,9 @@ use crate::{icons, theme, Run};
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, image, mouse_area, responsive, row, scrollable, slider, text, Space, Stack};
 use iced::{Color, ContentFit, Element, Fill, Length, Rectangle, Task};
-use solocraft_core::home::{self, SkinInfo};
-use solocraft_core::models::{Account, Instance};
-use solocraft_core::Engine;
+use smcraft_core::home::{self, SkinInfo};
+use smcraft_core::models::{Account, Instance};
+use smcraft_core::Engine;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -83,7 +83,7 @@ impl State {
     }
 
     pub fn new(engine: &Engine, companion: &mut CompanionState, logo_handle: Handle) -> (Self, Task<Msg>) {
-        let host_gb = (solocraft_core::booster::host_ram_mb() as f32 / 1024.0).floor().max(16.0);
+        let host_gb = (smcraft_core::booster::host_ram_mb() as f32 / 1024.0).floor().max(16.0);
         let mut s = State {
             account: None,
             custom_skin: false,

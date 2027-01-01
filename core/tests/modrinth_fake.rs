@@ -2,9 +2,9 @@
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha512;
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress};
-use solocraft_core::{modrinth, Engine};
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress};
+use smcraft_core::{modrinth, Engine};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 

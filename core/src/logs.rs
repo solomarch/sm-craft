@@ -154,9 +154,64 @@ pub fn read_log(paths: &Paths, id: &str, kind: &str, name: &str) -> Result<Strin
     Ok(if truncated { format!("… (showing the last {} KB)\n{text}", MAX_BYTES / 1024) } else { text })
 }
 
+/// Redacts local OS usernames and auth tokens before sharing a log externally.
+pub fn redact_log(text: &str) -> String {
+    static RE_USER_WIN: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)([A-Za-z]:\\Users\\)([^\\\r\n]+)").unwrap());
+    static RE_USER_UNIX: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"(/(?:home|Users)/)([^/\r\n]+)").unwrap());
+    static RE_TOKEN_ARG: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)(--accessToken\s+|Bearer\s+|Session ID is\s+|access_token=)([^\s&]+)").unwrap());
+    static RE_MC_USER: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)(Setting user:\s*)([^\s\r\n]+)").unwrap());
+
+    let s = RE_USER_WIN.replace_all(text, "${1}<USER>");
+    let s = RE_USER_UNIX.replace_all(&s, "${1}<USER>");
+    let s = RE_MC_USER.replace_all(&s, "${1}<PLAYER>");
+    RE_TOKEN_ARG.replace_all(&s, "${1}[REDACTED]").into_owned()
+}
+
+/// Redacts sensitive data and uploads the log to `https://api.mclo.gs/1/log`, returning the share URL.
+pub async fn upload_mclogs(text: &str) -> Result<String> {
+    let redacted = redact_log(text);
+    if redacted.trim().is_empty() {
+        return Err(anyhow!("Log is empty"));
+    }
+    let resp = crate::download::client()
+        .post("https://api.mclo.gs/1/log")
+        .form(&[("content", redacted.as_str())])
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await?;
+    if !status.is_success() || !body.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let err = body.get("error").and_then(|v| v.as_str()).unwrap_or("upload failed");
+        return Err(anyhow!("mclogs upload failed ({status}): {err}"));
+    }
+    body.get("url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("mclogs response missing URL"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_log_strips_users_and_tokens() {
+        let raw = "Setting user: StevePlayer\nOpening C:\\Users\\Alice\\AppData and /home/bob/.local --accessToken secret123 Bearer tok456";
+        let out = redact_log(raw);
+        assert!(!out.contains("StevePlayer"));
+        assert!(!out.contains("Alice"));
+        assert!(!out.contains("bob"));
+        assert!(!out.contains("secret123"));
+        assert!(!out.contains("tok456"));
+        assert!(out.contains("<PLAYER>"));
+        assert!(out.contains("<USER>"));
+        assert!(out.contains("[REDACTED]"));
+    }
 
     #[test]
     fn lists_and_reads_logs_safely() {

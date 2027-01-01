@@ -8,11 +8,15 @@ REPO="${SOLOCRAFT_REPO:-${SMCRAFT_REPO:-solomarch/sm-craft}}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_DIR="$DATA_HOME/solocraft-launcher"
 BIN_DIR="$HOME/.local/bin"
-CLIENT_DIR="$DATA_HOME/SoloCraft/client"   # where the launcher looks for the in-game mod jars
+DATA_ROOT="$DATA_HOME/SMCraft"
+if [ ! -d "$DATA_ROOT" ] && [ -d "$DATA_HOME/SoloCraft" ]; then
+  DATA_ROOT="$DATA_HOME/SoloCraft"
+fi
+CLIENT_DIR="$DATA_ROOT/client"   # where the launcher looks for the in-game mod jars
 APPIMAGE="$INSTALL_DIR/SM-Craft-Launcher.AppImage"
 
 cleanup_parts() {
-  rm -f "$APPIMAGE.part" "$CLIENT_DIR"/solocraft-client-*.jar.part
+  rm -f "$APPIMAGE.part" "$CLIENT_DIR"/smcraft-client-*.jar.part "$CLIENT_DIR"/solocraft-client-*.jar.part
 }
 trap cleanup_parts EXIT INT TERM
 
@@ -26,8 +30,8 @@ if [ "${1:-}" = "--uninstall" ] || [ "${SOLOCRAFT_UNINSTALL:-}" = "1" ]; then
   fi
   rm -rf "$INSTALL_DIR"
   rm -f "$BIN_DIR/solocraft" "$DATA_HOME/applications/solocraft-launcher.desktop"
-  rm -f "$CLIENT_DIR"/solocraft-client-*.jar "$CLIENT_DIR"/solocraft-client-*.jar.part
-  find "$DATA_HOME/SoloCraft/instances" -maxdepth 3 -path "*/.minecraft/mods/solocraft-client.jar*" -delete 2>/dev/null || true
+  rm -f "$CLIENT_DIR"/smcraft-client-*.jar "$CLIENT_DIR"/smcraft-client-*.jar.part "$CLIENT_DIR"/solocraft-client-*.jar "$CLIENT_DIR"/solocraft-client-*.jar.part
+  find "$DATA_ROOT/instances" -maxdepth 3 \( -path "*/.minecraft/mods/smcraft-client.jar*" -o -path "*/.minecraft/mods/solocraft-client.jar*" \) -delete 2>/dev/null || true
   echo "Uninstalled SM Craft launcher and removed SM Craft Client jars."
   exit 0
 fi
@@ -79,7 +83,7 @@ fi
 # In-game menu mod: one small jar per Minecraft version, picked automatically by the launcher.
 count=0
 keep_names=""
-for u in $(printf '%s\n' "$urls" | grep '/solocraft-client-.*\.jar$' || true); do
+for u in $(printf '%s\n' "$urls" | grep -E '/(smcraft|solocraft)-client-.*\.jar$' || true); do
   b="$(basename "$u")"
   keep_names="$keep_names|$b"
   f="$CLIENT_DIR/$b"
@@ -91,7 +95,7 @@ for u in $(printf '%s\n' "$urls" | grep '/solocraft-client-.*\.jar$' || true); d
   fi
 done
 if [ -n "$keep_names" ]; then
-  for existing in "$CLIENT_DIR"/solocraft-client-*.jar; do
+  for existing in "$CLIENT_DIR"/smcraft-client-*.jar "$CLIENT_DIR"/solocraft-client-*.jar; do
     [ -e "$existing" ] || continue
     case "$keep_names|" in
       *"|$(basename "$existing")|"*) ;;
@@ -99,22 +103,26 @@ if [ -n "$keep_names" ]; then
     esac
   done
   # Refresh installed client mod copies only when the instance's mcVersion matches an available jar
-  if [ -d "$DATA_HOME/SoloCraft/instances" ]; then
-    latest_121="$(ls -1 "$CLIENT_DIR"/solocraft-client-1.21.x-*.jar 2>/dev/null | sort -V | tail -n1 || true)"
-    for d in "$DATA_HOME/SoloCraft/instances"/*/; do
+  if [ -d "$DATA_ROOT/instances" ]; then
+    latest_121="$(ls -1 "$CLIENT_DIR"/smcraft-client-1.21.x-*.jar "$CLIENT_DIR"/solocraft-client-1.21.x-*.jar 2>/dev/null | sort -V | tail -n1 || true)"
+    for d in "$DATA_ROOT/instances"/*/; do
       [ -d "$d" ] || continue
-      m="$d/.minecraft/mods/solocraft-client.jar"
+      mods_dir="$d/.minecraft/mods"
+      m="$mods_dir/smcraft-client.jar"
+      legacy_m="$mods_dir/solocraft-client.jar"
       meta="$d/instance.json"
-      [ -f "$m" ] && [ -f "$meta" ] || continue
+      ( [ -f "$m" ] || [ -f "$legacy_m" ] ) && [ -f "$meta" ] || continue
       mc_ver="$(grep -m1 -E '"(mcVersion|mc_version)"' "$meta" | sed -E 's/.*"(mcVersion|mc_version)"[[:space:]]*:[[:space:]]*"([^"]+)".*/\2/' || true)"
       [ -n "$mc_ver" ] || continue
       src_jar=""
       case "$mc_ver" in
         1.21*) src_jar="$latest_121" ;;
-        *) src_jar="$(ls -1 "$CLIENT_DIR"/solocraft-client-"${mc_ver}"-*.jar 2>/dev/null | sort -V | tail -n1 || true)" ;;
+        *) src_jar="$(ls -1 "$CLIENT_DIR"/smcraft-client-"${mc_ver}"-*.jar "$CLIENT_DIR"/solocraft-client-"${mc_ver}"-*.jar 2>/dev/null | sort -V | tail -n1 || true)" ;;
       esac
       if [ -n "$src_jar" ] && [ -f "$src_jar" ]; then
-        cp -f "$src_jar" "$m" 2>/dev/null || true
+        if cp -f "$src_jar" "$m" 2>/dev/null; then
+          rm -f "$legacy_m" 2>/dev/null || true
+        fi
       fi
     done
   fi

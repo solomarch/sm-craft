@@ -227,7 +227,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for f in build/libs/solocraft-client-*.jar; do
+          for f in build/libs/smcraft-client-*.jar; do
             [ -e "$f" ] || continue
             case "$f" in *-dev.jar|*-sources.jar) continue;; esac
             gh release upload "${{ github.ref_name }}" "$f" --clobber --repo "${{ github.repository }}"

@@ -27,7 +27,9 @@ pub struct MapEntry {
 
 /// Reads the online list. A missing or broken list is not an error: it just means "no maps listed".
 pub async fn list_online() -> Vec<MapEntry> {
-    let url = std::env::var("SOLOCRAFT_MAPS_URL").unwrap_or_else(|_| DEFAULT_MANIFEST.to_string());
+    let url = std::env::var("SMCRAFT_MAPS_URL")
+        .or_else(|_| std::env::var("SOLOCRAFT_MAPS_URL"))
+        .unwrap_or_else(|_| DEFAULT_MANIFEST.to_string());
     let Ok(resp) = client().get(&url).timeout(std::time::Duration::from_secs(15)).send().await else {
         return Vec::new();
     };

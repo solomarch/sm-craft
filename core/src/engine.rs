@@ -252,6 +252,13 @@ impl Engine {
                 log_info(&*sink, id, "[SM Craft] Updated SM Craft Client to the newest build".to_string());
             }
         }
+        for warn in crate::modrinth::screen_mods(&paths, id) {
+            sink.log(LogLine {
+                instance_id: id.to_string(),
+                level: "warn".into(),
+                text: format!("[SM Craft] {warn}"),
+            });
+        }
         emit_state(&*sink, id, "preparing", "Reading version data");
         let (version, loader_ver) = loaders::load_effective_version(&paths, &inst).await?;
         if !loader_ver.is_empty() {

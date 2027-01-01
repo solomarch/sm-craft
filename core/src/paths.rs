@@ -15,9 +15,14 @@ impl Paths {
     }
 
     pub fn default_root() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("SoloCraft")
+        let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+        let sm = base.join("SMCraft");
+        let legacy = base.join("SoloCraft");
+        if !sm.exists() && legacy.exists() {
+            legacy
+        } else {
+            sm
+        }
     }
 
     pub fn instances(&self) -> PathBuf {

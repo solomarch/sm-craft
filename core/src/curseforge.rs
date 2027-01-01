@@ -69,7 +69,7 @@ fn download_url_allowed(url: &str) -> bool {
 }
 
 pub fn resolve_api_key(store: Option<&Store>) -> Result<String> {
-    for env_name in ["SOLOCRAFT_CURSEFORGE_KEY", "CURSEFORGE_API_KEY"] {
+    for env_name in ["SMCRAFT_CURSEFORGE_KEY", "SOLOCRAFT_CURSEFORGE_KEY", "CURSEFORGE_API_KEY"] {
         if let Ok(v) = std::env::var(env_name) {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
@@ -84,7 +84,7 @@ pub fn resolve_api_key(store: Option<&Store>) -> Result<String> {
             return Ok(trimmed.to_string());
         }
     }
-    if let Some(baked) = option_env!("SOLOCRAFT_CURSEFORGE_KEY") {
+    if let Some(baked) = option_env!("SMCRAFT_CURSEFORGE_KEY").or(option_env!("SOLOCRAFT_CURSEFORGE_KEY")) {
         let trimmed = baked.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());

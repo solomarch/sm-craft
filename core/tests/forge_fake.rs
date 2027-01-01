@@ -1,8 +1,8 @@
 //! Runs a tiny fake "installer" jar through the same code path used for the
 //! real Forge/NeoForge installers (needs a JDK; skipped when javac is absent).
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress};
-use solocraft_core::{forge, Paths};
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress};
+use smcraft_core::{forge, Paths};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -90,10 +90,10 @@ async fn prism_zip_imports_into_instance() {
     z.start_file("Pack/.minecraft/../evil.txt", o).unwrap();
     z.write_all(b"no").unwrap();
     z.finish().unwrap();
-    let store = solocraft_core::Store::new(Paths::new(base.join("root")));
+    let store = smcraft_core::Store::new(Paths::new(base.join("root")));
     store.paths.ensure_base().unwrap();
     let sink = Sink(Mutex::new(vec![]));
-    let inst = solocraft_core::import::import_file(&store, &zp, None, "", &sink, "t").await.unwrap();
+    let inst = smcraft_core::import::import_file(&store, &zp, None, "", &sink, "t").await.unwrap();
     assert_eq!(inst.name, "Imported Pack");
     assert_eq!(inst.loader, "fabric");
     assert_eq!(inst.loader_version, "0.15.11");

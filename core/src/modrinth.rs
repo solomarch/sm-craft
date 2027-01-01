@@ -1775,4 +1775,86 @@ mod tests {
         assert!(list_mod_files_sync(&paths, "pack").is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn screen_mods_flags_duplicates_and_bad_mods() {
+        let base = std::env::temp_dir().join(format!("smcraft-screen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = Paths::new(base.clone());
+        let mods = mods_dir(&paths, "pack");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("sodium-fabric-0.5.8.jar"), b"x").unwrap();
+        std::fs::write(mods.join("sodium-fabric-0.6.0.jar"), b"x").unwrap();
+        std::fs::write(mods.join("OptiFine_1.20.1.jar"), b"x").unwrap();
+        let w = screen_mods(&paths, "pack");
+        assert!(w.iter().any(|s| s.contains("Duplicate/shadowed")));
+        assert!(w.iter().any(|s| s.contains("OptiFine")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Pre-launch mod screening: flags duplicate/shadowed jars and known laggy/conflicting mods.
+pub fn screen_mods(paths: &Paths, id: &str) -> Vec<String> {
+    let dir = mods_dir(paths, id);
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut jars: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            (n.ends_with(".jar") && e.path().is_file()).then_some(n)
+        })
+        .collect();
+    jars.sort();
+    let mut warnings = Vec::new();
+    let mut by_base: HashMap<String, Vec<String>> = HashMap::new();
+    let mut has_sodium = false;
+    let mut has_ferrite = false;
+    let mut has_starlight = false;
+    for j in &jars {
+        let lower = j.to_ascii_lowercase();
+        if lower.contains("sodium") || lower.contains("embeddium") {
+            has_sodium = true;
+        }
+        if lower.contains("ferrite") {
+            has_ferrite = true;
+        }
+        if lower.contains("starlight") || lower.contains("scalpel") {
+            has_starlight = true;
+        }
+        let stem = lower.strip_suffix(".jar").unwrap_or(&lower);
+        let base = stem
+            .split(['-', '_'])
+            .take_while(|seg| !seg.chars().next().is_some_and(|c| c.is_ascii_digit()) && !seg.starts_with("mc1."))
+            .collect::<Vec<_>>()
+            .join("-");
+        let key = if base.is_empty() { stem.to_string() } else { base };
+        by_base.entry(key).or_default().push(j.clone());
+    }
+    for (base, files) in by_base {
+        if files.len() > 1 {
+            warnings.push(format!("Duplicate/shadowed mod '{base}': {}", files.join(", ")));
+        }
+    }
+    const BAD_MODS: [(&str, &str); 5] = [
+        ("performant", "Performant is known to cause chunk/AI bugs on modern MC"),
+        ("betterfps", "BetterFPS causes rendering glitches and hurts modern FPS"),
+        ("smoothfont", "SmoothFont adds heavy CPU overhead per frame"),
+        ("fastcraft", "FastCraft is obsolete and incompatible with modern loaders"),
+        ("optifine", "OptiFine conflicts with Sodium/Embeddium and modern Fabric mods"),
+    ];
+    for j in &jars {
+        let lower = j.to_ascii_lowercase();
+        for (needle, reason) in BAD_MODS {
+            if lower.contains(needle) && (needle != "optifine" || has_sodium) {
+                warnings.push(format!("Mod warning ({j}): {reason}"));
+            }
+        }
+        if has_ferrite && lower.contains("foamfix") {
+            warnings.push(format!("Redundant mod ({j}): FoamFix overlaps with FerriteCore"));
+        }
+        if has_starlight && lower.contains("phosphor") {
+            warnings.push(format!("Redundant mod ({j}): Phosphor is superseded by Starlight"));
+        }
+    }
+    warnings
 }

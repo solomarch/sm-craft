@@ -1,3 +1,4 @@
+pub mod bisect;
 pub mod booster;
 pub mod clientmod;
 pub mod curseforge;

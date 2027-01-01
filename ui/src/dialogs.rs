@@ -5,9 +5,9 @@ use crate::{icons, theme};
 use iced::widget::image::Handle;
 use iced::widget::{button, checkbox, column, container, image, pick_list, row, scrollable, text, text_input, Space};
 use iced::{Element, Fill, Task};
-use solocraft_core::modrinth::{self, SearchHit, SearchQuery, SearchResult};
-use solocraft_core::scan::{self, Found, ImportOpts};
-use solocraft_core::Engine;
+use smcraft_core::modrinth::{self, SearchHit, SearchQuery, SearchResult};
+use smcraft_core::scan::{self, Found, ImportOpts};
+use smcraft_core::Engine;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -274,7 +274,7 @@ pub enum PMsg {
     Hits(u32, Res<SearchResult>),
     Icon(String, Option<Vec<u8>>),
     Install(String, String),
-    Installed(Res<solocraft_core::models::Instance>),
+    Installed(Res<smcraft_core::models::Instance>),
 }
 
 pub enum POut {
@@ -314,7 +314,7 @@ impl Packs {
         let (curse, e) = (self.curse, engine.clone());
         Task::perform(
             async move {
-                if curse { solocraft_core::curseforge::search(&e.store, &q).await.map_err(ops::err) } else { modrinth::search(&q).await.map_err(ops::err) }
+                if curse { smcraft_core::curseforge::search(&e.store, &q).await.map_err(ops::err) } else { modrinth::search(&q).await.map_err(ops::err) }
             },
             move |r| PMsg::Hits(gen, r),
         )
@@ -362,7 +362,7 @@ impl Packs {
                             .map(|(pid, url)| {
                                 Task::perform(
                                     async move {
-                                        let r = solocraft_core::download::client().get(&url).send().await.ok()?;
+                                        let r = smcraft_core::download::client().get(&url).send().await.ok()?;
                                         if r.content_length().is_some_and(|n| n > MAX_ICON_BYTES as u64) {
                                             return None;
                                         }
@@ -409,7 +409,7 @@ impl Packs {
                     Task::perform(
                         async move {
                             if curse {
-                                solocraft_core::curseforge::install_modpack(&e.store, &pid, None, None, &g, &*sink).await.map_err(ops::err)
+                                smcraft_core::curseforge::install_modpack(&e.store, &pid, None, None, &g, &*sink).await.map_err(ops::err)
                             } else {
                                 modrinth::install_modpack(&e.store, &pid, None, None, &g, &*sink).await.map_err(ops::err)
                             }
@@ -589,7 +589,7 @@ pub enum IMsg {
     Browse,
     Picked(Option<PathBuf>),
     Go,
-    Done(Res<solocraft_core::models::Instance>),
+    Done(Res<smcraft_core::models::Instance>),
 }
 
 impl ImportTab {
@@ -651,7 +651,7 @@ impl ImportTab {
                 let sink = crate::sink();
                 return (
                     Task::perform(
-                        async move { solocraft_core::import::import_file(&e.store, &p, Some(n.as_str()).filter(|s| !s.is_empty()), &g, &*sink, "import").await.map_err(ops::err) },
+                        async move { smcraft_core::import::import_file(&e.store, &p, Some(n.as_str()).filter(|s| !s.is_empty()), &g, &*sink, "import").await.map_err(ops::err) },
                         IMsg::Done,
                     ),
                     None,

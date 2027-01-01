@@ -35,7 +35,7 @@ struct Endpoints {
 fn endpoints() -> Endpoints {
     // SOLOCRAFT_AUTH_TEST_BASE lets the automated tests talk to a local fake server,
     // strictly restricted to loopback HTTP hosts so tokens can never be redirected externally.
-    if let Ok(b) = std::env::var("SOLOCRAFT_AUTH_TEST_BASE") {
+    if let Ok(b) = std::env::var("SMCRAFT_AUTH_TEST_BASE").or_else(|_| std::env::var("SOLOCRAFT_AUTH_TEST_BASE")) {
         let b = b.trim().trim_end_matches('/');
         if crate::paths::url_matches_host(b, &[], true) {
             return Endpoints {
@@ -657,7 +657,7 @@ pub async fn ensure_token(store: &Store, acc: &Account) -> Result<(String, McSes
 
 /// Client ID baked in at build time (`SOLOCRAFT_MS_CLIENT_ID=... cargo build`).
 pub fn builtin_client_id() -> &'static str {
-    match option_env!("SOLOCRAFT_MS_CLIENT_ID") {
+    match option_env!("SMCRAFT_MS_CLIENT_ID").or(option_env!("SOLOCRAFT_MS_CLIENT_ID")) {
         Some(v) if !v.trim().is_empty() => v,
         _ => DEFAULT_CLIENT_ID,
     }

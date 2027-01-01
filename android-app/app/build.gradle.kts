@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "dev.solocraft.mobile"
+    namespace = "dev.smcraft.mobile"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.solocraft.mobile"
+        applicationId = "dev.smcraft.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1813
-        versionName = "1.8.13"
+        versionCode = 1814
+        versionName = "1.8.14"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

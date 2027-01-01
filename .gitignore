@@ -12,6 +12,7 @@ client-mod/versions/*.properties
 releases/
 *.jar
 !client-mod/gradle/wrapper/gradle-wrapper.jar
+!core/assets/smcraft-client-1.21.x.jar
 
 # never commit accounts or tokens
 ms_secrets.json

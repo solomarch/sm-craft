@@ -3,12 +3,12 @@ use crate::ops::{self, Item, Res};
 use crate::{icons, liquid, theme};
 use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler, Space};
 use iced::{Element, Fill, Task};
-use solocraft_core::booster::{self, Hardware, SystemReport, Tier};
-use solocraft_core::models::{AccountStore, JavaInstall, Settings};
-use solocraft_core::storage::{DriveInfo, UsageItem};
-use solocraft_core::update::UpdateInfo;
-use solocraft_core::msauth::{self, DeviceCode, PkceSession};
-use solocraft_core::{java, Engine};
+use smcraft_core::booster::{self, Hardware, SystemReport, Tier};
+use smcraft_core::models::{AccountStore, JavaInstall, Settings};
+use smcraft_core::storage::{DriveInfo, UsageItem};
+use smcraft_core::update::UpdateInfo;
+use smcraft_core::msauth::{self, DeviceCode, PkceSession};
+use smcraft_core::{java, Engine};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -297,9 +297,9 @@ impl State {
         let root = paths.root.clone();
         let t = Task::batch([
             Task::perform(async move { java::detect_installs(&paths).await }, Msg::JavaList),
-            Task::perform(async move { tokio::task::spawn_blocking(move || solocraft_core::storage::usage(&root)).await.unwrap_or_default() }, Msg::Usage),
-            Task::perform(async { tokio::task::spawn_blocking(solocraft_core::storage::list_drives).await.unwrap_or_default() }, Msg::Drives),
-            Task::perform(async { solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdRes),
+            Task::perform(async move { tokio::task::spawn_blocking(move || smcraft_core::storage::usage(&root)).await.unwrap_or_default() }, Msg::Usage),
+            Task::perform(async { tokio::task::spawn_blocking(smcraft_core::storage::list_drives).await.unwrap_or_default() }, Msg::Drives),
+            Task::perform(async { smcraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdRes),
         ]);
         (st, t)
     }
@@ -624,7 +624,7 @@ impl State {
                     return Task::none();
                 }
                 let old = engine.paths().root.clone();
-                let target = solocraft_core::storage::normalize_target(&std::path::PathBuf::from(self.spath.trim()));
+                let target = smcraft_core::storage::normalize_target(&std::path::PathBuf::from(self.spath.trim()));
                 if let Some(e) = self.preview_error(engine) {
                     self.note = Some(Err(e));
                     return Task::none();
@@ -633,7 +633,7 @@ impl State {
                 return Task::perform(
                     async move {
                         let t2 = target.clone();
-                        tokio::task::spawn_blocking(move || solocraft_core::storage::move_data(&old, &t2, &|_, _| {}).map(|_| t2.to_string_lossy().to_string()).map_err(ops::err)).await.map_err(ops::err)?
+                        tokio::task::spawn_blocking(move || smcraft_core::storage::move_data(&old, &t2, &|_, _| {}).map(|_| t2.to_string_lossy().to_string()).map_err(ops::err)).await.map_err(ops::err)?
                     },
                     Msg::StoreMoved,
                 );
@@ -728,7 +728,7 @@ impl State {
             }
             Msg::CheckUpd => {
                 self.upd_busy = true;
-                return Task::perform(async { solocraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdRes);
+                return Task::perform(async { smcraft_core::update::check(env!("CARGO_PKG_VERSION")).await.map_err(ops::err) }, Msg::UpdRes);
             }
             Msg::UpdRes(r) => {
                 self.upd_busy = false;
@@ -737,15 +737,15 @@ impl State {
             Msg::OpenUpdate => {
                 if let Some(Ok(u)) = &self.upd {
                     let url = if u.download_url.is_empty() { u.page_url.clone() } else { u.download_url.clone() };
-                    if solocraft_core::update::url_allowed(&url) {
+                    if smcraft_core::update::url_allowed(&url) {
                         let _ = open::that(url);
                     }
                 }
             }
             Msg::OpenReleases => {
                 let url = match &self.upd {
-                    Some(Ok(u)) if !u.page_url.is_empty() && solocraft_core::update::url_allowed(&u.page_url) => u.page_url.clone(),
-                    _ => format!("https://github.com/{}/releases", solocraft_core::update::repo()),
+                    Some(Ok(u)) if !u.page_url.is_empty() && smcraft_core::update::url_allowed(&u.page_url) => u.page_url.clone(),
+                    _ => format!("https://github.com/{}/releases", smcraft_core::update::repo()),
                 };
                 return Task::perform(
                     tokio::task::spawn_blocking(move || open::that(url).map_err(|e| e.to_string())),
@@ -785,7 +785,7 @@ impl State {
     }
 
     fn preview_error(&self, engine: &Engine) -> Option<String> {
-        use solocraft_core::storage as st;
+        use smcraft_core::storage as st;
         let target = st::normalize_target(&std::path::PathBuf::from(self.spath.trim()));
         let old = &engine.paths().root;
         if self.spath.trim().is_empty() {
@@ -1045,8 +1045,8 @@ impl State {
                 if let Some(e) = err {
                     c = c.push(text(e).size(12).color(theme::DANGER));
                 } else if !self.spath.trim().is_empty() {
-                    let t = solocraft_core::storage::normalize_target(&std::path::PathBuf::from(self.spath.trim()));
-                    c = c.push(muted(format!("Data will be stored in {} ({} free there)", t.display(), fmt(solocraft_core::storage::free_space(&t)))));
+                    let t = smcraft_core::storage::normalize_target(&std::path::PathBuf::from(self.spath.trim()));
+                    c = c.push(muted(format!("Data will be stored in {} ({} free there)", t.display(), fmt(smcraft_core::storage::free_space(&t)))));
                 }
                 c = c.push(primary(if self.smoving { "Moving…" } else { "Move data here" }, None, (ok && !self.smoving).then_some(Msg::StoreMove)));
                 c.into()
@@ -1140,7 +1140,7 @@ impl State {
         let cpu_pills: Vec<Element<'a, Msg>> = [25u8, 50, 75, 100]
             .into_iter()
             .map(|pct| {
-                let n = solocraft_core::launch::allocated_cores(total_cores, pct);
+                let n = smcraft_core::launch::allocated_cores(total_cores, pct);
                 let label = if pct == 100 { format!("100% · All {total_cores} cores") } else { format!("{pct}% · {n}/{total_cores} cores") };
                 button(text(label).size(11.5).font(theme::bold())).padding([5, 12]).style(theme::gchip(self.cpu_pct == pct)).on_press(Msg::CpuPct(pct)).into()
             })

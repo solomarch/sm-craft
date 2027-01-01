@@ -52,11 +52,11 @@ foreach ($v in $Versions) {
             .\gradlew.bat clean build "-Pmc=$v" --console=plain
         }
         if ($LASTEXITCODE -ne 0) { throw "gradle failed" }
-        Get-ChildItem dist -Filter "solocraft-client-$v-*.jar" -ErrorAction SilentlyContinue | Remove-Item -Force
-        Get-ChildItem build\libs -Filter "solocraft-client-$v-*.jar" |
+        Get-ChildItem dist -Filter "smcraft-client-$v-*.jar" -ErrorAction SilentlyContinue | Remove-Item -Force
+        Get-ChildItem build\libs -Filter "smcraft-client-$v-*.jar" |
             Where-Object { $_.Name -notmatch "sources|dev" } | Copy-Item -Destination dist -Force
         $ok += $v
-        Get-ChildItem dist -Filter "solocraft-client-$v-*.jar" | ForEach-Object { Write-Host "  built: $($_.Name)  ($($_.LastWriteTime))" -ForegroundColor Green }
+        Get-ChildItem dist -Filter "smcraft-client-$v-*.jar" | ForEach-Object { Write-Host "  built: $($_.Name)  ($($_.LastWriteTime))" -ForegroundColor Green }
     } catch {
         Write-Host "FAILED $v : $_" -ForegroundColor Red
         $bad += $v

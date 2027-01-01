@@ -3,9 +3,9 @@ use crate::ops::{self, items, Item, TIERS};
 use crate::{icons, liquid, theme, Run};
 use iced::widget::{button, column, container, pick_list, progress_bar, responsive, row, scrollable, slider, text, text_input, Space};
 use iced::{Color, Element, Fill, Length, Task};
-use solocraft_core::booster::{self, BoostReport, Plan, SystemReport};
-use solocraft_core::events::EventSink;
-use solocraft_core::Engine;
+use smcraft_core::booster::{self, BoostReport, Plan, SystemReport};
+use smcraft_core::events::EventSink;
+use smcraft_core::Engine;
 use std::sync::Arc;
 
 const PRESETS_GB: [f64; 8] = [2.0, 2.5, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0];
@@ -105,7 +105,7 @@ impl State {
         )
     }
 
-    fn inst(&self, engine: &Engine) -> Option<solocraft_core::models::Instance> {
+    fn inst(&self, engine: &Engine) -> Option<smcraft_core::models::Instance> {
         self.sel.as_ref().and_then(|id| engine.store.get_instance(id).ok())
     }
 

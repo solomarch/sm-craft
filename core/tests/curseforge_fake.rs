@@ -1,10 +1,10 @@
 //! End-to-end test of CurseForge search, mod install, API key handling, and .zip modpack import.
 
 use sha1::{Digest as _, Sha1};
-use solocraft_core::events::EventSink;
-use solocraft_core::models::{GameState, LogLine, Progress};
-use solocraft_core::modrinth::SearchQuery;
-use solocraft_core::{curseforge, import, Engine};
+use smcraft_core::events::EventSink;
+use smcraft_core::models::{GameState, LogLine, Progress};
+use smcraft_core::modrinth::SearchQuery;
+use smcraft_core::{curseforge, import, Engine};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 

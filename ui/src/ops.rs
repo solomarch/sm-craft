@@ -1,6 +1,6 @@
 //! Async operations on top of the core engine. Errors are turned into plain strings for the UI.
-use solocraft_core::models::{Instance, VersionEntry};
-use solocraft_core::{loaders, versions, Engine};
+use smcraft_core::models::{Instance, VersionEntry};
+use smcraft_core::{loaders, versions, Engine};
 use std::sync::Arc;
 
 pub type Res<T> = Result<T, String>;
@@ -143,7 +143,7 @@ pub fn tier_name(id: &str) -> &str {
     TIERS.iter().find(|t| t.0 == id).map(|t| t.1).unwrap_or(id)
 }
 
-pub fn format_boost_summary(rep: &solocraft_core::booster::BoostReport) -> String {
+pub fn format_boost_summary(rep: &smcraft_core::booster::BoostReport) -> String {
     let name = tier_name(&rep.plan.tier);
     let n = rep.mods.as_ref().map(|m| m.installed.len()).unwrap_or(0);
     let mut s = format!("FPS Booster applied ({name}).");
