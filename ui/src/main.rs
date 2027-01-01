@@ -1188,6 +1188,9 @@ impl App {
                                 if col {
                                     write_trace("close_on_launch=true triggered begin_close_launcher_only");
                                     follow_up = self.begin_close_launcher_only();
+                                } else {
+                                    // Minimize the wgpu window while Minecraft runs so the launcher uses ~0% GPU.
+                                    follow_up = iced::window::oldest().and_then(|id| iced::window::minimize(id, true));
                                 }
                             }
                             "stopped" | "crashed" | "error" => {
@@ -1195,14 +1198,20 @@ impl App {
                                 self.launch_target = None;
                                 self.launch_overlay_hidden = false;
                                 self.notch_started.remove(&st.instance_id);
+                                let mut restarting_qp = false;
                                 if st.state == "stopped" {
                                     if let Some((qid, qp)) = self.pending_quick_play.take() {
                                         if qid == st.instance_id {
+                                            restarting_qp = true;
                                             follow_up = self.launch_with_quick_play(qid, Some(qp));
                                         }
                                     }
                                 } else {
                                     self.pending_quick_play = None;
+                                }
+                                let any_other_running = self.run.states.iter().any(|(id, s)| id != &st.instance_id && matches!(s.state.as_str(), "preparing" | "downloading" | "launching" | "running"));
+                                if !restarting_qp && !any_other_running && self.pending_quick_play.is_none() {
+                                    follow_up = Task::batch([follow_up, iced::window::oldest().and_then(|id| iced::window::minimize(id, false))]);
                                 }
                             }
                             _ => {}

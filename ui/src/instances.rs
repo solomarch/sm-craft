@@ -163,6 +163,7 @@ pub struct State {
     packs: dialogs::Packs,
     imp: dialogs::ImportTab,
     found: Option<dialogs::FoundState>,
+    found_hidden: bool,
     modal_hidden: bool,
     pub note: Option<Result<String, String>>,
 }
@@ -191,6 +192,7 @@ impl State {
             packs: dialogs::Packs::default(),
             imp: dialogs::ImportTab::default(),
             found: None,
+            found_hidden: false,
             modal_hidden: false,
             server_port,
             groups: engine.store.load_settings().groups,
@@ -211,15 +213,20 @@ impl State {
     }
 
     pub fn has_modal(&self) -> bool {
-        self.found.is_some() || (!matches!(self.mode, Mode::View) && !self.modal_hidden)
+        (self.found.is_some() && !self.found_hidden) || (!matches!(self.mode, Mode::View) && !self.modal_hidden)
     }
 
     pub fn close_modal(&mut self) {
-        if let Some(f) = &self.found {
-            if !f.is_busy() {
-                self.found = None;
+        if !self.found_hidden {
+            if let Some(f) = &self.found {
+                if f.is_busy() {
+                    self.found_hidden = true;
+                } else {
+                    self.found = None;
+                    self.found_hidden = false;
+                }
+                return;
             }
-            return;
         }
         if self.add_or_edit_busy() {
             self.modal_hidden = true;
@@ -465,25 +472,43 @@ impl State {
                 }
             }
             Msg::OpenScan => {
+                if self.found.as_ref().is_some_and(|f| f.is_busy()) {
+                    self.found_hidden = false;
+                    return Task::none();
+                }
                 let (st, t) = dialogs::FoundState::open(engine);
                 self.found = Some(st);
+                self.found_hidden = false;
                 return t.map(Msg::Found);
             }
             Msg::Found(m) => {
                 if let Some(f) = &mut self.found {
                     let (t, out) = f.update(engine, m);
                     match out {
-                        dialogs::FOut::Close => self.found = None,
+                        dialogs::FOut::Close => {
+                            if f.is_busy() {
+                                self.found_hidden = true;
+                            } else {
+                                self.found = None;
+                                self.found_hidden = false;
+                            }
+                        }
                         dialogs::FOut::Reload(msg) => {
                             self.refresh(engine);
                             self.note = Some(Ok(msg));
+                            self.found_hidden = false;
                         }
                         dialogs::FOut::ReloadDone(msg) => {
                             self.refresh(engine);
                             self.note = Some(Ok(msg));
                             self.found = None;
+                            self.found_hidden = false;
                         }
-                        dialogs::FOut::None => {}
+                        dialogs::FOut::None => {
+                            if f.has_error() {
+                                self.found_hidden = false;
+                            }
+                        }
                     }
                     return t.map(Msg::Found);
                 }
@@ -835,7 +860,11 @@ impl State {
                 Mode::View => None,
             }
         };
-        let modal = if let Some(f) = &self.found { Some(f.view().map(Msg::Found)) } else { modal };
+        let modal = if !self.found_hidden {
+            if let Some(f) = &self.found { Some(f.view().map(Msg::Found)) } else { modal }
+        } else {
+            modal
+        };
         match modal {
             None => base,
             Some(m) => Stack::new().push(base).push(opaque(container(m).width(Fill).height(Fill).center_x(Fill).center_y(Fill).style(theme::scrim))).into(),
@@ -1250,7 +1279,7 @@ impl State {
                     container(
                         column![
                             checkbox(f.fps).label("Add the FPS boost pack (recommended)").on_toggle(Msg::Fps),
-                            text("Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling and More Culling where available.").size(11.5).color(theme::MUTED),
+                            text("Installs Sodium, Sodium Extra, Lithium, FerriteCore, ModernFix, ImmediatelyFast, Entity Culling, More Culling, BetterBlockEntities, and Dynamic FPS where available.").size(11.5).color(theme::MUTED),
                         ]
                         .spacing(4),
                     )
@@ -1261,7 +1290,7 @@ impl State {
             } else if f.loader == "forge" || f.loader == "neoforge" {
                 col = col.push(
                     container(
-                        text("First launch downloads and runs the official installer (1–3 minutes, once). For Forge FPS mods, install Embeddium from the Mods window.").size(11.5).color(theme::MUTED),
+                        text("First launch downloads and runs the official installer (1–3 minutes, once). FPS Booster & Mods support Embeddium and Radium equivalents automatically.").size(11.5).color(theme::MUTED),
                     )
                     .padding([10, 12])
                     .width(Fill)

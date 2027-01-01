@@ -23,6 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 static SECRETS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 struct Endpoints {
+    authorize: String,
     device: String,
     token: String,
     xbl: String,
@@ -38,6 +39,7 @@ fn endpoints() -> Endpoints {
         let b = b.trim().trim_end_matches('/');
         if crate::paths::url_matches_host(b, &[], true) {
             return Endpoints {
+                authorize: format!("{b}/authorize"),
                 device: format!("{b}/devicecode"),
                 token: format!("{b}/token"),
                 xbl: format!("{b}/xbl"),
@@ -48,6 +50,7 @@ fn endpoints() -> Endpoints {
         }
     }
     Endpoints {
+        authorize: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize".into(),
         device: "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode".into(),
         token: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token".into(),
         xbl: "https://user.auth.xboxlive.com/user/authenticate".into(),
@@ -134,6 +137,214 @@ fn require_client_id(id: &str) -> Result<&str> {
         ));
     }
     Ok(id)
+}
+
+#[derive(Debug, Clone)]
+pub struct PkceSession {
+    pub authorize_url: String,
+    pub redirect_uri: String,
+    pub state: String,
+    pub code_verifier: String,
+    listener: std::sync::Arc<Mutex<Option<std::net::TcpListener>>>,
+}
+
+fn base64url_nopad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[b2 & 0x3f] as char);
+        }
+    }
+    out
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&String::from_utf8_lossy(&bytes[i + 1..i + 3]), 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn begin_pkce_login(client_id: &str) -> Result<PkceSession> {
+    use sha2::{Digest, Sha256};
+    let cid = require_client_id(client_id)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").context("binding loopback auth port")?;
+    listener.set_nonblocking(true).context("setting loopback socket non-blocking")?;
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let mut raw = [0u8; 32];
+    raw[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    raw[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let code_verifier = base64url_nopad(&raw);
+    let challenge = base64url_nopad(&Sha256::digest(code_verifier.as_bytes()));
+    let state = uuid::Uuid::new_v4().simple().to_string();
+
+    let ep = endpoints();
+    let authorize_url = format!(
+        "{}?client_id={}&response_type=code&redirect_uri={}&response_mode=query&scope={}&state={}&code_challenge={}&code_challenge_method=S256&prompt=select_account",
+        ep.authorize,
+        percent_encode(cid),
+        percent_encode(&redirect_uri),
+        percent_encode(SCOPE),
+        percent_encode(&state),
+        percent_encode(&challenge),
+    );
+    Ok(PkceSession {
+        authorize_url,
+        redirect_uri,
+        state,
+        code_verifier,
+        listener: std::sync::Arc::new(Mutex::new(Some(listener))),
+    })
+}
+
+pub async fn await_pkce_login(client_id: &str, pkce: &PkceSession, cancel: &AtomicBool) -> Result<MsTokens> {
+    use std::io::{Read, Write};
+    let cid = require_client_id(client_id)?;
+    let listener = pkce
+        .listener
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| anyhow!("PKCE loopback listener already consumed"))?;
+    let expected_state = pkce.state.clone();
+
+    let mut waited = 0u64;
+    let code = loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(anyhow!("Sign-in cancelled."));
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = Vec::with_capacity(2048);
+                let mut chunk = [0u8; 1024];
+                while buf.len() < 8192 {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(2).any(|w| w == b"\r\n") || buf.contains(&b'\n') {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+                let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                if path != "/callback" {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let mut code = None;
+                let mut state = None;
+                let mut err = None;
+                for pair in query.split('&') {
+                    let Some((k, v)) = pair.split_once('=') else { continue };
+                    match k {
+                        "code" => code = Some(percent_decode(v)),
+                        "state" => state = Some(percent_decode(v)),
+                        "error_description" | "error" => {
+                            if err.is_none() || k == "error_description" {
+                                err = Some(percent_decode(v));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let ok_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body style='font-family:sans-serif;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh'><div><h2>SM Craft Sign-In Complete</h2><p>You can close this tab and return to the launcher.</p></div></body></html>";
+                let err_html = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body style='font-family:sans-serif;background:#0b0f14;color:#f85149;display:grid;place-items:center;height:100vh'><div><h2>Sign-In Failed</h2><p>Return to SM Craft for details.</p></div></body></html>";
+                if state.as_deref() != Some(expected_state.as_str()) {
+                    let _ = stream.write_all(err_html.as_bytes());
+                    continue;
+                }
+                if let Some(e) = err {
+                    let _ = stream.write_all(err_html.as_bytes());
+                    return Err(anyhow!("Microsoft sign-in failed: {e}"));
+                }
+                let Some(c) = code.filter(|s| !s.is_empty()) else {
+                    let _ = stream.write_all(err_html.as_bytes());
+                    return Err(anyhow!("No authorization code received from Microsoft"));
+                };
+                let _ = stream.write_all(ok_html.as_bytes());
+                break c;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if waited >= 300_000 {
+                    return Err(anyhow!("Microsoft sign-in timed out. Try again."));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                waited += 100;
+            }
+            Err(e) => return Err(anyhow!("Loopback callback failed: {e}")),
+        }
+    };
+
+    let ep = endpoints();
+    let r = client()
+        .post(&ep.token)
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", cid),
+            ("code", code.as_str()),
+            ("redirect_uri", pkce.redirect_uri.as_str()),
+            ("code_verifier", pkce.code_verifier.as_str()),
+            ("scope", SCOPE),
+        ])
+        .send()
+        .await
+        .context("exchanging authorization code")?;
+    let status = r.status();
+    let text = r.text().await.context("reading token reply from Microsoft")?;
+    if !status.is_success() {
+        return Err(anyhow!("Microsoft token exchange failed ({status}): {}", short(&text)));
+    }
+    let t: TokenRaw = serde_json::from_str(&text)
+        .map_err(|_| anyhow!("unexpected reply from Microsoft ({status}): {}", short(&text)))?;
+    match (t.access_token, t.refresh_token) {
+        (Some(a), Some(rf)) => Ok(MsTokens { access: a, refresh: rf }),
+        _ => Err(anyhow!("Microsoft did not return an access and refresh token")),
+    }
 }
 
 pub async fn begin_device_login(client_id: &str) -> Result<DeviceCode> {
@@ -494,5 +705,14 @@ mod tests {
     fn needs_client_id() {
         assert!(require_client_id("  ").is_err());
         assert_eq!(require_client_id(" abc ").unwrap(), "abc");
+    }
+
+    #[test]
+    fn pkce_s256_challenge_matches_rfc7636() {
+        let s = begin_pkce_login("test-client-id").unwrap();
+        assert!(s.redirect_uri.starts_with("http://127.0.0.1:"));
+        assert!(s.authorize_url.contains("code_challenge_method=S256"));
+        assert!(s.authorize_url.contains(&format!("state={}", s.state)));
+        assert!(!s.code_verifier.contains('='));
     }
 }

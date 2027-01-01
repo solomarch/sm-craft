@@ -86,7 +86,7 @@ pub fn loader_filter(loader: &str) -> Vec<&'static str> {
 /// Mods that raise FPS without changing gameplay. Installed best effort:
 /// anything without a build for the instance's Minecraft version is skipped.
 // Cull Leaves was dropped: it patches renderer internals and breaks on new versions.
-pub const FPS_STACK: [&str; 9] = [
+pub const FPS_STACK: [&str; 10] = [
     "sodium",
     "sodium-extra",
     "lithium",
@@ -95,6 +95,7 @@ pub const FPS_STACK: [&str; 9] = [
     "immediatelyfast",
     "entityculling",
     "moreculling",
+    "better-block-entities",
     "dynamic-fps",
 ];
 
@@ -744,6 +745,7 @@ fn fps_mod_prefixes(slug: &str) -> &'static [&'static str] {
         "immediatelyfast" => &["immediatelyfast"],
         "entityculling" => &["entityculling", "entity_culling"],
         "moreculling" => &["moreculling", "more-culling"],
+        "better-block-entities" => &["betterblockentities", "better-block-entities", "bbe"],
         "dynamic-fps" => &["dynamic-fps", "dynamicfps"],
         _ => &[],
     }
@@ -759,6 +761,7 @@ fn fps_mod_titles(slug: &str) -> &'static [&'static str] {
         "immediatelyfast" => &["immediatelyfast"],
         "entityculling" => &["entity culling", "entityculling"],
         "moreculling" => &["more culling", "moreculling"],
+        "better-block-entities" => &["better block entities", "betterblockentities"],
         "dynamic-fps" => &["dynamic fps"],
         _ => &[],
     }
@@ -931,6 +934,12 @@ pub async fn install_fps_stack(
             Ok(r) => Ok(r),
             Err(_) if slug == "sodium" && forge_family => {
                 resolve("embeddium", &inst.mc_version, &inst.loader, &have).await
+            }
+            Err(_) if slug == "lithium" && forge_family => {
+                match resolve("radium", &inst.mc_version, &inst.loader, &have).await {
+                    Ok(r) => Ok(r),
+                    Err(_) => resolve("canary", &inst.mc_version, &inst.loader, &have).await,
+                }
             }
             Err(e) => Err(e),
         };

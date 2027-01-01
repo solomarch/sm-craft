@@ -233,8 +233,15 @@ pub fn build_with_options(
     if cpu_cores_pct < 100 && java_11_plus && !has_flag_prefix(&args, "-XX:ActiveProcessorCount=") {
         args.push(format!("-XX:ActiveProcessorCount={cores}"));
     }
+    let java_21_plus = v.java_version.as_ref().map(|j| j.major_version >= 21).unwrap_or(false);
     let is_gc_flag = |a: &str| (a.starts_with("-XX:+Use") || a.starts_with("-XX:-Use")) && a.ends_with("GC");
     let has_gc = args.iter().any(|a| is_gc_flag(a)) || jvm_raw.iter().any(|a| is_gc_flag(a));
+    if java_21_plus
+        && args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+UseZGC")
+        && !args.iter().chain(jvm_raw.iter()).any(|a| a == "-XX:+ZGenerational" || a == "-XX:-ZGenerational")
+    {
+        args.push("-XX:+ZGenerational".into());
+    }
     if java_11_plus && !has_gc {
         let exp_locked = args
             .iter()
@@ -247,21 +254,33 @@ pub fn build_with_options(
         if !exp_locked && !has_young_bounds && !args.iter().any(|a| a == "-XX:+UnlockExperimentalVMOptions") {
             args.push("-XX:+UnlockExperimentalVMOptions".into());
         }
-        for flag in [
+        let region_flag = if max >= 8192 {
+            "-XX:G1HeapRegionSize=16M"
+        } else if max >= 4096 {
+            "-XX:G1HeapRegionSize=8M"
+        } else {
+            "-XX:G1HeapRegionSize=4M"
+        };
+        let host_ram = crate::booster::host_ram_mb();
+        let pretouch = max >= 4096 && (host_ram == 0 || host_ram >= 8192);
+        let mut flags = vec![
             "-XX:+UseG1GC",
             "-XX:+ParallelRefProcEnabled",
             "-XX:MaxGCPauseMillis=20",
             "-XX:+DisableExplicitGC",
-            "-XX:+AlwaysPreTouch",
             "-XX:G1NewSizePercent=30",
             "-XX:G1MaxNewSizePercent=40",
-            "-XX:G1HeapRegionSize=16M",
+            region_flag,
             "-XX:G1ReservePercent=15",
             "-XX:G1HeapWastePercent=5",
             "-XX:InitiatingHeapOccupancyPercent=20",
             "-XX:+UseStringDeduplication",
             "-XX:+PerfDisableSharedMem",
-        ] {
+        ];
+        if pretouch {
+            flags.push("-XX:+AlwaysPreTouch");
+        }
+        for flag in flags {
             if (exp_locked || has_young_bounds)
                 && (flag.starts_with("-XX:G1NewSizePercent=") || flag.starts_with("-XX:G1MaxNewSizePercent="))
             {

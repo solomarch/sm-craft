@@ -479,6 +479,36 @@ impl Drop for ArchiveGuard {
     }
 }
 
+fn pinned_java21_fallback(os: &str, arch: &str) -> Option<(&'static str, &'static str, &'static str, u64)> {
+    match (os, arch) {
+        ("windows", "x64") => Some((
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+            "OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+            "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+            49_108_427,
+        )),
+        ("windows", "aarch64") => Some((
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jre_aarch64_windows_hotspot_21.0.12.1_1.zip",
+            "OpenJDK21U-jre_aarch64_windows_hotspot_21.0.12.1_1.zip",
+            "e82cc17e0bf89a25b0b0ed106d072f2ea420587d0a6870534b71b1dce3ae28c3",
+            40_078_274,
+        )),
+        ("linux", "x64") => Some((
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+            "OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+            "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0",
+            52_190_567,
+        )),
+        ("linux", "aarch64") => Some((
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+            "OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+            "52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72",
+            51_283_573,
+        )),
+        _ => None,
+    }
+}
+
 /// Downloads a portable Eclipse Temurin JRE (SHA-256 verified) into the
 /// launcher's own folder. Nothing is installed system-wide.
 pub async fn install_temurin(
@@ -508,31 +538,40 @@ pub async fn install_temurin(
     let api = format!(
         "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jre&os={os}&vendor=eclipse"
     );
-    let v: serde_json::Value = get_json(&api)
-        .await
-        .with_context(|| format!("looking up Java {major}"))?;
-    let pkg = v
-        .get(0)
-        .and_then(|x| x.pointer("/binary/package"))
-        .ok_or_else(|| anyhow!("Adoptium has no Java {major} build for this system"))?;
-    let link = pkg
-        .get("link")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| anyhow!("Adoptium response had no download link"))?;
-    let name = pkg
-        .get("name")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| anyhow!("Adoptium response had no file name"))?;
-    let safe_name = crate::paths::safe_filename(name)
+    let (link, name, sha256, size): (String, String, Option<String>, Option<u64>) = match get_json::<serde_json::Value>(&api).await {
+        Ok(v) => {
+            let pkg = v
+                .get(0)
+                .and_then(|x| x.pointer("/binary/package"))
+                .ok_or_else(|| anyhow!("Adoptium has no Java {major} build for this system"))?;
+            let l = pkg.get("link").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("Adoptium response had no download link"))?.to_string();
+            let n = pkg.get("name").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("Adoptium response had no file name"))?.to_string();
+            let s = pkg.get("checksum").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let sz = pkg.get("size").and_then(|x| x.as_u64());
+            (l, n, s, sz)
+        }
+        Err(api_err) => {
+            if major == 21 {
+                if let Some((l, n, s, sz)) = pinned_java21_fallback(os, arch) {
+                    (l.to_string(), n.to_string(), Some(s.to_string()), Some(sz))
+                } else {
+                    return Err(api_err).with_context(|| format!("looking up Java {major}"));
+                }
+            } else {
+                return Err(api_err).with_context(|| format!("looking up Java {major}"));
+            }
+        }
+    };
+    let safe_name = crate::paths::safe_filename(&name)
         .ok_or_else(|| anyhow!("Adoptium returned an invalid file name"))?;
     let lower_name = safe_name.to_ascii_lowercase();
     let is_zip = lower_name.ends_with(".zip");
 
     let archive = crate::paths::unique_tmp_path(&paths.java_dir().join("downloads").join(&safe_name), "dl");
     let _archive_guard = ArchiveGuard(archive.clone());
-    let mut t = DlTask::new(link, archive.clone());
-    t.sha256 = pkg.get("checksum").and_then(|x| x.as_str()).map(|s| s.to_string());
-    t.size = pkg.get("size").and_then(|x| x.as_u64());
+    let mut t = DlTask::new(&link, archive.clone());
+    t.sha256 = sha256;
+    t.size = size;
 
     let last_pct = Arc::new(AtomicU64::new(u64::MAX));
     let cb_sink = sink.clone();
@@ -547,7 +586,14 @@ pub async fn install_temurin(
             emit_progress(&*cb_sink, &cb_task, &cb_stage, done, total);
         }
     });
-    download_file_with(&t, Some(cb)).await?;
+    if let Err(primary_err) = download_file_with(&t, Some(cb.clone())).await {
+        let mirror_url = format!("https://mirrors.tuna.tsinghua.edu.cn/Adoptium/{major}/jre/{arch}/{os}/{safe_name}");
+        let mut mt = t.clone();
+        mt.url = mirror_url;
+        download_file_with(&mt, Some(cb))
+            .await
+            .map_err(|mirror_err| anyhow!("Primary Java download failed ({primary_err}); mirror fallback also failed ({mirror_err})"))?;
+    }
 
     emit_progress(&*sink, task, &format!("Unpacking Java {major}"), 0, 0);
     let a = archive.clone();

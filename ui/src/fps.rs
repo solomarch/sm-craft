@@ -9,7 +9,7 @@ use solocraft_core::Engine;
 use std::sync::Arc;
 
 const PRESETS_GB: [f64; 8] = [2.0, 2.5, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0];
-const MODS: [&str; 9] = ["Sodium", "Sodium Extra", "Lithium", "FerriteCore", "ModernFix", "ImmediatelyFast", "Entity Culling", "More Culling", "Dynamic FPS"];
+const MODS: [&str; 10] = ["Sodium", "Sodium Extra", "Lithium", "FerriteCore", "ModernFix", "ImmediatelyFast", "Entity Culling", "More Culling", "BetterBlockEntities", "Dynamic FPS"];
 
 #[derive(Debug, Clone)]
 pub enum Msg {

@@ -7,7 +7,7 @@ use solocraft_core::booster::{self, Hardware, SystemReport, Tier};
 use solocraft_core::models::{AccountStore, JavaInstall, Settings};
 use solocraft_core::storage::{DriveInfo, UsageItem};
 use solocraft_core::update::UpdateInfo;
-use solocraft_core::msauth::{self, DeviceCode};
+use solocraft_core::msauth::{self, DeviceCode, PkceSession};
 use solocraft_core::{java, Engine};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,7 +21,9 @@ pub enum Msg {
     Verify(String),
     Verified(Res<String>),
     MsBegin,
-    MsCode(u64, Res<DeviceCode>),
+    MsCode(u64, Res<PkceSession>),
+    MsDeviceBegin,
+    MsDeviceCode(u64, Res<DeviceCode>),
     MsOpenPage,
     MsCopyCode,
     MsCancel,
@@ -196,7 +198,8 @@ async fn run_pc_optimization(
 enum Ms {
     Idle,
     Starting,
-    Waiting(DeviceCode),
+    Waiting(PkceSession),
+    WaitingDevice(DeviceCode),
 }
 
 pub struct State {
@@ -375,9 +378,46 @@ impl State {
                 self.ms = Ms::Starting;
                 self.note = None;
                 let cid = msauth::effective_client_id(&engine.store);
-                return Task::perform(async move { msauth::begin_device_login(&cid).await.map_err(ops::err) }, move |r| Msg::MsCode(gen, r));
+                return Task::perform(async move { msauth::begin_pkce_login(&cid).map_err(ops::err) }, move |r| Msg::MsCode(gen, r));
             }
             Msg::MsCode(gen, r) => {
+                if gen != self.ms_gen {
+                    return Task::none();
+                }
+                match r {
+                    Ok(pkce) => {
+                        let cid = msauth::effective_client_id(&engine.store);
+                        let cancel = self.ms_cancel.clone();
+                        let eng = engine.clone();
+                        let _ = open::that_in_background(pkce.authorize_url.clone());
+                        self.ms = Ms::Waiting(pkce.clone());
+                        return Task::perform(
+                            async move {
+                                let tokens = msauth::await_pkce_login(&cid, &pkce, &cancel).await.map_err(ops::err)?;
+                                let session = msauth::minecraft_session(&tokens.access).await.map_err(ops::err)?;
+                                msauth::save_login(&eng.store, &tokens, &session).map_err(ops::err)?;
+                                Ok(eng.store.load_accounts())
+                            },
+                            move |res| Msg::MsDone(gen, res),
+                        );
+                    }
+                    Err(e) => {
+                        self.ms = Ms::Idle;
+                        self.note = Some(Err(e));
+                    }
+                }
+            }
+            Msg::MsDeviceBegin => {
+                self.ms_cancel.store(true, Ordering::SeqCst);
+                self.ms_gen = self.ms_gen.wrapping_add(1);
+                let gen = self.ms_gen;
+                self.ms_cancel = Arc::new(AtomicBool::new(false));
+                self.ms = Ms::Starting;
+                self.note = None;
+                let cid = msauth::effective_client_id(&engine.store);
+                return Task::perform(async move { msauth::begin_device_login(&cid).await.map_err(ops::err) }, move |r| Msg::MsDeviceCode(gen, r));
+            }
+            Msg::MsDeviceCode(gen, r) => {
                 if gen != self.ms_gen {
                     return Task::none();
                 }
@@ -386,7 +426,8 @@ impl State {
                         let cid = msauth::effective_client_id(&engine.store);
                         let cancel = self.ms_cancel.clone();
                         let eng = engine.clone();
-                        self.ms = Ms::Waiting(dc.clone());
+                        let _ = open::that_in_background(dc.verification_uri.clone());
+                        self.ms = Ms::WaitingDevice(dc.clone());
                         return Task::perform(
                             async move {
                                 let tokens = msauth::poll_device_login(&cid, &dc, &cancel).await.map_err(ops::err)?;
@@ -404,20 +445,27 @@ impl State {
                 }
             }
             Msg::MsOpenPage => {
-                if let Ms::Waiting(dc) = &self.ms {
+                let url = match &self.ms {
+                    Ms::Waiting(pkce) => Some(pkce.authorize_url.as_str()),
+                    Ms::WaitingDevice(dc) => Some(dc.verification_uri.as_str()),
+                    _ => None,
+                };
+                if let Some(url) = url {
                     let ok = ["https://www.microsoft.com/", "https://microsoft.com/", "https://login.live.com/", "https://login.microsoftonline.com/", "https://aka.ms/"]
                         .iter()
-                        .any(|p| dc.verification_uri.starts_with(p));
+                        .any(|p| url.starts_with(p));
                     if ok {
-                        let _ = open::that(&dc.verification_uri);
+                        let _ = open::that_in_background(url.to_string());
                     } else {
                         self.note = Some(Err("Refusing to open a non-Microsoft address".into()));
                     }
                 }
             }
             Msg::MsCopyCode => {
-                if let Ms::Waiting(dc) = &self.ms {
-                    return iced::clipboard::write(dc.user_code.clone());
+                match &self.ms {
+                    Ms::Waiting(pkce) => return iced::clipboard::write(pkce.authorize_url.clone()),
+                    Ms::WaitingDevice(dc) => return iced::clipboard::write(dc.user_code.clone()),
+                    _ => {}
                 }
             }
             Msg::MsCancel => {
@@ -746,7 +794,7 @@ impl State {
             Some(if cfg!(windows) {
                 "Choose a full folder path such as D:\\SMCraft".to_string()
             } else {
-                "Choose a full folder path such as /mnt/games/SoloCraft".to_string()
+                "Choose a full folder path such as /mnt/games/SMCraft".to_string()
             })
         } else if target == *old {
             Some("That is already the current location".to_string())
@@ -879,17 +927,44 @@ impl State {
             .vertical_spacing(8.0),
         );
         let ms_body: Element<Msg> = match &self.ms {
-            Ms::Idle => primary("Sign in with Microsoft", None, Some(Msg::MsBegin)),
-            Ms::Starting => muted("Asking Microsoft for a code…".into()),
-            Ms::Waiting(dc) => container(
+            Ms::Idle => iced::widget::Row::with_children(vec![
+                primary("Sign in with Microsoft", None, Some(Msg::MsBegin)),
+                btn("Use device code", Some(Msg::MsDeviceBegin)),
+            ])
+            .spacing(8)
+            .align_y(iced::Center)
+            .wrap()
+            .vertical_spacing(8.0)
+            .into(),
+            Ms::Starting => muted("Opening browser sign-in…".into()),
+            Ms::Waiting(_) => container(
                 column![
-                    muted(format!("Open {} in any browser (a private window works) and enter this code:", dc.verification_uri)),
-                    text(&dc.user_code).size(21).font(iced::Font::MONOSPACE).color(theme::CYAN),
+                    muted("Complete Microsoft sign-in in your browser (PKCE loopback).".into()),
+                    iced::widget::Row::with_children(vec![
+                        btn("Copy link", Some(Msg::MsCopyCode)),
+                        btn("Open browser", Some(Msg::MsOpenPage)),
+                        btn("Use device code", Some(Msg::MsDeviceBegin)),
+                        button(text("Cancel").size(12.5).font(theme::bold()).color(theme::DANGER)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::MsCancel).into(),
+                        muted("Waiting for browser redirect…".into()),
+                    ])
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8.0),
+                ]
+                .spacing(6),
+            )
+            .padding(10)
+            .width(Fill)
+            .style(theme::box2)
+            .into(),
+            Ms::WaitingDevice(dc) => container(
+                column![
+                    row![muted("Enter code".into()), text(dc.user_code.clone()).size(16).font(theme::bold()).color(theme::accent()), muted("in the browser window".into())].spacing(8).align_y(iced::Center),
                     iced::widget::Row::with_children(vec![
                         btn("Copy code", Some(Msg::MsCopyCode)),
-                        btn("Open page", Some(Msg::MsOpenPage)),
+                        btn("Open browser", Some(Msg::MsOpenPage)),
                         button(text("Cancel").size(12.5).font(theme::bold()).color(theme::DANGER)).padding([8, 14]).style(theme::plain_btn).on_press(Msg::MsCancel).into(),
-                        muted("Waiting for you to enter the code…".into()),
+                        muted("Waiting for confirmation…".into()),
                     ])
                     .spacing(8)
                     .wrap()

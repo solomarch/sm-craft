@@ -50,38 +50,34 @@ pub struct SystemReport {
 
 pub fn system_scan(data_root: &Path) -> SystemReport {
     let hardware = detect();
-    let (graphics_drivers, os, free_disk_mb, available_ram_mb, processor, physical_cores) = if cfg!(windows) {
-        let disk_path = data_root.to_string_lossy().to_string();
-        let raw = run_with_env(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "$gpu=(Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name) | driver $($_.DriverVersion) | status $($_.ConfigManagerErrorCode)\" }) -join '; '; $o=Get-CimInstance Win32_OperatingSystem; $os=\"$($o.Caption) (build $($o.BuildNumber))\"; $ram=$o.FreePhysicalMemory; $p=[IO.Path]::GetFullPath($env:SM_DISK_PATH); $d=[IO.Path]::GetPathRoot($p); $free=''; if ($d -match '^[A-Za-z]:') { $id=$d.Substring(0,2); $free=(Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$id'\").FreeSpace }; $cpus=@(Get-CimInstance Win32_Processor); $cpuName=if($cpus.Count -gt 0){$cpus[0].Name}else{''}; $cpuCores=($cpus | Measure-Object -Property NumberOfCores -Sum).Sum; \"$gpu`t$os`t$free`t$ram`t$cpuName`t$cpuCores\"",
-            ],
-            &[("SM_DISK_PATH", &disk_path)],
-        )
-        .unwrap_or_default();
-        let mut cols = raw.trim_end_matches(&['\r', '\n'][..]).splitn(6, '\t');
-        let gpu = cols.next().unwrap_or_default().trim().to_string();
-        let os_ver = cols.next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Windows (version unavailable)").to_string();
-        let free = cols.next().and_then(|s| s.trim().parse::<u64>().ok()).map(|b| b / 1024 / 1024);
-        let ram_mb = cols.next().and_then(|s| s.trim().parse::<u64>().ok()).map(|kb| kb / 1024).unwrap_or(0);
-        let cpu_name = cols.next().unwrap_or_default().trim().to_string();
-        let cpu_cores = cols.next().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0);
-        (gpu, os_ver, free, ram_mb, cpu_name, cpu_cores)
-    } else {
-        let gpu = run("sh", &["-c", "glxinfo -B 2>/dev/null | sed -n '/OpenGL vendor string:/p; /OpenGL renderer string:/p; /OpenGL version string:/p'"]).unwrap_or_default().trim().replace('\n', " · ");
-        let os_ver = if cfg!(target_os = "linux") {
-            std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))).unwrap_or_else(|| "Linux".into())
-        } else {
-            std::env::consts::OS.to_string()
-        };
-        let free = run("df", &["-Pk", &data_root.to_string_lossy()]).and_then(|s| s.lines().last().and_then(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())).map(|kb| kb / 1024);
-        let ram_mb = available_ram_mb();
-        let (cpu_name, cpu_cores) = processor_info();
-        (gpu, os_ver, free, ram_mb, cpu_name, cpu_cores)
+    let (graphics_drivers, os, free_disk_mb, available_ram_mb, processor, physical_cores) = {
+        #[cfg(windows)]
+        {
+            let (_, avail_mb) = win32::memory_mb();
+            let (cpu_name, cpu_cores) = win32::cpu_info();
+            let (_, drivers) = win32::gpu_info();
+            (
+                drivers.join("; "),
+                win32::os_version(),
+                win32::free_disk_mb(data_root),
+                avail_mb,
+                cpu_name,
+                cpu_cores,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let gpu = run("sh", &["-c", "glxinfo -B 2>/dev/null | sed -n '/OpenGL vendor string:/p; /OpenGL renderer string:/p; /OpenGL version string:/p'"]).unwrap_or_default().trim().replace('\n', " · ");
+            let os_ver = if cfg!(target_os = "linux") {
+                std::fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))).unwrap_or_else(|| "Linux".into())
+            } else {
+                std::env::consts::OS.to_string()
+            };
+            let free = run("df", &["-Pk", &data_root.to_string_lossy()]).and_then(|s| s.lines().last().and_then(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())).map(|kb| kb / 1024);
+            let ram_mb = available_ram_mb();
+            let (cpu_name, cpu_cores) = processor_info();
+            (gpu, os_ver, free, ram_mb, cpu_name, cpu_cores)
+        }
     };
     let java = Vec::new();
     let mut diagnoses = Vec::new();
@@ -103,26 +99,42 @@ fn diagnose_windows_graphics(details: &str, gpu_detected: bool, diagnoses: &mut 
     if gpu_detected && details.is_empty() {
         diagnoses.push("Windows found a graphics adapter but could not read its driver status through CIM. Check the adapter in Device Manager and install the manufacturer's driver if needed.".into());
     }
-    if details.contains("driver ") && details.contains("driver  |") {
+    if details.split("; ").any(|g| g.ends_with("driver ") || g.contains("driver  |")) {
         diagnoses.push("Windows did not return a graphics driver version. Install the latest driver from your PC or GPU manufacturer.".into());
     }
 }
 
+#[cfg(not(windows))]
 fn processor_info() -> (String, usize) {
-    if cfg!(windows) {
-        let name = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"]).unwrap_or_default().trim().to_string();
-        let cores = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum"]).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        return (name, cores);
-    }
     let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let name = info.lines().find_map(|l| l.strip_prefix("model name\t: ").map(str::to_owned)).unwrap_or_default();
     let cores = info.lines().find_map(|l| l.strip_prefix("cpu cores\t: ").and_then(|s| s.parse().ok())).unwrap_or(0);
     (name, cores)
 }
 
+#[cfg(not(windows))]
 fn available_ram_mb() -> u64 {
-    if cfg!(windows) { return run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"]).and_then(|s| s.trim().parse::<u64>().ok()).map(|kb| kb / 1024).unwrap_or(0); }
     std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("MemAvailable:").and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))).map(|kb| kb / 1024).unwrap_or(0)
+}
+
+pub fn host_ram_mb() -> u64 {
+    #[cfg(windows)]
+    {
+        win32::memory_mb().0
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|m| {
+                m.lines().find_map(|l| {
+                    l.strip_prefix("MemTotal:")
+                        .and_then(|r| r.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+                })
+            })
+            .map(|kb| kb / 1024)
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,15 +193,8 @@ pub struct BoostReport {
 // ---------- looking at the PC ----------
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    run_with_env(cmd, args, &[])
-}
-
-fn run_with_env(cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Option<String> {
     let mut c = std::process::Command::new(cmd);
     c.args(args);
-    for (k, v) in envs {
-        c.env(k, v);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -272,19 +277,7 @@ pub fn heavy_processes() -> Vec<ProcessUsage> {
     }
     #[cfg(windows)]
     {
-        let my_pid = std::process::id();
-        let cmd = "Get-Process | Where-Object { $_.WorkingSet64 -ge 83886080 } | Sort-Object WorkingSet64 -Descending | Select-Object -First 16 Id,ProcessName,@{N='MB';E={[math]::Floor($_.WorkingSet64/1MB)}} | ForEach-Object { \"$($_.Id)|$($_.MB)|$($_.ProcessName)\" }";
-        let Some(raw) = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", cmd]) else { return Vec::new() };
-        let mut out = Vec::new();
-        for line in raw.lines() {
-            let mut parts = line.trim().splitn(3, '|');
-            let (Some(pid_s), Some(mb_s), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            let (Ok(pid), Ok(mem_mb)) = (pid_s.parse::<u32>(), mb_s.parse::<u64>()) else { continue };
-            if pid == my_pid || is_essential_process(name) { continue; }
-            out.push(ProcessUsage { pid, name: name.to_string(), mem_mb, cpu_pct: 0.0 });
-        }
-        out.truncate(8);
-        return out;
+        return win32::heavy_processes(std::process::id());
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -321,27 +314,16 @@ pub fn close_process(pid: u32) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let pid_str = pid.to_string();
-        let script = "$p=Get-CimInstance Win32_Process -Filter \"ProcessId=$([int]$env:SM_TARGET_PID)\" -ErrorAction SilentlyContinue; if ($p) { $o=$p | Invoke-CimMethod -MethodName GetOwner -ErrorAction SilentlyContinue; $owner=if ($o -and $o.User) { if ($o.Domain) { \"$($o.Domain)\\$($o.User)\" } else { $o.User } } else { '' }; $me=[Security.Principal.WindowsIdentity]::GetCurrent().Name; \"$($p.Name)|$owner|$me\" }";
-        let info = run_with_env(
-            "powershell",
-            &["-NoProfile", "-NonInteractive", "-Command", script],
-            &[("SM_TARGET_PID", &pid_str)],
-        )
-        .unwrap_or_default();
-        let mut parts = info.trim().splitn(3, '|');
-        let (Some(name), Some(owner), Some(me)) = (parts.next(), parts.next(), parts.next()) else {
+        let Some((name, same_user)) = win32::process_info(pid) else {
             return Err(anyhow!("Process {pid} is no longer running"));
         };
-        if name.trim().is_empty() {
-            return Err(anyhow!("Process {pid} is no longer running"));
-        }
-        if !owner.is_empty() && !me.is_empty() && !owner.eq_ignore_ascii_case(me) {
+        if !same_user {
             return Err(anyhow!("Process {pid} is not owned by the current user"));
         }
-        if is_essential_process(name) {
+        if is_essential_process(&name) {
             return Err(anyhow!("Refusing to close essential process {}", name.trim()));
         }
+        let pid_str = pid.to_string();
         let mut c = std::process::Command::new("taskkill");
         c.args(["/PID", &pid_str, "/T"]);
         {
@@ -452,39 +434,22 @@ pub fn clean_launcher_temp(paths: &Paths) -> Result<u64> {
 
 pub fn detect() -> Hardware {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let mut ram_mb = 0u64;
-    let mut gpu = String::new();
-    if cfg!(windows) {
-        if let Some(o) = run(
-            "powershell",
-            &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"],
-        ) {
-            ram_mb = o.trim().parse::<u64>().unwrap_or(0) / 1024 / 1024;
-        }
-        if let Some(o) = run(
-            "powershell",
-            &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ';'"],
-        ) {
-            gpu = o.trim().to_string();
-        }
-    } else {
-        if let Ok(m) = std::fs::read_to_string("/proc/meminfo") {
-            for l in m.lines() {
-                if let Some(r) = l.strip_prefix("MemTotal:") {
-                    let kb: u64 = r.trim().trim_end_matches("kB").trim().parse().unwrap_or(0);
-                    ram_mb = kb / 1024;
-                }
-            }
-        }
+    #[cfg(windows)]
+    let (ram_mb, gpu) = (win32::memory_mb().0, win32::gpu_info().0.join(";"));
+    #[cfg(not(windows))]
+    let (ram_mb, gpu) = {
+        let r = host_ram_mb();
+        let mut g = String::new();
         if let Some(o) = run("lspci", &[]) {
             let names: Vec<String> = o
                 .lines()
                 .filter(|l| l.contains("VGA") || l.contains("3D controller"))
                 .map(|l| l.splitn(3, ':').nth(2).unwrap_or(l).trim().to_string())
                 .collect();
-            gpu = names.join(";");
+            g = names.join(";");
         }
-    }
+        (r, g)
+    };
     let discrete_gpu = gpu_is_discrete(&gpu);
     Hardware { ram_mb, threads, gpu, discrete_gpu }
 }
@@ -536,8 +501,8 @@ fn make_plan_inner(
     explicit_ram: Option<(u32, u32)>,
 ) -> Plan {
     let (render, sim, entity, particles, graphics, clouds, ao, blend, mip, shadows, fps): (u32, u32, &str, u32, u32, &str, bool, u32, u32, bool, u32) = match tier {
-        Tier::Potato => (10, 6, "0.5", 2, 0, "false", false, 0, 0, false, 120),
-        Tier::Balanced => (12, 8, "0.75", 1, 1, "false", true, 1, 2, false, 165),
+        Tier::Potato => (10, 6, "0.5", 2, 0, "false", false, 0, 0, false, 260),
+        Tier::Balanced => (12, 8, "0.75", 1, 1, "false", true, 1, 2, false, 260),
         Tier::Performance => (12, 10, "0.85", 2, 1, "false", true, 1, 2, false, 260),
         Tier::MaxFps => (10, 6, "0.55", 2, 0, "false", false, 1, 1, false, 260),
     };
@@ -548,14 +513,15 @@ fn make_plan_inner(
         (fallback_min, fallback_max)
     });
     let max_ram = max_ram.max(min_ram);
-    let mut jvm = String::from(
-        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=50 \
-         -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem \
+    let region_mb = if max_ram >= 8192 { 16 } else if max_ram >= 4096 { 8 } else { 4 };
+    let mut jvm = format!(
+        "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=35 \
+         -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem \
          -XX:G1NewSizePercent=25 -XX:G1MaxNewSizePercent=45 -XX:G1ReservePercent=15 \
-         -XX:InitiatingHeapOccupancyPercent=25",
+         -XX:InitiatingHeapOccupancyPercent=25 -XX:G1HeapRegionSize={region_mb}M"
     );
-    if max_ram >= 4096 {
-        jvm.push_str(" -XX:G1HeapRegionSize=8M");
+    if max_ram >= 4096 && (hw.ram_mb == 0 || hw.ram_mb >= 8192) {
+        jvm.push_str(" -XX:+AlwaysPreTouch");
     }
     let b = |v: bool| if v { "true" } else { "false" }.to_string();
     let options = vec![
@@ -1131,5 +1097,278 @@ mod tests {
         std::fs::write(mods.join("sodium-neoforge-0.8.13+mc1.21.1.jar"), b"x").unwrap();
         assert!(has_mod_installed(None, &game, &["AANobbMI"], &["sodium"], &["sodium-fabric", "sodium-neoforge", "sodium-forge", "sodium-mc"]));
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use super::{is_essential_process, ProcessUsage};
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    const INVALID_HANDLE: *mut c_void = -1isize as *mut c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_READ: u32 = 0x0010;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: u32 = 1;
+
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SysLogicalProcInfo {
+        processor_mask: usize,
+        relationship: u32,
+        _pad: [u64; 2],
+    }
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    extern "system" {
+        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        fn GetLogicalProcessorInformation(buf: *mut SysLogicalProcInfo, len: *mut u32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Process32FirstW(snap: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snap: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, ppsmem: *mut ProcessMemoryCounters, cb: u32) -> i32;
+        fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, exe: *mut u16, size: *mut u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(token: *mut c_void, class: u32, info: *mut u8, len: u32, ret_len: *mut u32) -> i32;
+        fn EqualSid(sid1: *const u8, sid2: *const u8) -> i32;
+    }
+
+    pub fn memory_mb() -> (u64, u64) {
+        let mut st = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 {
+            (st.ull_total_phys / 1024 / 1024, st.ull_avail_phys / 1024 / 1024)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub fn free_disk_mb(path: &Path) -> Option<u64> {
+        let mut target = path.to_path_buf();
+        while !target.exists() {
+            target = target.parent()?.to_path_buf();
+        }
+        let wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut avail = 0u64;
+        if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+            Some(avail / 1024 / 1024)
+        } else {
+            None
+        }
+    }
+
+    pub fn cpu_info() -> (String, usize) {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let name = hklm
+            .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+            .and_then(|k| k.get_value::<String, _>("ProcessorNameString"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let mut len = 0u32;
+        unsafe { GetLogicalProcessorInformation(std::ptr::null_mut(), &mut len) };
+        let elem = std::mem::size_of::<SysLogicalProcInfo>();
+        let mut cores = 0usize;
+        if len as usize >= elem {
+            let mut buf = vec![
+                SysLogicalProcInfo { processor_mask: 0, relationship: 0, _pad: [0; 2] };
+                len as usize / elem
+            ];
+            if unsafe { GetLogicalProcessorInformation(buf.as_mut_ptr(), &mut len) } != 0 {
+                cores = buf.iter().filter(|i| i.relationship == 0).count();
+            }
+        }
+        (name, cores)
+    }
+
+    pub fn os_version() -> String {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let Ok(k) = hklm.open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") else {
+            return "Windows".into();
+        };
+        let name = k.get_value::<String, _>("ProductName").unwrap_or_else(|_| "Windows".into());
+        let build = k.get_value::<String, _>("CurrentBuildNumber").unwrap_or_default();
+        if build.is_empty() { name } else { format!("{name} (build {build})") }
+    }
+
+    pub fn gpu_info() -> (Vec<String>, Vec<String>) {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let Ok(cls) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}") else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut names = Vec::new();
+        let mut details = Vec::new();
+        for sub in cls.enum_keys().flatten() {
+            if sub.len() != 4 || !sub.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(k) = cls.open_subkey(&sub) else { continue };
+            let Ok(desc) = k.get_value::<String, _>("DriverDesc") else { continue };
+            let desc = desc.trim().to_string();
+            if desc.is_empty() { continue; }
+            let ver = k.get_value::<String, _>("DriverVersion").unwrap_or_default();
+            let status: u32 = k.get_value("ConfigManagerErrorCode").unwrap_or(0);
+            names.push(desc.clone());
+            details.push(format!("{desc} | driver {ver} | status {status}"));
+        }
+        (names, details)
+    }
+
+    pub fn heavy_processes(my_pid: u32) -> Vec<ProcessUsage> {
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE || snap.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        };
+        if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+            loop {
+                let pid = entry.th32_process_id;
+                if pid > 4 && pid != my_pid {
+                    let end = entry.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(entry.sz_exe_file.len());
+                    let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
+                    if !is_essential_process(&name) {
+                        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+                        if !h.is_null() {
+                            let mut pmc = ProcessMemoryCounters {
+                                cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                                page_fault_count: 0,
+                                peak_working_set_size: 0,
+                                working_set_size: 0,
+                                quota_peak_paged_pool_usage: 0,
+                                quota_paged_pool_usage: 0,
+                                quota_peak_non_paged_pool_usage: 0,
+                                quota_non_paged_pool_usage: 0,
+                                pagefile_usage: 0,
+                                peak_pagefile_usage: 0,
+                            };
+                            if unsafe { K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb) } != 0 && pmc.working_set_size >= 83_886_080 {
+                                out.push(ProcessUsage { pid, name, mem_mb: (pmc.working_set_size / (1024 * 1024)) as u64, cpu_pct: 0.0 });
+                            }
+                            unsafe { CloseHandle(h) };
+                        }
+                    }
+                }
+                if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        out.sort_by(|a, b| b.mem_mb.cmp(&a.mem_mb));
+        out.truncate(8);
+        out
+    }
+
+    unsafe fn token_user_sid(proc_handle: *mut c_void) -> Option<Vec<u8>> {
+        let mut tok = std::ptr::null_mut();
+        if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut tok) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(tok, TOKEN_USER, std::ptr::null_mut(), 0, &mut len);
+        let mut buf = vec![0u8; len as usize];
+        let ok = len > 0 && GetTokenInformation(tok, TOKEN_USER, buf.as_mut_ptr(), len, &mut len) != 0;
+        CloseHandle(tok);
+        if ok { Some(buf) } else { None }
+    }
+
+    pub fn process_info(pid: u32) -> Option<(String, bool)> {
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 4096];
+        let mut sz = buf.len() as u32;
+        let name = if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut sz) } != 0 {
+            let full = String::from_utf16_lossy(&buf[..sz as usize]);
+            Path::new(&full).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or(full)
+        } else {
+            String::new()
+        };
+        let same_user = unsafe {
+            match (token_user_sid(h), token_user_sid(GetCurrentProcess())) {
+                (Some(t), Some(me)) => {
+                    let s1 = *(t.as_ptr() as *const *const u8);
+                    let s2 = *(me.as_ptr() as *const *const u8);
+                    EqualSid(s1, s2) != 0
+                }
+                _ => false,
+            }
+        };
+        unsafe { CloseHandle(h) };
+        if name.is_empty() { None } else { Some((name, same_user)) }
     }
 }

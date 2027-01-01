@@ -498,24 +498,28 @@ fn apply_process_cpu_tuning(pid: u32, cpu_cores_pct: u8, high_priority: bool) ->
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mask: u64 = if cores >= 64 { u64::MAX } else { (1u64 << cores) - 1 };
-        let mut script = format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ ");
-        if cores < total {
-            script.push_str(&format!("$p.ProcessorAffinity = [IntPtr]{mask}; "));
-            notes.push(format!("affinity mask 0x{mask:x}"));
+        use std::ffi::c_void;
+        const PROCESS_SET_INFORMATION: u32 = 0x0200;
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn SetProcessAffinityMask(process: *mut c_void, mask: usize) -> i32;
+            fn SetPriorityClass(process: *mut c_void, priority_class: u32) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
         }
-        if high_priority {
-            script.push_str("$p.PriorityClass = 'AboveNormal'; ");
-            notes.push("AboveNormal priority".into());
+        let mask: usize = if cores >= usize::BITS as usize { usize::MAX } else { (1usize << cores) - 1 };
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if !h.is_null() {
+                if cores < total && SetProcessAffinityMask(h, mask) != 0 {
+                    notes.push(format!("affinity mask 0x{mask:x}"));
+                }
+                if high_priority && SetPriorityClass(h, ABOVE_NORMAL_PRIORITY_CLASS) != 0 {
+                    notes.push("AboveNormal priority".into());
+                }
+                CloseHandle(h);
+            }
         }
-        script.push('}');
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(0x0800_0000)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
     }
 
     format!("[SM Craft] Processing allocation: {}", notes.join(" · "))

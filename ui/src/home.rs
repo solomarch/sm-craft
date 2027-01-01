@@ -67,6 +67,7 @@ pub struct State {
     switch_cooldown_until: Option<Instant>,
     root: std::path::PathBuf,
     logo_handle: Handle,
+    host_ram_gb: f32,
 }
 
 impl State {
@@ -82,6 +83,7 @@ impl State {
     }
 
     pub fn new(engine: &Engine, companion: &mut CompanionState, logo_handle: Handle) -> (Self, Task<Msg>) {
+        let host_gb = (solocraft_core::booster::host_ram_mb() as f32 / 1024.0).floor().max(16.0);
         let mut s = State {
             account: None,
             custom_skin: false,
@@ -94,6 +96,7 @@ impl State {
             switch_cooldown_until: None,
             root: engine.paths().root.clone(),
             logo_handle,
+            host_ram_gb: host_gb,
         };
         let skin_task = s.reload_local_task(engine, companion);
         (s, skin_task)
@@ -198,9 +201,10 @@ impl State {
             }
             Msg::RamGb(gb) => {
                 if let Some(id) = self.selected.clone() {
-                    let mb = ((gb * 1024.0).round() as u32).clamp(1024, 16384);
+                    let max_mb = (self.host_ram_gb.round() as u32 * 1024).max(16384);
                     if let Some(i) = self.instances.iter_mut().find(|x| x.id == id) {
-                        i.max_ram_mb = mb;
+                        let min_mb = i.min_ram_mb.max(1024).min(max_mb);
+                        i.max_ram_mb = ((gb * 1024.0).round() as u32).clamp(min_mb, max_mb);
                         let clone = i.clone();
                         let _ = engine.store.save_instance(&clone);
                     }
@@ -370,12 +374,15 @@ impl State {
         .color(theme::MUTED);
 
         // Live Allocated RAM bar right in Hero
-        let ram_gb = sel.map(|i| (i.max_ram_mb as f32 / 1024.0).clamp(2.0, 16.0)).unwrap_or(6.0);
+        let max_gb = self.host_ram_gb.max(16.0);
+        let min_gb = sel.map(|i| (i.min_ram_mb as f32 / 1024.0).clamp(1.0, max_gb)).unwrap_or(1.0);
+        let cur_gb = sel.map(|i| i.max_ram_mb as f32 / 1024.0).unwrap_or(6.0);
+        let ram_gb = cur_gb.clamp(min_gb, max_gb);
         let ram_row = container(
             row![
                 text("Allocated RAM").size(11).font(theme::bold()).color(theme::MUTED),
-                container(slider(2.0..=16.0, ram_gb, Msg::RamGb).step(0.5_f32).style(theme::slider)).width(190),
-                text(format!("{ram_gb:.1} GB")).size(11.5).font(theme::bold()).color(theme::accent()),
+                container(slider(min_gb..=max_gb, ram_gb, Msg::RamGb).step(0.5_f32).style(theme::slider)).width(190),
+                text(format!("{cur_gb:.1} GB")).size(11.5).font(theme::bold()).color(theme::accent()),
             ]
             .spacing(10)
             .align_y(iced::Center),

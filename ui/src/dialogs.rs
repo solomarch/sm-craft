@@ -86,6 +86,10 @@ impl FoundState {
         self.importing
     }
 
+    pub fn has_error(&self) -> bool {
+        matches!(&self.note, Some(Err(_)))
+    }
+
     pub fn open(engine: &Arc<Engine>) -> (Self, Task<FMsg>) {
         let mut s = FoundState { items: vec![], sel: vec![], scanning: false, importing: false, note: None };
         let t = s.scan(engine);
@@ -155,13 +159,12 @@ impl FoundState {
                 }
                 self.note = Some(Err(bad.join(" · ")));
                 if !ok.is_empty() {
-                    return (self.scan(engine), FOut::Reload(format!("Imported {}", ok.join(", "))));
+                    let t = self.scan(engine);
+                    self.note = Some(Err(bad.join(" · ")));
+                    return (t, FOut::Reload(format!("Imported {}", ok.join(", "))));
                 }
             }
             FMsg::Close => {
-                if self.importing {
-                    return (Task::none(), FOut::None);
-                }
                 return (Task::none(), FOut::Close);
             }
         }
@@ -198,6 +201,20 @@ impl FoundState {
             body = body.push(scrollable(l).height(Fill));
         }
         body = body.push(text("Pick what to bring into SM Craft. Your original launchers are never changed.").size(11.5).color(theme::MUTED));
+        if self.importing {
+            body = body.push(
+                container(
+                    column![
+                        text("Importing selected instances in background — safe to hide").size(12).font(theme::bold()).color(theme::BONE),
+                        iced::widget::progress_bar(0.0..=1.0, 0.5).girth(5),
+                    ]
+                    .spacing(6),
+                )
+                .padding([10, 12])
+                .width(Fill)
+                .style(theme::diag_info),
+            );
+        }
         if let Some(n) = &self.note {
             body = body.push(text(match n { Ok(s) | Err(s) => s.clone() }).size(12).color(if n.is_ok() { theme::OK } else { theme::DANGER }));
         }
@@ -206,12 +223,12 @@ impl FoundState {
         let footer = row![
             text("Files are copied. Accounts are not: sign in once in SM Craft.").size(11).color(theme::MUTED).width(Fill),
             btn("Scan again", Some("refresh"), (!self.scanning && !self.importing).then_some(FMsg::Scan), theme::plain_btn),
-            btn("Cancel", None, (!self.importing).then_some(FMsg::Close), theme::plain_btn),
+            btn(if self.importing { "Hide" } else { "Cancel" }, None, Some(FMsg::Close), theme::plain_btn),
             btn(go, None, (any && !self.importing).then_some(FMsg::Import), theme::btn_primary),
         ]
         .spacing(8)
         .align_y(iced::Center);
-        frame_closable("Found on this PC", (!self.importing).then_some(FMsg::Close), body.into(), footer.into(), 660.0, 460.0)
+        frame_closable("Found on this PC", Some(FMsg::Close), body.into(), footer.into(), 660.0, 460.0)
     }
 }
 
