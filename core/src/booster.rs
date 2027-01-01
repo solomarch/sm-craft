@@ -1208,6 +1208,7 @@ mod tests {
         assert_eq!(rec_low.simulation_distance, 6);
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_system_scan_reads_windows_cim_data() {
         let report = system_scan(&std::env::temp_dir());
