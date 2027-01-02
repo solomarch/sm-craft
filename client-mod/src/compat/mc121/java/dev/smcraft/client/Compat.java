@@ -99,9 +99,64 @@ public final class Compat {
     }
 
     private static net.minecraft.util.Identifier logoTex;
+    private static boolean drawInit;
+    private static java.lang.reflect.Method drawTex10;
+    private static java.lang.reflect.Method drawTex9;
+    private static java.util.function.Function<net.minecraft.util.Identifier, net.minecraft.client.render.RenderLayer> guiLayerFn;
+
+    private static void initDrawTexture() {
+        if (drawInit) return;
+        drawInit = true;
+        try {
+            Class<?> idCls = net.minecraft.util.Identifier.class;
+            Class<?> fnCls = java.util.function.Function.class;
+            for (java.lang.reflect.Method m : DrawContext.class.getMethods()) {
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 10 && p[0] == fnCls && p[1] == idCls
+                        && p[2] == int.class && p[3] == int.class
+                        && p[4] == float.class && p[5] == float.class
+                        && p[6] == int.class && p[7] == int.class
+                        && p[8] == int.class && p[9] == int.class) {
+                    drawTex10 = m;
+                    break;
+                }
+                if (drawTex9 == null && p.length == 9 && p[0] == idCls
+                        && p[1] == int.class && p[2] == int.class
+                        && p[3] == float.class && p[4] == float.class
+                        && p[5] == int.class && p[6] == int.class
+                        && p[7] == int.class && p[8] == int.class) {
+                    drawTex9 = m;
+                }
+            }
+            if (drawTex10 != null) {
+                java.lang.reflect.Method rlMethod = null;
+                try {
+                    rlMethod = net.minecraft.client.render.RenderLayer.class.getMethod("getGuiTextured", idCls);
+                } catch (NoSuchMethodException ignored) {
+                    try {
+                        rlMethod = net.minecraft.client.render.RenderLayer.class.getMethod("method_62277", idCls);
+                    } catch (NoSuchMethodException ignored2) {}
+                }
+                if (rlMethod != null) {
+                    final java.lang.reflect.Method target = rlMethod;
+                    guiLayerFn = id -> {
+                        try {
+                            return (net.minecraft.client.render.RenderLayer) target.invoke(null, id);
+                        } catch (Throwable ignored) {
+                            return null;
+                        }
+                    };
+                } else {
+                    drawTex10 = null;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public static boolean drawLogoTexture(DrawContext c, int x, int y, int size) {
         try {
+            initDrawTexture();
+            if (drawTex10 == null && drawTex9 == null) return false;
             if (logoTex == null) {
                 try (java.io.InputStream in = SoloClient.class.getResourceAsStream("/assets/smcraft-client/icon.png")) {
                     if (in == null) return false;
@@ -113,9 +168,13 @@ public final class Compat {
                     MinecraftClient.getInstance().getTextureManager().registerTexture(logoTex, tex);
                 }
             }
-            c.drawTexture(
-                    net.minecraft.client.render.RenderLayer::getGuiTextured,
-                    logoTex, x, y, 0f, 0f, size, size, size, size);
+            if (drawTex10 != null && guiLayerFn != null) {
+                drawTex10.invoke(c, guiLayerFn, logoTex, x, y, 0f, 0f, size, size, size, size);
+            } else if (drawTex9 != null) {
+                drawTex9.invoke(c, logoTex, x, y, 0f, 0f, size, size, size, size);
+            } else {
+                return false;
+            }
             return true;
         } catch (Throwable ignored) {
             return false;
