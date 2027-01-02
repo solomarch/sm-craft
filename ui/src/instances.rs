@@ -81,6 +81,25 @@ pub enum Msg {
     BisectStep(smcraft_core::bisect::Outcome),
     BisectRestore,
     BisectUpdated(String, Res<Option<smcraft_core::bisect::BisectState>>),
+    DetailTabMsg(DetailTab),
+    OptQuery(String),
+    OptCat(String),
+    OptSet(String, String),
+    OptSave,
+    CreateSnapshot,
+    RestoreSnapshot(String),
+    ToggleOverride(&'static str, bool),
+    ResetOverride(&'static str),
+    UploadLatestLog,
+    LogUploaded(Res<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailTab {
+    Overview,
+    Options,
+    LogsBisect,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +212,12 @@ pub struct State {
     modal_hidden: bool,
     bisect: Option<smcraft_core::bisect::BisectState>,
     bisect_busy: bool,
+    detail_tab: DetailTab,
+    opt_query: String,
+    opt_cat: String,
+    options_cache: Vec<smcraft_core::booster::GameOption>,
+    options_dirty: bool,
+    snapshots: Vec<smcraft_core::booster::SnapshotInfo>,
     pub note: Option<Result<String, String>>,
 }
 
@@ -202,6 +227,11 @@ impl State {
         let selected = ops::default_instance_id(engine).or_else(|| list.first().map(|i| i.id.clone()));
         let server_port = selected.as_deref().map(|id| smcraft_core::server::config(engine.paths(), id).port);
         let bisect = selected.as_deref().and_then(|id| smcraft_core::bisect::load(engine.paths(), id));
+        let snapshots = selected.as_deref().map(|id| smcraft_core::booster::list_snapshots(engine.paths(), id)).unwrap_or_default();
+        let options_cache = selected.as_deref().map(|id| {
+            let txt = std::fs::read_to_string(engine.paths().game_dir(id).join("options.txt")).unwrap_or_default();
+            smcraft_core::booster::parse_options_structured(&txt)
+        }).unwrap_or_default();
         State {
             selected,
             list,
@@ -225,6 +255,12 @@ impl State {
             modal_hidden: false,
             bisect,
             bisect_busy: false,
+            detail_tab: DetailTab::Overview,
+            opt_query: String::new(),
+            opt_cat: "All".into(),
+            options_cache,
+            options_dirty: false,
+            snapshots,
             server_port,
             groups: engine.store.load_settings().groups,
             accounts: vec![],
@@ -314,6 +350,10 @@ impl State {
                 self.last_click = Some((id.clone(), now));
                 self.server_port = Some(smcraft_core::server::config(engine.paths(), &id).port);
                 self.bisect = smcraft_core::bisect::load(engine.paths(), &id);
+                self.snapshots = smcraft_core::booster::list_snapshots(engine.paths(), &id);
+                let txt = std::fs::read_to_string(engine.paths().game_dir(&id).join("options.txt")).unwrap_or_default();
+                self.options_cache = smcraft_core::booster::parse_options_structured(&txt);
+                self.options_dirty = false;
                 self.selected = Some(id.clone());
                 if !self.add_or_edit_busy() {
                     self.mode = Mode::View;
@@ -731,6 +771,157 @@ impl State {
                     },
                     |(id, r)| Msg::BisectUpdated(id, r),
                 );
+            }
+            Msg::DetailTabMsg(t) => {
+                self.detail_tab = t;
+                if t == DetailTab::Options {
+                    if let Some(id) = &self.selected {
+                        let txt = std::fs::read_to_string(engine.paths().game_dir(id).join("options.txt")).unwrap_or_default();
+                        self.options_cache = smcraft_core::booster::parse_options_structured(&txt);
+                        self.options_dirty = false;
+                    }
+                }
+            }
+            Msg::OptQuery(q) => self.opt_query = q,
+            Msg::OptCat(c) => self.opt_cat = c,
+            Msg::OptSet(k, v) => {
+                if let Some(opt) = self.options_cache.iter_mut().find(|o| o.key == k) {
+                    opt.value = v;
+                    self.options_dirty = true;
+                }
+            }
+            Msg::OptSave => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if engine.is_running(&id) {
+                    self.note = Some(Err("Stop the game before editing options.txt".into()));
+                    return Task::none();
+                }
+                let _ = smcraft_core::booster::create_snapshot(engine.paths(), &id, "Before options.txt edit");
+                self.snapshots = smcraft_core::booster::list_snapshots(engine.paths(), &id);
+                let opt_path = engine.paths().game_dir(&id).join("options.txt");
+                let old = std::fs::read_to_string(&opt_path).unwrap_or_default();
+                let pairs: Vec<(String, String)> = self.options_cache.iter().map(|o| (o.key.clone(), o.value.clone())).collect();
+                let patched = smcraft_core::booster::patch_options(&old, &pairs);
+                match std::fs::write(&opt_path, patched) {
+                    Ok(()) => {
+                        self.options_dirty = false;
+                        self.note = Some(Ok("Saved options.txt (snapshot backup created).".into()));
+                    }
+                    Err(e) => self.note = Some(Err(ops::err(e))),
+                }
+            }
+            Msg::CreateSnapshot => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                match smcraft_core::booster::create_snapshot(engine.paths(), &id, "Manual snapshot") {
+                    Ok(info) => {
+                        self.snapshots = smcraft_core::booster::list_snapshots(engine.paths(), &id);
+                        self.note = Some(Ok(format!("Created snapshot ({} config files).", info.files)));
+                    }
+                    Err(e) => self.note = Some(Err(ops::err(e))),
+                }
+            }
+            Msg::RestoreSnapshot(snap_id) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if engine.is_running(&id) {
+                    self.note = Some(Err("Stop the game before restoring a snapshot.".into()));
+                    return Task::none();
+                }
+                match smcraft_core::booster::restore_snapshot(engine.paths(), &id, &snap_id) {
+                    Ok(n) => {
+                        let txt = std::fs::read_to_string(engine.paths().game_dir(&id).join("options.txt")).unwrap_or_default();
+                        self.options_cache = smcraft_core::booster::parse_options_structured(&txt);
+                        self.options_dirty = false;
+                        self.note = Some(Ok(format!("Restored {n} file(s) from snapshot.")));
+                    }
+                    Err(e) => self.note = Some(Err(ops::err(e))),
+                }
+            }
+            Msg::ToggleOverride(which, on) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if let Ok(mut inst) = engine.store.get_instance(&id) {
+                    let s = engine.store.load_settings();
+                    match which {
+                        "ram" => {
+                            inst.override_global_ram = on;
+                            if !on {
+                                inst.min_ram_mb = s.default_min_ram_mb;
+                                inst.max_ram_mb = s.default_max_ram_mb;
+                            }
+                        }
+                        "java" => {
+                            inst.override_global_java = on;
+                            if !on { inst.java_path = None; }
+                        }
+                        "gc" => {
+                            inst.override_global_gc = on;
+                            if !on { inst.jvm_args.clear(); }
+                        }
+                        "hooks" => {
+                            inst.override_global_hooks = on;
+                            if !on {
+                                inst.pre_launch.clear();
+                                inst.post_exit.clear();
+                            }
+                        }
+                        _ => {}
+                    }
+                    if engine.store.save_instance(&inst).is_ok() {
+                        self.list = sorted(engine.store.list_instances());
+                    }
+                }
+            }
+            Msg::ResetOverride(which) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if let Ok(mut inst) = engine.store.get_instance(&id) {
+                    let s = engine.store.load_settings();
+                    match which {
+                        "ram" => {
+                            inst.override_global_ram = false;
+                            inst.min_ram_mb = s.default_min_ram_mb;
+                            inst.max_ram_mb = s.default_max_ram_mb;
+                        }
+                        "java" => {
+                            inst.override_global_java = false;
+                            inst.java_path = None;
+                        }
+                        "gc" => {
+                            inst.override_global_gc = false;
+                            inst.jvm_args.clear();
+                        }
+                        "hooks" => {
+                            inst.override_global_hooks = false;
+                            inst.pre_launch.clear();
+                            inst.post_exit.clear();
+                        }
+                        _ => {}
+                    }
+                    if engine.store.save_instance(&inst).is_ok() {
+                        self.list = sorted(engine.store.list_instances());
+                        self.note = Some(Ok("Reset override to global default.".into()));
+                    }
+                }
+            }
+            Msg::UploadLatestLog => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                let paths = engine.paths().clone();
+                return Task::perform(
+                    async move {
+                        let logs = smcraft_core::logs::list_logs(&paths, &id);
+                        let latest = logs.first().ok_or_else(|| "No log file found".to_string())?;
+                        let content = smcraft_core::logs::read_log(&paths, &id, &latest.kind, &latest.name).map_err(ops::err)?;
+                        smcraft_core::logs::upload_mclogs(&content).await.map_err(ops::err)
+                    },
+                    Msg::LogUploaded,
+                );
+            }
+            Msg::LogUploaded(res) => {
+                match res {
+                    Ok(url) => {
+                        self.note = Some(Ok(format!("Uploaded log: {url} (copied)")));
+                        return iced::clipboard::write(url);
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
             }
             Msg::BisectStep(outcome) => {
                 if self.bisect_busy { return Task::none(); }
@@ -1361,37 +1552,210 @@ impl State {
         } else if let Some(s) = state.filter(|s| !s.detail.is_empty() && !matches!(s.state.as_str(), "running")) {
             col = col.push(container(text(&s.detail).size(12)).padding([8, 10]).width(Fill).style(theme::box2));
         }
-        let kv = |k: &'static str, v: String| row![text(k).size(12).color(theme::MUTED), Space::new().width(Fill), text(v).size(12)];
-        col = col.push(container(column![kv("Playtime", play_text(i.play_time_secs)), kv("Account", acc), kv("RAM", format!("{}-{} MB", i.min_ram_mb, i.max_ram_mb))].spacing(5)).padding([9, 11]).width(Fill).style(theme::box2));
+        let tab_btn = |lbl: &'static str, t: DetailTab| {
+            let on = self.detail_tab == t;
+            button(text(lbl).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                .padding([5, 9])
+                .style(theme::gchip(on))
+                .on_press(Msg::DetailTabMsg(t))
+        };
+        let ext_btn = |lbl: &'static str, g: GoTo| {
+            button(text(lbl).size(11.5).font(theme::bold()).wrapping(iced::widget::text::Wrapping::None))
+                .padding([5, 9])
+                .style(theme::gchip(false))
+                .on_press(Msg::Go(g))
+        };
+        col = col.push(
+            iced::widget::Row::with_children(vec![
+                tab_btn("Overview", DetailTab::Overview).into(),
+                ext_btn("Mods", GoTo::Mods).into(),
+                ext_btn("Worlds", GoTo::Worlds).into(),
+                tab_btn("Options", DetailTab::Options).into(),
+                tab_btn("Logs", DetailTab::LogsBisect).into(),
+                tab_btn("Settings", DetailTab::Settings).into(),
+            ])
+            .spacing(5)
+            .wrap()
+            .vertical_spacing(5.0),
+        );
 
         let mgr = |ic: &'static str, label: &'static str, m: Msg| -> Element<'a, Msg> {
-            button(container(row![ic_s(ic, theme::BONE), text(label).size(13).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([9, 8]).style(theme::plain_btn).on_press(m).into()
+            button(container(row![ic_s(ic, theme::BONE), text(label).size(12.5).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([8, 8]).style(theme::plain_btn).on_press(m).into()
         };
-        let sect = |t: &'static str| -> Element<'a, Msg> { text(t).size(11).font(theme::bold()).color(theme::DIM).into() };
+        let sect = |t: &'static str| -> Element<'a, Msg> { text(t).size(10.5).font(theme::bold()).color(theme::DIM).into() };
         let line = || container(Space::new()).width(Fill).height(1).style(theme::vline);
-        col = col.push(line());
-        col = col.push(sect("MANAGE"));
-        col = col.push(row![mgr("edit", "Edit", Msg::Edit), mgr("puzzle", "Mods", Msg::Go(GoTo::Mods))].spacing(6));
-        col = col.push(row![mgr("folder", "Worlds", Msg::Go(GoTo::Worlds)), mgr("terminal", "Console", Msg::ToggleConsole)].spacing(6));
-        col = col.push(row![mgr("file", "Logs", Msg::Go(GoTo::Logs)), mgr("folder", "Folder", Msg::OpenFolder(i.id.clone(), "game"))].spacing(6));
-        if let Some(b) = &self.bisect {
-            if b.active {
-                let b_idle = !self.bisect_busy;
+        let kv = |k: &'static str, v: String| row![text(k).size(12).color(theme::MUTED), Space::new().width(Fill), text(v).size(12).font(iced::Font::MONOSPACE)];
+
+        match self.detail_tab {
+            DetailTab::Overview => {
                 col = col.push(
                     container(
                         column![
-                            text(format!("MOD BISECT · ROUND {}", b.round)).size(10.5).font(theme::bold()).color(theme::CYAN),
-                            text(format!("{} suspects · {} disabled", b.suspects.len(), b.disabled_half.len())).size(11.5).color(theme::MUTED),
+                            kv("Playtime", play_text(i.play_time_secs)),
+                            kv("Launches", i.launch_count.to_string()),
+                            kv("Account", acc),
+                            kv("RAM", format!("{}-{} MB", i.min_ram_mb, i.max_ram_mb)),
+                        ]
+                        .spacing(5),
+                    )
+                    .padding([9, 11])
+                    .width(Fill)
+                    .style(theme::box2),
+                );
+                if let Some(s) = state.filter(|s| matches!(s.state.as_str(), "stopped" | "crashed") && !s.detail.is_empty()) {
+                    let crashed = s.state == "crashed";
+                    let mut sc = column![
+                        text(if crashed { "LAST SESSION CRASHED" } else { "LAST SESSION SUMMARY" })
+                            .size(10.5)
+                            .font(theme::bold())
+                            .color(if crashed { theme::DANGER } else { theme::CYAN }),
+                        text(&s.detail).size(12).color(theme::BONE),
+                        text(format!("RAM: {}-{} MB · GPU: {}", i.min_ram_mb, i.max_ram_mb, if i.use_nvidia_gpu { "Discrete" } else { "Auto" })).size(11).color(theme::MUTED),
+                    ]
+                    .spacing(5);
+                    if crashed {
+                        sc = sc.push(
                             row![
-                                button(container(text("Works").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_primary).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Works))),
-                                button(container(text("Broken").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_danger).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Broken))),
+                                button(text("Upload mclogs").size(11.5).font(theme::bold())).padding([6, 10]).style(theme::plain_btn).on_press(Msg::UploadLatestLog),
+                                button(text("Bisect Mods").size(11.5).font(theme::bold())).padding([6, 10]).style(theme::btn_danger).on_press_maybe((!act && !self.bisect_busy).then_some(Msg::BisectStart)),
                             ]
                             .spacing(6),
-                            row![
-                                button(container(text("Unsure").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Unsure))),
-                                button(container(text("Restore All").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectRestore)),
-                            ]
-                            .spacing(6),
+                        );
+                    }
+                    col = col.push(container(sc).padding([9, 11]).width(Fill).style(if crashed { theme::diag_bad } else { theme::box2 }));
+                }
+                col = col.push(row![mgr("edit", "Edit", Msg::Edit), mgr("folder", "Folder", Msg::OpenFolder(i.id.clone(), "game"))].spacing(6));
+
+                // 1-Click Safe Snapshot & Rollback
+                let mut snap_col = column![
+                    row![
+                        sect("SNAPSHOTS"),
+                        Space::new().width(Fill),
+                        button(text("+ Snapshot").size(11).font(theme::bold())).padding([4, 9]).style(theme::plain_btn).on_press(Msg::CreateSnapshot),
+                    ]
+                    .align_y(iced::Center),
+                ]
+                .spacing(6);
+                if let Some(latest) = self.snapshots.first() {
+                    snap_col = snap_col.push(
+                        row![
+                            column![text(&latest.label).size(12).font(theme::bold()), text(format!("{} config file(s)", latest.files)).size(11).color(theme::MUTED)].spacing(2).width(Fill),
+                            button(text("Restore").size(11.5).font(theme::bold())).padding([5, 10]).style(theme::sec_btn).on_press_maybe((!act).then_some(Msg::RestoreSnapshot(latest.id.clone()))),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Center),
+                    );
+                } else {
+                    snap_col = snap_col.push(text("No snapshots yet. Auto-saved before FPS Booster or options edits.").size(11).color(theme::MUTED));
+                }
+                col = col.push(container(snap_col).padding([9, 11]).width(Fill).style(theme::box2));
+            }
+            DetailTab::Options => {
+                if act {
+                    col = col.push(container(text("Stop the game before editing options.txt").size(12).color(theme::WARN)).padding([9, 11]).width(Fill).style(theme::diag_info));
+                }
+                let cats = ["All", "Video & Display", "Quality & Particles", "Audio", "Controls & Camera"];
+                col = col.push(text_input("Search options.txt…", &self.opt_query).style(theme::search_input).padding([7, 10]).on_input(Msg::OptQuery));
+                col = col.push(
+                    iced::widget::Row::with_children(
+                        cats.iter().map(|&c| button(text(c).size(10.5).font(theme::bold())).padding([4, 8]).style(theme::gchip(self.opt_cat == c)).on_press(Msg::OptCat(c.to_string())).into()).collect::<Vec<_>>(),
+                    )
+                    .spacing(4)
+                    .wrap()
+                    .vertical_spacing(4.0),
+                );
+                let q = self.opt_query.trim().to_ascii_lowercase();
+                let mut olist = column![].spacing(5);
+                let mut shown = 0usize;
+                for opt in &self.options_cache {
+                    if self.opt_cat != "All" && opt.category != self.opt_cat {
+                        continue;
+                    }
+                    if !q.is_empty() && !opt.key.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    shown += 1;
+                    let k = opt.key.clone();
+                    let ctrl: Element<Msg> = match opt.kind {
+                        smcraft_core::booster::OptionKind::Bool => {
+                            let on = opt.value == "true";
+                            button(text(if on { "ON" } else { "OFF" }).size(11).font(theme::bold())).padding([4, 10]).style(theme::gchip(on)).on_press_maybe((!act).then(|| Msg::OptSet(k, if on { "false" } else { "true" }.into()))).into()
+                        }
+                        _ => {
+                            if act {
+                                text(&opt.value).size(11.5).color(theme::MUTED).into()
+                            } else {
+                                text_input("", &opt.value).style(theme::input).padding([4, 7]).size(11.5).width(90).on_input(move |v| Msg::OptSet(k.clone(), v)).into()
+                            }
+                        }
+                    };
+                    olist = olist.push(row![text(&opt.key).size(11.5).width(Fill), ctrl].spacing(6).align_y(iced::Center));
+                    if shown >= 40 {
+                        break;
+                    }
+                }
+                if shown == 0 {
+                    olist = olist.push(text("No options found (launch once to generate options.txt).").size(11.5).color(theme::MUTED));
+                }
+                col = col.push(container(scrollable(olist).height(220)).padding(8).width(Fill).style(theme::box2));
+                col = col.push(
+                    button(container(text(if self.options_dirty { "Save options.txt *" } else { "Save options.txt" }).size(12.5).font(theme::bold())).center_x(Fill))
+                        .width(Fill)
+                        .padding([8, 0])
+                        .style(if self.options_dirty { theme::btn_primary } else { theme::plain_btn })
+                        .on_press_maybe((!act && !self.options_cache.is_empty()).then_some(Msg::OptSave)),
+                );
+            }
+            DetailTab::LogsBisect => {
+                col = col.push(row![mgr("terminal", "Console", Msg::ToggleConsole), mgr("file", "Logs", Msg::Go(GoTo::Logs))].spacing(6));
+                col = col.push(mgr("refresh", "Upload Latest Log to mclogs", Msg::UploadLatestLog));
+                if let Some(b) = &self.bisect {
+                    if b.active {
+                        let b_idle = !self.bisect_busy;
+                        col = col.push(
+                            container(
+                                column![
+                                    text(format!("MOD BISECT · ROUND {}", b.round)).size(10.5).font(theme::bold()).color(theme::CYAN),
+                                    text(format!("{} suspects · {} disabled", b.suspects.len(), b.disabled_half.len())).size(11.5).color(theme::MUTED),
+                                    row![
+                                        button(container(text("Works").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_primary).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Works))),
+                                        button(container(text("Broken").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::btn_danger).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Broken))),
+                                    ]
+                                    .spacing(6),
+                                    row![
+                                        button(container(text("Unsure").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectStep(smcraft_core::bisect::Outcome::Unsure))),
+                                        button(container(text("Restore All").size(12).font(theme::bold())).center_x(Fill)).width(Fill).padding([6, 0]).style(theme::plain_btn).on_press_maybe(b_idle.then_some(Msg::BisectRestore)),
+                                    ]
+                                    .spacing(6),
+                                ]
+                                .spacing(6),
+                            )
+                            .padding([9, 11])
+                            .width(Fill)
+                            .style(theme::box2),
+                        );
+                    }
+                } else if !act && !self.bisect_busy {
+                    col = col.push(mgr("bolt", "Bisect Crashing Mods", Msg::BisectStart));
+                }
+            }
+            DetailTab::Settings => {
+                let ovr_row = |label: &'static str, key: &'static str, on: bool| {
+                    row![
+                        checkbox(on).label(format!("Override Global {label}")).on_toggle(move |v| Msg::ToggleOverride(key, v)).width(Fill),
+                        button(text("Reset").size(11)).padding([4, 8]).style(theme::ghost_btn).on_press(Msg::ResetOverride(key)),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Center)
+                };
+                col = col.push(
+                    container(
+                        column![
+                            sect("OVERRIDE GLOBAL"),
+                            ovr_row("Java Runtime", "java", i.override_global_java),
+                            ovr_row("RAM (Min/Max)", "ram", i.override_global_ram),
+                            ovr_row("GC Preset", "gc", i.override_global_gc),
+                            ovr_row("Launch Hooks", "hooks", i.override_global_hooks),
                         ]
                         .spacing(6),
                     )
@@ -1399,30 +1763,29 @@ impl State {
                     .width(Fill)
                     .style(theme::box2),
                 );
+                col = col.push(mgr("edit", "Edit Full Instance Settings", Msg::Edit));
+                if self.confirm {
+                    col = col.push(
+                        container(
+                            column![
+                                text(format!("Delete \"{}\"?", i.name)).size(13).font(theme::bold()),
+                                text("This removes its worlds, mods and settings. It cannot be undone.").size(12).color(theme::MUTED),
+                                row![
+                                    button(container(text("Delete").size(13).font(theme::bold())).center_x(Fill)).width(Fill).padding([8, 0]).style(theme::btn_danger).on_press(Msg::ConfirmDelete),
+                                    button(container(text("Cancel").size(13).font(theme::bold())).center_x(Fill)).width(Fill).padding([8, 0]).style(theme::plain_btn).on_press(Msg::CancelDelete),
+                                ]
+                                .spacing(6),
+                            ]
+                            .spacing(8),
+                        )
+                        .padding(10)
+                        .width(Fill)
+                        .style(theme::confirm_box),
+                    );
+                } else {
+                    col = col.push(button(container(row![ic_s("trash", Color::WHITE), text("Delete").size(13).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([9, 0]).style(theme::btn_danger).on_press(Msg::AskDelete));
+                }
             }
-        } else if !act && !self.bisect_busy {
-            col = col.push(mgr("bolt", "Bisect Crashing Mods", Msg::BisectStart));
-        }
-        if self.confirm {
-            col = col.push(
-                container(
-                    column![
-                        text(format!("Delete \"{}\"?", i.name)).size(13).font(theme::bold()),
-                        text("This removes its worlds, mods and settings. It cannot be undone.").size(12).color(theme::MUTED),
-                        row![
-                            button(container(text("Delete").size(13).font(theme::bold())).center_x(Fill)).width(Fill).padding([8, 0]).style(theme::btn_danger).on_press(Msg::ConfirmDelete),
-                            button(container(text("Cancel").size(13).font(theme::bold())).center_x(Fill)).width(Fill).padding([8, 0]).style(theme::plain_btn).on_press(Msg::CancelDelete),
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(8),
-                )
-                .padding(10)
-                .width(Fill)
-                .style(theme::confirm_box),
-            );
-        } else {
-            col = col.push(button(container(row![ic_s("trash", Color::WHITE), text("Delete").size(13).font(theme::bold())].spacing(6).align_y(iced::Center)).center_x(Fill)).width(Fill).padding([9, 0]).style(theme::btn_danger).on_press(Msg::AskDelete));
         }
         // SERVER HOSTING
         col = col.push(line());

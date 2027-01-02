@@ -25,7 +25,7 @@ public final class SplashGuard {
         FabricLoader loader = FabricLoader.getInstance();
         for (String modId : new String[]{
                 "drippyloadingscreen", "fancymenu", "customsplash",
-                "loadingbackgrounds", "packmenu", "splash_screen"
+                "loadingbackgrounds", "packmenu", "splash_screen", "custommainmenu"
         }) {
             if (loader.isModLoaded(modId)) {
                 return cachedShow = false;

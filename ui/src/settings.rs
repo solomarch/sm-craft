@@ -49,6 +49,9 @@ pub enum Msg {
     AddGroup,
     RemoveGroup(String),
     Usage(Vec<UsageItem>),
+    CleanLeftovers,
+    LeftoversCleaned(Res<smcraft_core::storage::CleanupSummary>),
+    OpenSetupWizard,
     Drives(Vec<DriveInfo>),
     ToggleChange,
     StorePath(String),
@@ -591,6 +594,29 @@ impl State {
                 self.save_with(engine, |s| s.groups = gs);
             }
             Msg::Usage(u) => self.usage = Some(u),
+            Msg::CleanLeftovers => {
+                let root = engine.paths().root.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || smcraft_core::storage::clean_leftovers(&root).map_err(ops::err))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Msg::LeftoversCleaned,
+                );
+            }
+            Msg::LeftoversCleaned(r) => {
+                match r {
+                    Ok(sum) => {
+                        let mb = sum.freed_bytes as f64 / (1024.0 * 1024.0);
+                        self.note = Some(Ok(format!("Cleaned {} stale file(s), freed {:.1} MB.", sum.removed_files, mb)));
+                        let root = engine.paths().root.clone();
+                        return Task::perform(async move { tokio::task::spawn_blocking(move || smcraft_core::storage::usage(&root)).await.unwrap_or_default() }, Msg::Usage);
+                    }
+                    Err(e) => self.note = Some(Err(e)),
+                }
+            }
+            Msg::OpenSetupWizard => {}
             Msg::Drives(d) => self.drives = d,
             Msg::ToggleChange => {
                 if !self.smoving {
@@ -994,6 +1020,7 @@ impl State {
             iced::widget::Row::with_children(vec![
                 column![muted("Games, mods, Java and assets are stored in".into()), text(engine.paths().root.display().to_string()).size(13.5).font(theme::bold())].spacing(2).width(Fill).into(),
                 muted(format!("Total used: {}", if self.usage.is_some() { fmt(total) } else { "…".into() })),
+                btn("Clean Temp & Leftovers", (!self.smoving).then_some(Msg::CleanLeftovers)),
                 btn(if self.changing { "Cancel" } else { "Change location…" }, (!self.smoving).then_some(Msg::ToggleChange)),
             ])
             .spacing(12)
@@ -1208,18 +1235,52 @@ impl State {
                 checkbox(self.close_games_on_exit).label("Close all running instances when launcher closes").on_toggle(Msg::CloseGamesOnExit),
                 checkbox(self.launch_animations).label("Play startup, closing & instance loading screen animations (5s)").on_toggle(Msg::LaunchAnimations),
                 if msauth::builtin_client_id().trim().is_empty() { column![text("Microsoft app (client) ID").size(12).color(theme::MUTED), field("Optional Azure app client ID", &self.ms_id, Msg::MsId, 420.0)].spacing(4) } else { column![] },
-                primary("Save settings", None, Some(Msg::SaveSettings)),
+                row![
+                    primary("Save settings", None, Some(Msg::SaveSettings)),
+                    btn("Run Setup Wizard", Some(Msg::OpenSetupWizard)),
+                ]
+                .spacing(10),
             ]
             .spacing(10)
             .into(),
         );
+
+        let all_insts = engine.store.list_instances();
+        let total_secs: u64 = all_insts.iter().map(|i| i.play_time_secs).sum();
+        let total_launches: u32 = all_insts.iter().map(|i| i.launch_count).sum();
+        let fmt_time = |secs: u64| {
+            let h = secs / 3600;
+            let m = (secs % 3600) / 60;
+            if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
+        };
+        let mut pt_col = column![
+            row![
+                text(format!("Total Playtime: {}", fmt_time(total_secs))).size(13).font(iced::Font::MONOSPACE).width(Fill),
+                text(format!("Total Launches: {total_launches}")).size(13).font(iced::Font::MONOSPACE).color(theme::MUTED),
+            ]
+            .align_y(iced::Center),
+        ]
+        .spacing(6);
+        let mut sorted_insts = all_insts;
+        sorted_insts.sort_by(|a, b| b.play_time_secs.cmp(&a.play_time_secs));
+        for inst in sorted_insts.iter().take(6) {
+            pt_col = pt_col.push(
+                row![
+                    text(inst.name.clone()).size(12.5).width(Fill),
+                    text(format!("{} launches", inst.launch_count)).size(11.5).font(iced::Font::MONOSPACE).color(theme::DIM),
+                    text(fmt_time(inst.play_time_secs)).size(12).font(iced::Font::MONOSPACE).color(theme::CYAN),
+                ]
+                .spacing(12)
+                .align_y(iced::Center),
+            );
+        }
 
         let mut page = column![].spacing(14).width(Fill);
         if let Some(n) = &self.note {
             let (m, stl): (&str, fn(&iced::Theme) -> container::Style) = match n { Ok(m) => (m, theme::diag_info), Err(m) => (m, theme::diag_bad) };
             page = page.push(container(text(m).size(13)).padding([9, 12]).width(Fill).style(stl));
         }
-        page = page.push(card("Accounts", acc.into())).push(card("Java Runtimes", self.java_card(run))).push(card("Storage", st.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
+        page = page.push(card("Accounts", acc.into())).push(card("Java Runtimes", self.java_card(run))).push(card("Storage", st.into())).push(card("Playtime & Launch Stats", pt_col.into())).push(card("System scan & diagnosis", sys.into())).push(cpu_proc);
 
         let small_pair_1 = row![container(groups).width(Fill), container(updates).width(Fill)].spacing(14);
         page = page.push(small_pair_1).push(data);

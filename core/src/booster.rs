@@ -762,6 +762,175 @@ pub fn patch_options(text: &str, set: &[(String, String)]) -> String {
     out.join("\n") + "\n"
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    Bool,
+    Int,
+    Text,
+}
+
+#[derive(Debug, Clone)]
+pub struct GameOption {
+    pub key: String,
+    pub value: String,
+    pub category: &'static str,
+    pub kind: OptionKind,
+}
+
+fn categorize_option(key: &str) -> &'static str {
+    let k = key.to_ascii_lowercase();
+    if k.contains("sound") || k.contains("music") || k.contains("voice") {
+        "Audio"
+    } else if k.contains("key_") || k.contains("mouse") || k.contains("sensitivity") || k.contains("fov") || k.contains("sneak") || k.contains("sprint") {
+        "Controls & Camera"
+    } else if k.contains("render") || k.contains("fps") || k.contains("vsync") || k.contains("fullscreen") || k.contains("gamma") || k.contains("gui") || k.contains("simulation") {
+        "Video & Display"
+    } else if k.contains("particle") || k.contains("cloud") || k.contains("graphics") || k.contains("mipmap") || k.contains("ao") || k.contains("biome") || k.contains("entity") {
+        "Quality & Particles"
+    } else {
+        "Other"
+    }
+}
+
+pub fn parse_options_structured(text: &str) -> Vec<GameOption> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let val = v.trim();
+        let kind = if val == "true" || val == "false" {
+            OptionKind::Bool
+        } else if val.parse::<i64>().is_ok() {
+            OptionKind::Int
+        } else {
+            OptionKind::Text
+        };
+        out.push(GameOption {
+            key: key.to_string(),
+            value: val.to_string(),
+            category: categorize_option(key),
+            kind,
+        });
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotInfo {
+    pub id: String,
+    pub label: String,
+    pub created_at: i64,
+    pub files: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SnapshotManifest {
+    info: SnapshotInfo,
+    files: BTreeMap<String, String>,
+    mods: Vec<String>,
+}
+
+const SNAPSHOT_FILES: [&str; 5] = [
+    "options.txt",
+    "config/sodium-options.json",
+    "config/embeddium-options.json",
+    "config/sodium-extra-options.json",
+    "config/c2me.toml",
+];
+
+fn snapshots_dir(paths: &Paths, inst_id: &str) -> std::path::PathBuf {
+    paths.instance_dir(inst_id).join(".smcraft-snapshots")
+}
+
+/// Saves a lightweight named snapshot of key configs and mods manifest under `<instance>/.smcraft-snapshots/`.
+pub fn create_snapshot(paths: &Paths, inst_id: &str, label: &str) -> Result<SnapshotInfo> {
+    if !crate::paths::is_valid_segment(inst_id) {
+        return Err(anyhow!("Invalid instance id"));
+    }
+    let game = paths.game_dir(inst_id);
+    let mut files = BTreeMap::new();
+    for rel in SNAPSHOT_FILES {
+        let p = game.join(rel);
+        if p.is_file() {
+            if let Ok(txt) = std::fs::read_to_string(&p) {
+                files.insert(rel.to_string(), txt);
+            }
+        }
+    }
+    let mut mods = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(game.join("mods")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.ends_with(".jar") || n.ends_with(".jar.disabled") {
+                mods.push(n);
+            }
+        }
+    }
+    mods.sort();
+    let now = chrono::Utc::now().timestamp();
+    let id = format!("snap-{now}-{}", std::process::id());
+    let info = SnapshotInfo {
+        id: id.clone(),
+        label: label.to_string(),
+        created_at: now,
+        files: files.len(),
+    };
+    let dir = snapshots_dir(paths, inst_id);
+    std::fs::create_dir_all(&dir)?;
+    let manifest = SnapshotManifest { info: info.clone(), files, mods };
+    crate::paths::atomic_write(&dir.join(format!("{id}.json")), &serde_json::to_vec_pretty(&manifest)?)?;
+    Ok(info)
+}
+
+pub fn list_snapshots(paths: &Paths, inst_id: &str) -> Vec<SnapshotInfo> {
+    if !crate::paths::is_valid_segment(inst_id) {
+        return Vec::new();
+    }
+    let dir = snapshots_dir(paths, inst_id);
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read(&p) {
+            if let Ok(m) = serde_json::from_slice::<SnapshotManifest>(&raw) {
+                out.push(m.info);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out
+}
+
+pub fn restore_snapshot(paths: &Paths, inst_id: &str, snap_id: &str) -> Result<usize> {
+    if !crate::paths::is_valid_segment(inst_id) || !crate::paths::is_valid_segment(snap_id) {
+        return Err(anyhow!("Invalid snapshot or instance id"));
+    }
+    let p = snapshots_dir(paths, inst_id).join(format!("{snap_id}.json"));
+    let raw = std::fs::read(&p).with_context(|| "reading snapshot")?;
+    let m: SnapshotManifest = serde_json::from_slice(&raw).with_context(|| "parsing snapshot")?;
+    let game = paths.game_dir(inst_id);
+    let mut restored = 0usize;
+    for (rel, content) in m.files {
+        if crate::paths::safe_rel(&rel).is_none() {
+            continue;
+        }
+        let dst = game.join(&rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::paths::atomic_write(&dst, content.as_bytes())?;
+        restored += 1;
+    }
+    Ok(restored)
+}
+
 // ---------- backup / undo ----------
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -876,6 +1045,7 @@ pub async fn apply(
     if !crate::paths::is_valid_segment(&inst.id) {
         return Err(anyhow!("Invalid instance ID"));
     }
+    let _ = create_snapshot(paths, &inst.id, &format!("Before FPS Booster ({})", tier.unwrap_or("auto")));
     let hw = tokio::task::spawn_blocking(detect).await?;
     let t = tier.and_then(Tier::parse).unwrap_or_else(|| recommend(&hw));
     let paths_prep = paths.clone();

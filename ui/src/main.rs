@@ -9,6 +9,7 @@ mod icons;
 mod instances;
 mod liquid;
 mod mods;
+mod onboarding;
 mod ops;
 mod pixscene;
 mod servers;
@@ -353,6 +354,7 @@ struct App {
     servers: Option<servers::State>,
     mods: Option<mods::State>,
     mods_open: bool,
+    onboarding: Option<onboarding::State>,
     fps: Option<fps::State>,
     set: Option<settings::State>,
     drawer: Option<drawer::State>,
@@ -393,6 +395,7 @@ enum Msg {
     TickServers,
     ViewConsole(String),
     Mods(mods::Msg),
+    Onboarding(onboarding::Msg),
     Fps(fps::Msg),
     Set(settings::Msg),
     Drawer(drawer::Msg),
@@ -454,6 +457,7 @@ impl App {
             servers: None,
             mods: None,
             mods_open: false,
+            onboarding: None,
             fps: None,
             set: None,
             drawer: None,
@@ -494,6 +498,10 @@ impl App {
                 app.lite = s.lite_mode;
                 app.launch_animations = s.launch_animations;
                 app.perf_mode = s.perf_mode.clone();
+                if !s.onboarding_done && engine.store.list_instances().is_empty() {
+                    let (ob, _) = onboarding::State::open(&engine);
+                    app.onboarding = Some(ob);
+                }
                 let sync_engine = engine.clone();
                 startup_sync = Task::perform(
                     tokio::task::spawn_blocking(move || {
@@ -878,6 +886,34 @@ impl App {
             Msg::TickServers => {
                 if let (Some(e), Some(s)) = (&self.engine, &mut self.servers) {
                     s.refresh_status(e);
+                }
+            }
+            Msg::Set(settings::Msg::OpenSetupWizard) => {
+                if let Some(e) = &self.engine {
+                    let (ob, t) = onboarding::State::open(e);
+                    self.onboarding = Some(ob);
+                    return t.map(Msg::Onboarding);
+                }
+            }
+            Msg::Onboarding(m) => {
+                if let (Some(e), Some(ob)) = (&self.engine, &mut self.onboarding) {
+                    let (t, out) = ob.update(e, m);
+                    if let onboarding::Out::Done(msg) = out {
+                        self.onboarding = None;
+                        let mut s = e.store.load_settings();
+                        s.clamp_optics();
+                        theme::apply_settings(&s);
+                        self.launch_animations = s.launch_animations;
+                        self.perf_mode = s.perf_mode;
+                        self.inst = Some(instances::State::new(e));
+                        if let Some(h) = &mut self.home {
+                            h.reload_local(e, &mut self.companion);
+                        }
+                        if let Some(txt) = msg {
+                            self.toast(true, txt);
+                        }
+                    }
+                    return t.map(Msg::Onboarding);
                 }
             }
             Msg::Set(settings::Msg::InstallJava(major)) => {
@@ -1759,6 +1795,16 @@ impl App {
                     .style(scrim),
             ));
             }
+        }
+        if let Some(ob) = &self.onboarding {
+            layers = layers.push(iced::widget::opaque(
+                container(ob.view().map(Msg::Onboarding))
+                    .width(Fill)
+                    .height(Fill)
+                    .center_x(Fill)
+                    .center_y(Fill)
+                    .style(theme::scrim),
+            ));
         }
         if !self.toasts.is_empty() {
             let mut col = column![].spacing(8).align_x(iced::alignment::Horizontal::Right);

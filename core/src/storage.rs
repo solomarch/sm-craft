@@ -255,6 +255,39 @@ pub fn usage(root: &Path) -> Vec<UsageItem> {
     out
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSummary {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+}
+
+/// Safely removes stale `.tmp` / `.part` / unused download files in cache/temp folders
+/// without ever touching `instances/` worlds or active instances.
+pub fn clean_leftovers(root: &Path) -> Result<CleanupSummary> {
+    let mut summary = CleanupSummary::default();
+    for sub in ["client", "cache", "downloads", "logs", "tmp"] {
+        let dir = root.join(sub);
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let stale = name.ends_with(".tmp") || name.ends_with(".part") || sub == "tmp" || sub == "downloads";
+            if stale {
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if std::fs::remove_file(&p).is_ok() {
+                    summary.removed_files += 1;
+                    summary.freed_bytes += sz;
+                }
+            }
+        }
+    }
+    Ok(summary)
+}
+
 /// Copies the whole data folder to `target`, checks the result, switches the
 /// pointer and only then removes the old folder. On any failure the old data is
 /// left untouched and the partial copy is removed.

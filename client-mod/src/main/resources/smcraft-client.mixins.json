@@ -13,6 +13,7 @@
     "InGameOverlayRendererMixin",
     "ParticleManagerMixin",
     "SplashOverlayMixin",
+    "TitleScreenMixin",
     "WorldMixin"
   ],
   "injectors": { "defaultRequire": 0 }

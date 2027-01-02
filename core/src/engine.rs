@@ -335,6 +335,23 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000 | 0x0000_0200);
         }
+        if inst.override_global_hooks && !inst.pre_launch.trim().is_empty() {
+            let mut parts = inst.pre_launch.split_whitespace();
+            if let Some(prog) = parts.next() {
+                let args: Vec<&str> = parts.collect();
+                let mut hc = std::process::Command::new(prog);
+                hc.args(&args).current_dir(&game_dir);
+                match hc.status() {
+                    Ok(st) if !st.success() => {
+                        return Err(anyhow!("Pre-launch hook exited with {}", st));
+                    }
+                    Err(e) => {
+                        return Err(anyhow!("Could not run pre-launch hook '{}': {e}", prog));
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("Could not start Java at {}: {e}", java.path))?;
@@ -421,12 +438,24 @@ impl Engine {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), h).await;
         }
 
-        // Record play time against the latest saved copy of the instance.
+        // Record play time and launch count against the latest saved copy of the instance.
+        let mut post_exit_cmd = None;
         if let Ok(mut fresh) = self.store.get_instance(id) {
             fresh.last_played = Some(chrono::Utc::now().timestamp());
             fresh.play_time_secs += started.elapsed().as_secs();
+            fresh.launch_count = fresh.launch_count.saturating_add(1);
+            if fresh.override_global_hooks && !fresh.post_exit.trim().is_empty() {
+                post_exit_cmd = Some(fresh.post_exit.clone());
+            }
             crate::home::record_playtime(&self.paths(), started.elapsed().as_secs());
             let _ = self.store.save_instance(&fresh);
+        }
+        if let Some(hook) = post_exit_cmd {
+            let mut parts = hook.split_whitespace();
+            if let Some(prog) = parts.next() {
+                let args: Vec<&str> = parts.collect();
+                let _ = std::process::Command::new(prog).args(&args).current_dir(&game_dir).status();
+            }
         }
 
         let code = status.code();

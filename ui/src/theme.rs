@@ -523,7 +523,7 @@ pub fn accent_bg() -> Background {
 pub fn panel(_: &Theme) -> container::Style {
     container::Style {
         background: Some(glass_fill_gradient(1)),
-        border: border(Color { a: (0.18 * (rim_alpha() / 0.72)).min(0.45), ..glass_glow() }, 14.0),
+        border: border(Color { a: (0.14 * (rim_alpha() / 0.72)).min(0.28), ..glass_glow() }, 14.0),
         ..Default::default()
     }
 }
@@ -532,7 +532,7 @@ pub fn panel(_: &Theme) -> container::Style {
 pub fn tile(_: &Theme) -> container::Style {
     container::Style {
         background: Some(glass_fill_gradient(2)),
-        border: border(Color { a: (0.14 * (rim_alpha() / 0.72)).min(0.38), ..glass_glow() }, 10.0),
+        border: border(Color { a: (0.10 * (rim_alpha() / 0.72)).min(0.22), ..glass_glow() }, 10.0),
         ..Default::default()
     }
 }
@@ -540,8 +540,8 @@ pub fn tile(_: &Theme) -> container::Style {
 /// Layer 3 — clear gray/white glass pill/chip (borderless, see-through).
 pub fn chip(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
-        border: border(Color::from_rgba(1.0, 1.0, 1.0, 0.16), 999.0),
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))),
+        border: border(Color::from_rgba(1.0, 1.0, 1.0, 0.12), 999.0),
         ..Default::default()
     }
 }

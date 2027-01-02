@@ -22,6 +22,13 @@ pub struct Instance {
     pub created_at: i64,
     pub last_played: Option<i64>,
     pub play_time_secs: u64,
+    pub launch_count: u32,
+    pub pre_launch: String,
+    pub post_exit: String,
+    pub override_global_ram: bool,
+    pub override_global_java: bool,
+    pub override_global_gc: bool,
+    pub override_global_hooks: bool,
 }
 
 impl Default for Instance {
@@ -46,6 +53,13 @@ impl Default for Instance {
             created_at: 0,
             last_played: None,
             play_time_secs: 0,
+            launch_count: 0,
+            pre_launch: String::new(),
+            post_exit: String::new(),
+            override_global_ram: false,
+            override_global_java: false,
+            override_global_gc: false,
+            override_global_hooks: false,
         }
     }
 }
@@ -129,6 +143,9 @@ pub struct Settings {
     /// Show full startup, closing, and instance launch loading screens
     #[serde(default = "default_true")]
     pub launch_animations: bool,
+    /// Set true after completing or skipping the first-run onboarding wizard
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 fn default_true() -> bool {
@@ -195,6 +212,7 @@ impl Default for Settings {
             knob_shape: default_knob_shape(),
             perf_mode: default_perf_mode(),
             launch_animations: true,
+            onboarding_done: false,
         }
     }
 }
