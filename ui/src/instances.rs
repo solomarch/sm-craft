@@ -46,6 +46,14 @@ pub enum Msg {
     SimDist(u32),
     GcPreset(String),
     ModToggle(&'static str, bool),
+    GuideSection(u8),
+    PrefGuiScale(u32),
+    PrefFov(u32),
+    PrefGamma(f32),
+    PrefVsync(bool),
+    PrefParticles(u32),
+    PrefAo(bool),
+    PrefBob(bool),
     AddTab(AddTab),
     Packs(dialogs::PMsg),
     Imp(dialogs::IMsg),
@@ -178,6 +186,14 @@ struct Form {
     mod_zoom: bool,
     mod_motion_blur: bool,
     mod_smcraft_hud: bool,
+    guide_section: u8,
+    pref_gui_scale: u32,
+    pref_fov: u32,
+    pref_gamma: f32,
+    pref_vsync: bool,
+    pref_particles: u32,
+    pref_ao: bool,
+    pref_bob: bool,
 }
 
 enum Mode {
@@ -413,6 +429,14 @@ impl State {
                     mod_zoom: true,
                     mod_motion_blur: false,
                     mod_smcraft_hud: true,
+                    guide_section: 1,
+                    pref_gui_scale: 0,
+                    pref_fov: 90,
+                    pref_gamma: 1.0,
+                    pref_vsync: false,
+                    pref_particles: 1,
+                    pref_ao: true,
+                    pref_bob: true,
                     ..Form::default()
                 });
                 self.note = None;
@@ -590,6 +614,14 @@ impl State {
                 "smcraft_hud" => f.mod_smcraft_hud = on,
                 _ => {}
             }),
+            Msg::GuideSection(s) => self.with_form(|f| f.guide_section = if f.guide_section == s { 0 } else { s }),
+            Msg::PrefGuiScale(v) => self.with_form(|f| f.pref_gui_scale = v.min(4)),
+            Msg::PrefFov(v) => self.with_form(|f| f.pref_fov = v.clamp(70, 110)),
+            Msg::PrefGamma(v) => self.with_form(|f| f.pref_gamma = v.clamp(0.0, 1.0)),
+            Msg::PrefVsync(v) => self.with_form(|f| f.pref_vsync = v),
+            Msg::PrefParticles(v) => self.with_form(|f| f.pref_particles = v.min(2)),
+            Msg::PrefAo(v) => self.with_form(|f| f.pref_ao = v),
+            Msg::PrefBob(v) => self.with_form(|f| f.pref_bob = v),
             Msg::AddTab(t) => {
                 self.add_tab = t;
                 if t == AddTab::Packs {
@@ -1103,8 +1135,17 @@ impl State {
             if form.mod_zoom { slugs.push("zoomify"); }
             if form.mod_motion_blur { slugs.push("motionblur"); }
             let want_hud = form.mod_smcraft_hud;
-            let render_dist = form.render_distance;
-            let sim_dist = form.simulation_distance;
+            let prefs = smcraft_core::booster::StartingPrefs {
+                gui_scale: form.pref_gui_scale,
+                fov_deg: form.pref_fov.max(70),
+                gamma: form.pref_gamma,
+                vsync: form.pref_vsync,
+                particles: form.pref_particles,
+                smooth_lighting: form.pref_ao,
+                view_bobbing: form.pref_bob,
+                render_distance: form.render_distance,
+                simulation_distance: form.simulation_distance,
+            };
             let use_nvidia = form.nvidia;
             let jvm_gc = if form.gc_preset == "Generational ZGC" {
                 "-XX:+UseZGC".to_string()
@@ -1122,19 +1163,13 @@ impl State {
                     }
                     eng.store.save_instance(&inst).map_err(ops::err)?;
 
-                    // Pre-configure Render Distance & Simulation Distance in options.txt
+                    // Write Starting Game Preferences into options.txt before first launch
                     let opt_path = eng.paths().game_dir(&inst.id).join("options.txt");
                     if let Some(parent) = opt_path.parent() {
                         std::fs::create_dir_all(parent).map_err(ops::err)?;
                     }
                     let old_opt = std::fs::read_to_string(&opt_path).unwrap_or_default();
-                    let patched_opt = smcraft_core::booster::patch_options(
-                        &old_opt,
-                        &[
-                            ("renderDistance".into(), render_dist.to_string()),
-                            ("simulationDistance".into(), sim_dist.to_string()),
-                        ],
-                    );
+                    let patched_opt = smcraft_core::booster::patch_starting_prefs(&old_opt, &prefs);
                     std::fs::write(&opt_path, patched_opt).map_err(ops::err)?;
 
                     if !slugs.is_empty() && inst.loader != "vanilla" {
@@ -1912,25 +1947,97 @@ impl State {
                 .style(theme::diag_info),
             );
 
+            let opt_row = |checked: bool, title: &'a str, what: &'a str, impact: &'a str, msg: Msg| -> Element<'a, Msg> {
+                let on_toggle = move |_| msg.clone();
+                container(
+                    column![
+                        checkbox(checked).label(title).on_toggle(on_toggle),
+                        text(format!("What it does: {what}")).size(11).color(theme::MUTED),
+                        text(format!("Before -> After: {impact}")).size(11).color(theme::CYAN),
+                    ]
+                    .spacing(3),
+                )
+                .padding([7, 10])
+                .width(Fill)
+                .style(theme::box2)
+                .into()
+            };
+
+            let sec_hdr = |num: u8, title: &'a str, open: bool| {
+                button(
+                    row![
+                        text(format!("{num}. {title}")).size(12.5).font(theme::bold()).width(Fill),
+                        text(if open { "Hide" } else { "Expand" }).size(11).color(theme::CYAN),
+                    ]
+                    .align_y(iced::Center),
+                )
+                .padding([8, 12])
+                .width(Fill)
+                .style(theme::plain_btn)
+                .on_press(Msg::GuideSection(num))
+            };
+
             if f.loader != "vanilla" {
-                let mut mods_col = column![
-                    text("OPTIMIZATION & FEATURE STACK (USER CHOICE)").size(11).font(theme::bold()).color(theme::MUTED),
-                    checkbox(f.mod_fps_base).label("Universal FPS Base (Sodium/Embeddium, Lithium/Radium, FerriteCore, ImmediatelyFast, EntityCulling, BetterBlockEntities, Dynamic FPS)").on_toggle(|v| Msg::ModToggle("fps_base", v)),
-                    checkbox(f.mod_chunk_gen).label("Sprint & Terrain-Gen Boosters (C2ME, Noisium, ScalableLux)").on_toggle(|v| Msg::ModToggle("chunk_gen", v)),
-                    checkbox(f.mod_chunky).label("Chunky (Pre-generate world chunks to eliminate travel lag)").on_toggle(|v| Msg::ModToggle("chunky", v)),
-                    checkbox(f.mod_nvidium).label("Nvidium (NVIDIA RTX distant terrain — active when shaders are off)").on_toggle(|v| Msg::ModToggle("nvidium", v)),
-                    checkbox(f.mod_vulkanmod).label("VulkanMod (Alternative Vulkan renderer — disables Sodium/Iris/Nvidium)").on_toggle(|v| Msg::ModToggle("vulkanmod", v)),
-                    checkbox(f.mod_iris).label("Iris Shaders (Shader pack support)").on_toggle(|v| Msg::ModToggle("iris", v)),
-                    checkbox(f.mod_zoom).label("Zoomify (Smooth cinematic zoom)").on_toggle(|v| Msg::ModToggle("zoom", v)),
-                    checkbox(f.mod_motion_blur).label("Motion Blur").on_toggle(|v| Msg::ModToggle("motion_blur", v)),
-                ]
-                .spacing(6);
-                if f.loader == "fabric" {
-                    mods_col = mods_col.push(
-                        checkbox(f.mod_smcraft_hud).label("SM Craft Client HUD (Obsidian Glass in-game menu & 1%-Low Optimizer)").on_toggle(|v| Msg::ModToggle("smcraft_hud", v)),
-                    );
+                let mut s1 = column![sec_hdr(1, "Core FPS Engine", f.guide_section == 1)].spacing(6);
+                if f.guide_section == 1 {
+                    s1 = s1.push(opt_row(
+                        f.mod_fps_base,
+                        "Universal FPS Base (Sodium/Embeddium, Lithium, FerriteCore, ImmediatelyFast, EntityCulling, BetterBlockEntities, Dynamic FPS)",
+                        "Rewrites chunk rendering, game physics, memory allocation, and hidden-entity culling.",
+                        "Vanilla frame pacing & high RAM -> 2-4x higher FPS and up to 40% lower RAM.",
+                        Msg::ModToggle("fps_base", !f.mod_fps_base),
+                    ));
                 }
-                col = col.push(container(mods_col).padding([10, 14]).width(Fill).style(theme::tile));
+                col = col.push(container(s1).padding([6, 10]).width(Fill).style(theme::tile));
+
+                let mut s2 = column![sec_hdr(2, "Terrain & Chunk Gen", f.guide_section == 2)].spacing(6);
+                if f.guide_section == 2 {
+                    s2 = s2.push(opt_row(
+                        f.mod_chunk_gen,
+                        "C2ME + Noisium + ScalableLux",
+                        "Parallelizes chunk generation, worldgen noise math, and skylight/blocklight updates across CPU threads.",
+                        "Sprint/elytra stutter during new chunk loads -> smooth 1% lows while traveling.",
+                        Msg::ModToggle("chunk_gen", !f.mod_chunk_gen),
+                    ));
+                    s2 = s2.push(opt_row(
+                        f.mod_chunky,
+                        "Chunky (Pre-Terrain Generation)",
+                        "Lets you pre-generate chunks around spawn before exploring.",
+                        "Live terrain gen spikes -> zero new-chunk CPU load in pre-generated areas.",
+                        Msg::ModToggle("chunky", !f.mod_chunky),
+                    ));
+                }
+                col = col.push(container(s2).padding([6, 10]).width(Fill).style(theme::tile));
+
+                let mut s3 = column![sec_hdr(3, "GPU-Specific", f.guide_section == 3)].spacing(6);
+                if f.guide_section == 3 {
+                    s3 = s3.push(opt_row(
+                        f.mod_nvidium,
+                        "Nvidium (NVIDIA RTX — shaders off)",
+                        "Uses NVIDIA mesh shaders to cache millions of distant chunks in VRAM.",
+                        "Standard 16-chunk view -> 32+ chunk horizon at high FPS (auto-disabled if Iris shaders are on).",
+                        Msg::ModToggle("nvidium", !f.mod_nvidium),
+                    ));
+                    s3 = s3.push(opt_row(
+                        f.mod_vulkanmod,
+                        "VulkanMod (Alternative Vulkan Renderer)",
+                        "Replaces OpenGL with a Vulkan rendering backend (disables Sodium/Iris/Nvidium).",
+                        "OpenGL driver overhead on AMD/Intel/Linux -> lower CPU draw-call overhead.",
+                        Msg::ModToggle("vulkanmod", !f.mod_vulkanmod),
+                    ));
+                }
+                col = col.push(container(s3).padding([6, 10]).width(Fill).style(theme::tile));
+
+                let mut s4 = column![sec_hdr(4, "Visuals & HUD", f.guide_section == 4)].spacing(6);
+                if f.guide_section == 4 {
+                    s4 = s4.push(opt_row(f.mod_iris, "Iris Shaders", "Adds shader pack support compatible with Sodium.", "Vanilla lighting -> custom shaders on demand.", Msg::ModToggle("iris", !f.mod_iris)));
+                    s4 = s4.push(opt_row(f.mod_zoom, "Zoomify", "Smooth keybound zoom without needing a spyglass.", "Fixed FOV -> instant smooth zoom.", Msg::ModToggle("zoom", !f.mod_zoom)));
+                    s4 = s4.push(opt_row(f.mod_motion_blur, "Motion Blur", "Subtle camera motion blur.", "Sharp frames -> cinematic camera motion.", Msg::ModToggle("motion_blur", !f.mod_motion_blur)));
+                    if f.loader == "fabric" {
+                        s4 = s4.push(opt_row(f.mod_smcraft_hud, "SM Craft Client HUD", "Obsidian Glass in-game menu, HUD widgets, custom title/pause screens & 1%-Low Optimizer.", "Plain vanilla menus -> unified SM Craft in-game experience.", Msg::ModToggle("smcraft_hud", !f.mod_smcraft_hud)));
+                    }
+                }
+                col = col.push(container(s4).padding([6, 10]).width(Fill).style(theme::tile));
             } else {
                 col = col.push(
                     container(text("Vanilla loader selected — switch to Fabric/Quilt/Forge/NeoForge in Step 1 to add optimization mods.").size(12).color(theme::MUTED))
@@ -1942,35 +2049,36 @@ impl State {
 
             let rd = f.render_distance;
             let sd = f.simulation_distance;
-            col = col.push(
-                container(
-                    column![
-                        text("ENGINE & MEMORY TUNING").size(11).font(theme::bold()).color(theme::MUTED),
-                        row![
-                            text(format!("Render Distance: {rd} chunks")).size(12.5).width(210),
-                            slider(4..=32, rd, Msg::RenderDist).width(Fill),
-                        ]
-                        .spacing(12)
-                        .align_y(iced::Center),
-                        row![
-                            text(format!("Simulation Distance: {sd} chunks")).size(12.5).width(210),
-                            slider(4..=24, sd, Msg::SimDist).width(Fill),
-                        ]
-                        .spacing(12)
-                        .align_y(iced::Center),
-                        row![
-                            field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill),
-                            field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill),
-                            field("GC PRESET", pick_list(vec!["Generational ZGC".to_string(), "G1GC".to_string()], Some(f.gc_preset.clone()), Msg::GcPreset).width(Fill).padding(9).style(theme::pick).into()).width(Fill),
-                        ]
-                        .spacing(12),
-                    ]
-                    .spacing(10),
-                )
-                .padding([10, 14])
-                .width(Fill)
-                .style(theme::tile),
-            );
+            let mut s5 = column![sec_hdr(5, "Starting Game Preferences (options.txt)", f.guide_section == 5)].spacing(8);
+            if f.guide_section == 5 {
+                let gui_lbl = if f.pref_gui_scale == 0 { "Auto".into() } else { format!("{}x", f.pref_gui_scale) };
+                let part_lbl = match f.pref_particles { 0 => "All", 1 => "Decreased", _ => "Minimal" };
+                let gamma_lbl = if f.pref_gamma <= 0.1 { "Moody" } else if f.pref_gamma <= 0.6 { "Balanced" } else { "Bright" };
+                s5 = s5.push(row![text(format!("Render Distance: {rd} chunks")).size(12).width(200), slider(4..=32, rd, Msg::RenderDist).width(Fill)].spacing(10).align_y(iced::Center));
+                s5 = s5.push(row![text(format!("Simulation Distance: {sd} chunks")).size(12).width(200), slider(4..=24, sd, Msg::SimDist).width(Fill)].spacing(10).align_y(iced::Center));
+                s5 = s5.push(row![text(format!("FOV: {}°", f.pref_fov)).size(12).width(200), slider(70..=110, f.pref_fov, Msg::PrefFov).width(Fill)].spacing(10).align_y(iced::Center));
+                s5 = s5.push(row![
+                    button(text(format!("GUI Scale: {gui_lbl}")).size(11.5)).padding([6, 10]).style(theme::plain_btn).on_press(Msg::PrefGuiScale((f.pref_gui_scale + 1) % 5)),
+                    button(text(format!("Brightness: {gamma_lbl}")).size(11.5)).padding([6, 10]).style(theme::plain_btn).on_press(Msg::PrefGamma(if f.pref_gamma > 0.8 { 0.0 } else if f.pref_gamma < 0.2 { 0.5 } else { 1.0 })),
+                    button(text(format!("Particles: {part_lbl}")).size(11.5)).padding([6, 10]).style(theme::plain_btn).on_press(Msg::PrefParticles((f.pref_particles + 1) % 3)),
+                ].spacing(8).wrap());
+                s5 = s5.push(row![
+                    checkbox(f.pref_vsync).label("VSync").on_toggle(Msg::PrefVsync),
+                    checkbox(f.pref_ao).label("Smooth Lighting").on_toggle(Msg::PrefAo),
+                    checkbox(f.pref_bob).label("View Bobbing").on_toggle(Msg::PrefBob),
+                ].spacing(14));
+            }
+            col = col.push(container(s5).padding([6, 10]).width(Fill).style(theme::tile));
+
+            let mut s6 = column![sec_hdr(6, "Memory & Java", f.guide_section == 6)].spacing(8);
+            if f.guide_section == 6 {
+                s6 = s6.push(row![
+                    field("MIN RAM (MB)", input("1024", &f.min_ram, Msg::MinRam)).width(Fill),
+                    field("MAX RAM (MB)", input("4096", &f.max_ram, Msg::MaxRam)).width(Fill),
+                    field("GC PRESET", pick_list(vec!["Generational ZGC".to_string(), "G1GC".to_string()], Some(f.gc_preset.clone()), Msg::GcPreset).width(Fill).padding(9).style(theme::pick).into()).width(Fill),
+                ].spacing(12));
+            }
+            col = col.push(container(s6).padding([6, 10]).width(Fill).style(theme::tile));
         } else {
         // name + group
         let mut gopts: Vec<String> = vec!["No group".into()];

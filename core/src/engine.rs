@@ -264,7 +264,12 @@ impl Engine {
         if !loader_ver.is_empty() {
             log_info(&*sink, id, format!("[SM Craft] Loader: {} {}", inst.loader, loader_ver));
         }
-        let major = java::required_major(&version);
+        let mc_major = java::required_major(&version);
+        let mod_major = crate::modrinth::scan_mods_dir_java_requirement(&crate::modrinth::mods_dir(&paths, id));
+        let major = mc_major.max(mod_major);
+        if mod_major > mc_major {
+            log_info(&*sink, id, format!("[SM Craft] Installed mods require Java >= {mod_major} (MC minimum {mc_major})"));
+        }
 
         emit_state(&*sink, id, "preparing", &format!("Finding Java {major}"));
         let java = java::resolve_java(&paths, &inst, major, sink.clone(), id).await?;

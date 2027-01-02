@@ -123,7 +123,7 @@ fn main() -> iced::Result {
         extern "system" {
             fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
         }
-        let app_id: Vec<u16> = "SMCraft.Launcher.1.8.15\0".encode_utf16().collect();
+        let app_id: Vec<u16> = "SMCraft.Launcher.1.8.16\0".encode_utf16().collect();
         unsafe {
             let _ = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
         }

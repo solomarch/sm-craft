@@ -954,8 +954,8 @@ impl State {
         );
         let ms_body: Element<Msg> = match &self.ms {
             Ms::Idle => iced::widget::Row::with_children(vec![
-                primary("Sign in with Microsoft", None, Some(Msg::MsBegin)),
-                btn("Use device code", Some(Msg::MsDeviceBegin)),
+                primary("Sign in with Microsoft", None, Some(Msg::MsDeviceBegin)),
+                btn("Browser PKCE (experimental)", Some(Msg::MsBegin)),
             ])
             .spacing(8)
             .align_y(iced::Center)

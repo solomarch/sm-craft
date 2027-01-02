@@ -977,7 +977,13 @@ pub async fn install_mod_slugs(
     let mut skipped = vec![];
     let mut seen_files: HashSet<String> = HashSet::new();
     let forge_family = matches!(inst.loader.as_str(), "forge" | "neoforge");
+    let iris_present = fps_mod_in_scan(&scan, "iris") || slugs.contains(&"iris");
+    let vulkan_present = fps_mod_in_scan(&scan, "vulkanmod") || slugs.contains(&"vulkanmod");
     for &slug in slugs {
+        if slug == "nvidium" && (iris_present || vulkan_present) {
+            skipped.push("nvidium (conflicts with Iris/VulkanMod)".into());
+            continue;
+        }
         if fps_mod_in_scan(&scan, slug) {
             continue;
         }
@@ -1907,5 +1913,343 @@ pub fn screen_mods(paths: &Paths, id: &str) -> Vec<String> {
             warnings.push(format!("Redundant mod ({j}): Phosphor is superseded by Starlight"));
         }
     }
+    warnings.extend(check_installed_compatibility(paths, id));
     warnings
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModJarMeta {
+    pub id: String,
+    pub version: String,
+    pub depends: Vec<(String, String)>,
+    pub conflicts: Vec<String>,
+    pub min_java: Option<u32>,
+}
+
+fn parse_java_min_constraint(constraint: &str) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for tok in constraint.split_whitespace() {
+        let digits: String = tok.trim_start_matches(|c: char| !c.is_ascii_digit()).chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(v) = digits.parse::<u32>() {
+            if tok.starts_with('>') && !tok.starts_with(">=") {
+                best = Some(best.map_or(v + 1, |b| b.max(v + 1)));
+            } else if !tok.starts_with('<') {
+                best = Some(best.map_or(v, |b| b.max(v)));
+            }
+        }
+    }
+    best
+}
+
+fn json_constraint_str(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" || "),
+        _ => "*".into(),
+    }
+}
+
+/// Reads `fabric.mod.json`, `quilt.mod.json`, or `META-INF/*mods.toml` inside a mod `.jar`.
+pub fn read_jar_meta(jar_path: &Path) -> Option<ModJarMeta> {
+    use std::io::Read;
+    let f = std::fs::File::open(jar_path).ok()?;
+    let mut zip = zip::ZipArchive::new(f).ok()?;
+
+    if let Ok(mut entry) = zip.by_name("fabric.mod.json") {
+        let mut s = String::new();
+        entry.by_ref().take(512 * 1024).read_to_string(&mut s).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+        let mut meta = ModJarMeta {
+            id: v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            version: v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            ..Default::default()
+        };
+        if let Some(deps) = v.get("depends").and_then(|x| x.as_object()) {
+            for (k, val) in deps {
+                let c = json_constraint_str(val);
+                if k == "java" {
+                    meta.min_java = parse_java_min_constraint(&c);
+                } else {
+                    meta.depends.push((k.clone(), c));
+                }
+            }
+        }
+        for field in ["breaks", "conflicts"] {
+            if let Some(obj) = v.get(field).and_then(|x| x.as_object()) {
+                for k in obj.keys() {
+                    if !meta.conflicts.contains(k) {
+                        meta.conflicts.push(k.clone());
+                    }
+                }
+            }
+        }
+        return (!meta.id.is_empty()).then_some(meta);
+    }
+
+    if let Ok(mut entry) = zip.by_name("quilt.mod.json") {
+        let mut s = String::new();
+        entry.by_ref().take(512 * 1024).read_to_string(&mut s).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+        let ql = v.get("quilt_loader")?;
+        let mut meta = ModJarMeta {
+            id: ql.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            version: ql.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            ..Default::default()
+        };
+        if let Some(deps) = ql.get("depends").and_then(|x| x.as_array()) {
+            for d in deps {
+                if let Some(id) = d.get("id").and_then(|x| x.as_str()) {
+                    let c = d.get("versions").map(json_constraint_str).unwrap_or_else(|| "*".into());
+                    if id == "java" {
+                        meta.min_java = parse_java_min_constraint(&c);
+                    } else {
+                        meta.depends.push((id.to_string(), c));
+                    }
+                }
+            }
+        }
+        return (!meta.id.is_empty()).then_some(meta);
+    }
+
+    for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        if let Ok(mut entry) = zip.by_name(name) {
+            let mut s = String::new();
+            entry.by_ref().take(512 * 1024).read_to_string(&mut s).ok()?;
+            let mut id = String::new();
+            let mut ver = String::new();
+            for line in s.lines() {
+                let t = line.trim();
+                if id.is_empty() && t.starts_with("modId") {
+                    if let Some((_, r)) = t.split_once('=') {
+                        id = r.trim().trim_matches('"').to_string();
+                    }
+                } else if ver.is_empty() && t.starts_with("version") {
+                    if let Some((_, r)) = t.split_once('=') {
+                        ver = r.trim().trim_matches('"').to_string();
+                    }
+                }
+            }
+            if !id.is_empty() {
+                return Some(ModJarMeta { id, version: ver, ..Default::default() });
+            }
+        }
+    }
+    None
+}
+
+/// Scans all enabled `.jar` files in `mods_dir` and returns the highest required Java major version.
+pub fn scan_mods_dir_java_requirement(mods_dir: &Path) -> u32 {
+    let Ok(rd) = std::fs::read_dir(mods_dir) else { return 0 };
+    let mut max_java = 0u32;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jar")) {
+            if let Some(meta) = read_jar_meta(&p) {
+                if let Some(j) = meta.min_java {
+                    max_java = max_java.max(j);
+                }
+            }
+        }
+    }
+    max_java
+}
+
+pub fn required_java_for_instance(paths: &Paths, inst_id: &str, mc_min_java: u32) -> u32 {
+    mc_min_java.max(scan_mods_dir_java_requirement(&mods_dir(paths, inst_id)))
+}
+
+fn parse_ver_tuple(v: &str) -> Vec<u64> {
+    let core = v.split(['+', '-']).next().unwrap_or(v).trim();
+    core.split('.').filter_map(|p| p.parse::<u64>().ok()).collect()
+}
+
+fn cmp_ver(a: &str, b: &str) -> std::cmp::Ordering {
+    let va = parse_ver_tuple(a);
+    let vb = parse_ver_tuple(b);
+    let len = va.len().max(vb.len());
+    for i in 0..len {
+        let x = *va.get(i).unwrap_or(&0);
+        let y = *vb.get(i).unwrap_or(&0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+pub fn version_satisfies(ver: &str, constraint: &str) -> bool {
+    let c = constraint.trim();
+    if c.is_empty() || c == "*" {
+        return true;
+    }
+    for branch in c.split("||") {
+        let mut ok = true;
+        for part in branch.split_whitespace() {
+            let p = part.trim();
+            if p.is_empty() || p == "*" {
+                continue;
+            }
+            let matched = if let Some(req) = p.strip_prefix(">=") {
+                cmp_ver(ver, req) != std::cmp::Ordering::Less
+            } else if let Some(req) = p.strip_prefix("<=") {
+                cmp_ver(ver, req) != std::cmp::Ordering::Greater
+            } else if let Some(req) = p.strip_prefix('>') {
+                cmp_ver(ver, req) == std::cmp::Ordering::Greater
+            } else if let Some(req) = p.strip_prefix('<') {
+                cmp_ver(ver, req) == std::cmp::Ordering::Less
+            } else if let Some(req) = p.strip_prefix('=') {
+                cmp_ver(ver, req) == std::cmp::Ordering::Equal
+            } else if let Some(req) = p.strip_prefix('^') {
+                let va = parse_ver_tuple(ver);
+                let vb = parse_ver_tuple(req);
+                cmp_ver(ver, req) != std::cmp::Ordering::Less && va.first() == vb.first()
+            } else if let Some(req) = p.strip_prefix('~') {
+                let va = parse_ver_tuple(ver);
+                let vb = parse_ver_tuple(req);
+                cmp_ver(ver, req) != std::cmp::Ordering::Less && va.first() == vb.first() && va.get(1) == vb.get(1)
+            } else {
+                cmp_ver(ver, p) == std::cmp::Ordering::Equal
+            };
+            if !matched {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Solves version constraints across all candidates, preferring `release` over `beta`/`alpha`.
+pub fn solve_compatible_version<'a>(versions: &'a [Version], constraints: &[&str]) -> Option<&'a Version> {
+    let filtered: Vec<&Version> = versions
+        .iter()
+        .filter(|v| constraints.iter().all(|c| version_satisfies(&v.version_number, c)))
+        .collect();
+    for t in ["release", "beta", "alpha"] {
+        if let Some(v) = filtered.iter().copied().find(|v| v.version_type == t) {
+            return Some(v);
+        }
+    }
+    filtered.into_iter().next()
+}
+
+pub fn check_installed_compatibility(paths: &Paths, id: &str) -> Vec<String> {
+    let dir = mods_dir(paths, id);
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut metas: Vec<(String, ModJarMeta)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("jar")) {
+            if let Some(m) = read_jar_meta(&p) {
+                let fn_str = e.file_name().to_string_lossy().to_string();
+                metas.push((fn_str, m));
+            }
+        }
+    }
+    let mut installed_by_id: HashMap<&str, (&str, &str)> = HashMap::new();
+    for (fname, m) in &metas {
+        installed_by_id.insert(m.id.as_str(), (fname.as_str(), m.version.as_str()));
+    }
+    let mut warnings = Vec::new();
+    let ignore_builtin = ["minecraft", "java", "fabricloader", "quilt_loader", "forge", "neoforge"];
+    for (fname, m) in &metas {
+        for c in &m.conflicts {
+            if let Some((other_fn, _)) = installed_by_id.get(c.as_str()) {
+                warnings.push(format!("Conflict ({fname}): incompatible with {c} ({other_fn})"));
+            }
+        }
+        for (dep_id, constraint) in &m.depends {
+            if ignore_builtin.contains(&dep_id.as_str()) {
+                continue;
+            }
+            match installed_by_id.get(dep_id.as_str()) {
+                None => {
+                    if dep_id == "fabric-api" || dep_id == "cloth-config" {
+                        warnings.push(format!("Missing dependency ({fname}): requires {dep_id} ({constraint})"));
+                    }
+                }
+                Some((dep_fn, dep_ver)) => {
+                    if !version_satisfies(dep_ver, constraint) {
+                        warnings.push(format!(
+                            "Version mismatch ({fname}): requires {dep_id} {constraint}, but {dep_fn} is {dep_ver}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod solver_tests {
+    use super::*;
+
+    fn mk_ver(id: &str, num: &str, kind: &str) -> Version {
+        Version {
+            id: id.into(),
+            project_id: "p".into(),
+            name: num.into(),
+            version_number: num.into(),
+            version_type: kind.into(),
+            game_versions: vec![],
+            loaders: vec![],
+            files: vec![],
+            dependencies: vec![],
+            date_published: String::new(),
+            downloads: 0,
+        }
+    }
+
+    #[test]
+    fn solver_picks_compatible_sodium_and_prefers_release() {
+        let sodium_versions = vec![
+            mk_ver("v15", "0.8.15", "release"),
+            mk_ver("v13b", "0.8.13-beta.1", "beta"),
+            mk_ver("v12", "0.8.12", "release"),
+            mk_ver("v11", "0.8.11", "release"),
+        ];
+        let picked = solve_compatible_version(&sodium_versions, &[">=0.8.11 <=0.8.12"]).unwrap();
+        assert_eq!(picked.version_number, "0.8.12");
+
+        let mixed = vec![
+            mk_ver("b1", "0.4.3-beta13", "beta"),
+            mk_ver("r1", "0.4.2", "release"),
+        ];
+        let rel = solve_compatible_version(&mixed, &["*"]).unwrap();
+        assert_eq!(rel.version_number, "0.4.2");
+    }
+
+    #[test]
+    fn jar_meta_detects_java_requirement_and_conflicts() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("sc-jar-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("instances").join("demo").join(".minecraft").join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+
+        let write_jar = |name: &str, json: &str| {
+            let f = std::fs::File::create(mods.join(name)).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(json.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        };
+
+        write_jar("c2me-math.jar", r#"{"id":"c2me-math","version":"0.3.0","depends":{"java":">=22"}}"#);
+        write_jar("nvidium.jar", r#"{"id":"nvidium","version":"0.4.2","depends":{"sodium":">=0.8.11 <=0.8.12"},"breaks":{"iris":"*"}}"#);
+        write_jar("sodium.jar", r#"{"id":"sodium","version":"0.8.15"}"#);
+        write_jar("iris.jar", r#"{"id":"iris","version":"1.8.0"}"#);
+
+        let paths = Paths::new(root.clone());
+        assert_eq!(required_java_for_instance(&paths, "demo", 21), 22);
+        let warns = check_installed_compatibility(&paths, "demo");
+        assert!(warns.iter().any(|w| w.contains("nvidium") && w.contains("sodium")));
+        assert!(warns.iter().any(|w| w.contains("iris")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

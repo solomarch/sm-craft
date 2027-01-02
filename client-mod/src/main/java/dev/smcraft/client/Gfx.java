@@ -395,6 +395,9 @@ public final class Gfx {
      * pixel fills so it works identically on every Minecraft version (1.20â€“1.21.11) with zero texture API drift.
      */
     public static boolean drawLogo(DrawContext c, int x, int y, int size) {
+        if (Compat.drawLogoTexture(c, x, y, size)) {
+            return true;
+        }
         if (!logoLoaded || logoSize != size) {
             logoLoaded = true;
             logoSize = size;
@@ -412,8 +415,7 @@ public final class Gfx {
                         int[] px = new int[size * size];
                         for (int py = 0; py < size; py++) {
                             for (int pxi = 0; pxi < size; pxi++) {
-                                boolean corner = (pxi == 0 || pxi == size - 1) && (py == 0 || py == size - 1);
-                                px[py * size + pxi] = corner ? 0 : dst.getRGB(pxi, py);
+                                px[py * size + pxi] = dst.getRGB(pxi, py);
                             }
                         }
                         logoPixels = px;
@@ -431,7 +433,7 @@ public final class Gfx {
             int runCol = 0;
             for (int pxi = 0; pxi < size; pxi++) {
                 int col = px[rowOff + pxi];
-                if (((col >>> 24) & 0xFF) < 20) col = 0;
+                if (((col >>> 24) & 0xFF) == 0) col = 0;
                 if (col != runCol) {
                     if (runCol != 0) c.fill(x + runX, y + py, x + pxi, y + py + 1, runCol);
                     runCol = col;

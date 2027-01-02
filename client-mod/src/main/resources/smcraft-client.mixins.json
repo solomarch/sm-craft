@@ -7,11 +7,13 @@
     "BossBarHudMixin",
     "CameraMixin",
     "EntityMixin",
+    "GameMenuScreenMixin",
     "HandledScreenMixin",
     "HeldItemRendererMixin",
     "InGameHudMixin",
     "InGameOverlayRendererMixin",
     "ParticleManagerMixin",
+    "ScreenBackgroundMixin",
     "SplashOverlayMixin",
     "TitleScreenMixin",
     "WorldMixin"

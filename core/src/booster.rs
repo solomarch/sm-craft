@@ -762,6 +762,55 @@ pub fn patch_options(text: &str, set: &[(String, String)]) -> String {
     out.join("\n") + "\n"
 }
 
+#[derive(Debug, Clone)]
+pub struct StartingPrefs {
+    pub gui_scale: u32,
+    pub fov_deg: u32,
+    pub gamma: f32,
+    pub vsync: bool,
+    pub particles: u32,
+    pub smooth_lighting: bool,
+    pub view_bobbing: bool,
+    pub render_distance: u32,
+    pub simulation_distance: u32,
+}
+
+impl Default for StartingPrefs {
+    fn default() -> Self {
+        StartingPrefs {
+            gui_scale: 0,
+            fov_deg: 90,
+            gamma: 1.0,
+            vsync: false,
+            particles: 1,
+            smooth_lighting: true,
+            view_bobbing: true,
+            render_distance: 12,
+            simulation_distance: 8,
+        }
+    }
+}
+
+/// Patches pre-install starting game preferences into `options.txt`, preserving all other keys.
+pub fn patch_starting_prefs(old: &str, p: &StartingPrefs) -> String {
+    let fov_norm = ((p.fov_deg.clamp(70, 110) as f32) - 70.0) / 40.0;
+    let b = |v: bool| if v { "true" } else { "false" }.to_string();
+    patch_options(
+        old,
+        &[
+            ("guiScale".into(), p.gui_scale.min(4).to_string()),
+            ("fov".into(), format!("{fov_norm:.2}")),
+            ("gamma".into(), format!("{:.1}", p.gamma.clamp(0.0, 1.0))),
+            ("enableVsync".into(), b(p.vsync)),
+            ("particles".into(), p.particles.min(2).to_string()),
+            ("ao".into(), b(p.smooth_lighting)),
+            ("bobView".into(), b(p.view_bobbing)),
+            ("renderDistance".into(), p.render_distance.clamp(4, 32).to_string()),
+            ("simulationDistance".into(), p.simulation_distance.clamp(4, 24).to_string()),
+        ],
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionKind {
     Bool,
@@ -1344,6 +1393,32 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn starting_prefs_writes_exact_options_txt_keys() {
+        let prefs = StartingPrefs {
+            gui_scale: 3,
+            fov_deg: 90,
+            gamma: 1.0,
+            vsync: false,
+            particles: 2,
+            smooth_lighting: true,
+            view_bobbing: false,
+            render_distance: 14,
+            simulation_distance: 8,
+        };
+        let patched = patch_starting_prefs("soundCategory_master:0.8\n", &prefs);
+        assert!(patched.contains("soundCategory_master:0.8"));
+        assert!(patched.contains("guiScale:3"));
+        assert!(patched.contains("fov:0.50"));
+        assert!(patched.contains("gamma:1.0"));
+        assert!(patched.contains("enableVsync:false"));
+        assert!(patched.contains("particles:2"));
+        assert!(patched.contains("ao:true"));
+        assert!(patched.contains("bobView:false"));
+        assert!(patched.contains("renderDistance:14"));
+        assert!(patched.contains("simulationDistance:8"));
+    }
+
     #[test]
     fn hardware_recommendations_adapt_to_vendor_cpu_and_ram() {
         let rtx = Hardware { ram_mb: 32768, threads: 16, gpu: "Intel(R) UHD Graphics; NVIDIA GeForce RTX 4070".into(), discrete_gpu: true };

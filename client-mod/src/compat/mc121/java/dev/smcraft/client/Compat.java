@@ -97,4 +97,28 @@ public final class Compat {
             return List.of();
         }
     }
+
+    private static net.minecraft.util.Identifier logoTex;
+
+    public static boolean drawLogoTexture(DrawContext c, int x, int y, int size) {
+        try {
+            if (logoTex == null) {
+                try (java.io.InputStream in = SoloClient.class.getResourceAsStream("/assets/smcraft-client/icon.png")) {
+                    if (in == null) return false;
+                    net.minecraft.client.texture.NativeImage img = net.minecraft.client.texture.NativeImage.read(in);
+                    net.minecraft.client.texture.NativeImageBackedTexture tex =
+                            new net.minecraft.client.texture.NativeImageBackedTexture(img);
+                    tex.setFilter(true, false);
+                    logoTex = net.minecraft.util.Identifier.of("smcraft-client", "logo_smooth");
+                    MinecraftClient.getInstance().getTextureManager().registerTexture(logoTex, tex);
+                }
+            }
+            c.drawTexture(
+                    net.minecraft.client.render.RenderLayer::getGuiTextured,
+                    logoTex, x, y, 0f, 0f, size, size, size, size);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 }
